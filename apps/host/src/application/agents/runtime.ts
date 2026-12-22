@@ -411,8 +411,6 @@ export class AgentRuntime {
   private readonly maxWarmIdleSessions: number;
   private memoryPressure: MemoryPressureLevel = "normal";
   private prewarmingCount = 0;
-  /** Background closures of detached short-lived sessions (e.g. cold `forkOnly` sessions), awaited on shutdown. */
-  private readonly detachedClosings = new Set<Promise<void>>();
   private readonly stopTimeoutMs: number;
   private readonly goalStartTimeoutMs: number;
   private readonly shutdownCancelTimeoutMs: number;
@@ -682,6 +680,7 @@ export class AgentRuntime {
     opts: { cwd: string; fromNativeTurnId?: string; fromNativeEntryId?: string; fromTurnIndex?: number },
   ): Promise<NativeRef | null> {
     if (this.closing || this.draining) return null;
+    if (this.executorCapabilities(ref.executor)?.warmFork === false) return null;
     const r = this.runs.get(agentId);
     if (!r || r.turn || r.compacting || this.hasActiveSubagents(r) || r.requests.size > 0) return null;
     if (!r.session && r.starting && r.prewarming) {
@@ -709,17 +708,6 @@ export class AgentRuntime {
       }
       return null;
     }
-  }
-
-  /** Closes a short-lived detached session in the background while tracking it for clean Host shutdown. */
-  closeDetachedSession(session: AgentSession): void {
-    const p = session
-      .close()
-      .catch(() => {})
-      .finally(() => {
-        this.detachedClosings.delete(p);
-      });
-    this.detachedClosings.add(p);
   }
 
   isStopping(agentId: string): boolean {
@@ -5097,13 +5085,7 @@ export class AgentRuntime {
     }
     this.runs.clear();
     this.subagentByChildId.clear();
-    const detached = [...this.detachedClosings];
-    this.detachedClosings.clear();
-    const results = await Promise.allSettled([
-      ...closing,
-      ...detached,
-      ...(this.toolOutputs ? [this.toolOutputs.flushAll()] : []),
-    ]);
+    const results = await Promise.allSettled([...closing, ...(this.toolOutputs ? [this.toolOutputs.flushAll()] : [])]);
     const errors = results.flatMap((result) => (result.status === "rejected" ? [result.reason as unknown] : []));
     if (errors.length)
       throw new AggregateError(errors, "Failed to confirm closure of one or more native Agent sessions");

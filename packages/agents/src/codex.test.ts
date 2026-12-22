@@ -945,6 +945,7 @@ rl.on("line", (line) => {
       fork: true,
       forkFromTurn: true,
       forkMaterialization: "eager",
+      warmFork: false,
     });
 
     // Head fork sends excludeTurns: true and deferGoalContinuation: true without lastTurnId.
@@ -1045,6 +1046,35 @@ rl.on("line", (line) => {
       threadId: "thread-99",
       excludeTurns: true,
       deferGoalContinuation: true,
+    });
+  });
+
+  it("repeats Host socket permission profiles for forkOnly Codex sessions", async () => {
+    if (process.platform === "win32") return;
+    const fx = fixtureEnv("codex", "fake-codex.mjs");
+    const adapter = createCodexAdapter({ env: fx.env });
+    const socketPath = "/tmp/ramulus-fork-only-agent.sock";
+    const forked = await adapter.fork!(
+      { executor: "codex", nativeId: "thread-99" },
+      {
+        ...startOptions(fx.dir),
+        permissionMode: "ask",
+        env: { RAMULUS_HOST_SOCKET: socketPath },
+        forkOnly: true,
+      },
+    );
+    sessions.push(forked);
+
+    const params = fx.inbound().find((f) => f.method === "thread/fork")?.params as Record<string, unknown>;
+    expect(params.config).toMatchObject({
+      "features.network_proxy": true,
+      default_permissions: "ramulus_ask",
+      "permissions.ramulus_ask.extends": ":read-only",
+      "permissions.ramulus_ask.network.enabled": true,
+      "permissions.ramulus_ask.network.unix_sockets": { [socketPath]: "allow" },
+      "permissions.ramulus_auto.extends": ":workspace",
+      "permissions.ramulus_auto.network.enabled": true,
+      "permissions.ramulus_auto.network.unix_sockets": { [socketPath]: "allow" },
     });
   });
 

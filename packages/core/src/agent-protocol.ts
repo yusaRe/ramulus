@@ -96,6 +96,8 @@ export const AgentCapabilities = z.object({
   forkFromTurn: z.boolean().optional(),
   /** Whether native fork persists a new session immediately ("eager") or materializes on first turn ("deferred"). */
   forkMaterialization: z.enum(["eager", "deferred"]).optional(),
+  /** Whether an already-open session can fork a child without transferring a writer lock. */
+  warmFork: z.boolean().optional(),
   /** Whether a native fork can move safely to a different working directory (worktree). */
   portableCwdFork: z.boolean().optional(),
   modelCatalog: z.boolean(),

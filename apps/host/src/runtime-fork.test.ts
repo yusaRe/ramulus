@@ -2252,6 +2252,7 @@ describe("prepareLibraryLaunch, isolated profile HTTP routes, and isolated usage
     let lastColdForkOnly: boolean | undefined;
     let coldClosedCount = 0;
     let sessionSeq = 0;
+    let warmForkAllowed = true;
 
     const makeWarmCapableSession = (nativeId: string, supportsWarm: boolean): AgentSession => {
       let closed = false;
@@ -2291,8 +2292,11 @@ describe("prepareLibraryLaunch, isolated profile HTTP routes, and isolated usage
         },
         async close() {
           closed = true;
-          if (!supportsWarm) coldClosedCount++;
           wake?.();
+          if (!supportsWarm) {
+            await new Promise((resolve) => setTimeout(resolve, 5));
+            coldClosedCount++;
+          }
         },
       };
     };
@@ -2312,6 +2316,7 @@ describe("prepareLibraryLaunch, isolated profile HTTP routes, and isolated usage
         fork: true,
         forkFromTurn: true,
         forkMaterialization: "eager",
+        warmFork: warmForkAllowed,
         compact: false,
         review: false,
         attachments: { images: false, files: false },
@@ -2426,6 +2431,7 @@ describe("prepareLibraryLaunch, isolated profile HTTP routes, and isolated usage
     expect(coldForkCalls).toBe(1);
     expect(warmForkCalls).toBe(0);
     expect(lastColdForkOnly).toBe(true);
+    expect(coldClosedCount).toBe(1);
     const coldEvents = host.repo.eventsSince(seqBeforeCold);
     expect(coldEvents.some((e) => e.type === "agent.upserted" && e.agent.id === coldRes.agentId)).toBe(true);
     expect(coldEvents.some((e) => e.type === "item.upserted" && e.item.agentId === coldRes.agentId)).toBe(false);
@@ -2443,7 +2449,17 @@ describe("prepareLibraryLaunch, isolated profile HTTP routes, and isolated usage
     expect(warmForkedAgent?.nativeRef?.nativeId).toMatch(/^thread-warm-parent-warm-/);
     expect(warmForkedAgent?.nativeRef?.nativeId).not.toBe("thread-warm-parent");
 
+    // 3. An executor can disable warm forks when its protocol cannot transfer writer ownership.
+    warmForkAllowed = false;
+    await host.executors.refresh();
+    const safeColdRes = await host.runtime.forkAgent(srcId);
+    expect(safeColdRes.strategy).toBe("native_head");
+    expect(warmForkCalls).toBe(1);
+    expect(coldForkCalls).toBe(2);
+    expect(host.repo.agent(safeColdRes.agentId)?.nativeRef?.nativeId).toMatch(/^thread-warm-parent-cold-/);
+    expect(coldClosedCount).toBe(2);
+
     await host.close();
-    expect(coldClosedCount).toBe(1);
+    expect(coldClosedCount).toBe(2);
   });
 });

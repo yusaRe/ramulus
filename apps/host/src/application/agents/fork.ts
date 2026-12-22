@@ -6,7 +6,6 @@ import { randomUUID } from "node:crypto";
 import {
   type Agent,
   AgentFailure,
-  type AgentSession,
   type ContextCarryPreset,
   type ExecutorId,
   type ExecutorInfo,
@@ -83,7 +82,6 @@ interface ForkRuntimeAdapter {
     ref: NativeRef,
     opts: { cwd: string; fromNativeTurnId?: string; fromNativeEntryId?: string; fromTurnIndex?: number },
   ): Promise<NativeRef | null>;
-  closeDetachedSession?(session: AgentSession): void;
   items(agentId: string): Item[];
   flushLiveState(): void;
   buildStartOptions(agent: Agent): StartOptions;
@@ -566,11 +564,10 @@ export async function executeAgentFork(
         };
         const forkedSession = await srcAdapter.fork(plan.sourceNativeRef, forkOpts);
         forkedRef = forkedSession.nativeRef();
-        if (runtime.closeDetachedSession) {
-          runtime.closeDetachedSession(forkedSession);
-        } else {
-          await forkedSession.close().catch(() => {});
-        }
+        // The child Agent will resume this native thread in another session. Wait for the
+        // creating process to release its writer before committing the child Agent, otherwise
+        // Codex rejects the first child turn with "already has an active writer".
+        await forkedSession.close();
       }
       // Hard invariant: native fork MUST yield a distinct new session ID to protect parent isolation.
       if (!forkedRef || !forkedRef.nativeId || forkedRef.nativeId === plan.sourceNativeRef.nativeId) {

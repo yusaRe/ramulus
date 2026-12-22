@@ -106,6 +106,9 @@ const codexCapabilities: AgentCapabilities = {
   fork: true,
   forkFromTurn: true,
   forkMaterialization: "eager",
+  // Codex keeps the forked thread writer in the creating app-server until that process closes.
+  // Host must use the detached fork path and await shutdown before another session resumes it.
+  warmFork: false,
   portableCwdFork: true,
   modelCatalog: true,
   skillInjectionMode: "native-root",
@@ -1452,14 +1455,33 @@ class CodexSession implements AgentSession {
 
   async open(resumeId: string | null, forkOpts?: CodexForkOptions | null): Promise<void> {
     try {
+      const useSocketProfile = Boolean(this.#agentSocketPath && this.#options.permissionMode !== "full");
       if (forkOpts?.forkOnly) {
         await initializeWithExperimentalFallback(this.#rpc);
+        // A fork-only app-server does not receive the regular thread/start params. Codex
+        // still validates the source thread's saved permission profile while creating the
+        // child, so repeat the Host socket profile definitions here.
+        const forkConfig: JsonObject = {};
+        if (useSocketProfile && this.#agentSocketPath) {
+          forkConfig["features.network_proxy"] = true;
+          forkConfig.default_permissions =
+            this.#options.permissionMode === "ask" || this.#options.permissionMode === "read-only"
+              ? RAMULUS_ASK_PROFILE
+              : RAMULUS_AUTO_PROFILE;
+          forkConfig[`permissions.${RAMULUS_ASK_PROFILE}.extends`] = ":read-only";
+          forkConfig[`permissions.${RAMULUS_ASK_PROFILE}.network.enabled`] = true;
+          forkConfig[`permissions.${RAMULUS_ASK_PROFILE}.network.unix_sockets`] = { [this.#agentSocketPath]: "allow" };
+          forkConfig[`permissions.${RAMULUS_AUTO_PROFILE}.extends`] = ":workspace";
+          forkConfig[`permissions.${RAMULUS_AUTO_PROFILE}.network.enabled`] = true;
+          forkConfig[`permissions.${RAMULUS_AUTO_PROFILE}.network.unix_sockets`] = { [this.#agentSocketPath]: "allow" };
+        }
         const result = await this.#rpc.request("thread/fork", {
           cwd: this.#options.cwd,
           threadId: forkOpts.fromThreadId,
           excludeTurns: true,
           deferGoalContinuation: forkOpts.deferGoalContinuation ?? true,
           ...(forkOpts.fromNativeTurnId ? { lastTurnId: forkOpts.fromNativeTurnId } : {}),
+          ...(Object.keys(forkConfig).length ? { config: forkConfig } : {}),
         });
         const id = str(obj(result.thread).id);
         if (!id) throw new AgentError("protocol_error", "Codex did not return a thread ID");
@@ -1471,7 +1493,6 @@ class CodexSession implements AgentSession {
         return;
       }
       const library = this.#options.library;
-      const useSocketProfile = Boolean(this.#agentSocketPath && this.#options.permissionMode !== "full");
       this.#usingAgentSocketProfile = useSocketProfile;
       const skillsDir = library ? join(library.directory, "skills") : null;
       // Overlap local disk staging (skills + subagents) with `initialize` handshake over stdio.
