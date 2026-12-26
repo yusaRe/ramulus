@@ -91,6 +91,25 @@ test("only automatic Nightly packaging yields capacity before reserving a versio
   assert.equal(steps[capacity].if, "github.event_name == 'workflow_run'");
 });
 
+test("retention requires successful distribution and public checks even after a skipped dependency", () => {
+  const { retention } = parse(read(".github/workflows/nightly-build.yml")).jobs;
+  for (const job of ["distribute", "public-check"]) {
+    assert.ok(retention.needs.includes(job));
+    assert.ok(retention.if.includes(`needs.${job}.result == 'success'`));
+  }
+});
+
+test("only eligible automatic iOS checks wait for the corresponding Desktop request", () => {
+  const { jobs } = parse(read(".github/workflows/nightly-ios.yml"));
+  const steps = jobs.qualify.steps;
+  const index = steps.findIndex((step) => step.run === "node scripts/ci/nightly-capacity.mjs ios");
+  assert.ok(index > steps.findIndex((step) => step.id === "check"));
+  assert.equal(steps[index].if, "github.event_name == 'workflow_run' && steps.check.outputs.eligible == 'true'");
+  assert.equal(steps[index].env.REGRESSION_ID, jobs.qualify.outputs.run);
+  assert.match(steps[index].env.REGRESSION_ATTEMPT, /steps\.check\.outputs\.attempt/);
+  assert.equal(jobs.ios.needs, "qualify");
+});
+
 test("shared packaging jobs, platform feeds, native targets and Nightly manifest stay in lockstep", () => {
   for (const workflow of ["release", "nightly-build"]) {
     const jobs = Object.values(parse(read(`.github/workflows/${workflow}.yml`)).jobs);

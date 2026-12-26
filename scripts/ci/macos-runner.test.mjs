@@ -43,6 +43,23 @@ test("an unassigned macOS job selects the other standard pool for the next run",
   assert.equal(select([cancelled, intel]), "macos-15");
 });
 
+test("flexible checks see recent unassigned runners in Nightly Build and trusted release workflows", () => {
+  const build = { ...run, path: ".github/workflows/nightly-build.yml", head_branch: "main", event: "workflow_run" };
+  const job = { ...cancelled, name: "package / Desktop (mac-arm64)" };
+  assert.equal(select([job], [build]), "macos-15-intel");
+  assert.equal(select([job], [{ ...build, head_branch: "topic" }]), "macos-15");
+  assert.equal(select([{ ...job, runner_id: 123 }], [build]), "macos-15");
+  assert.equal(select([job], [{ ...build, conclusion: "cancelled" }]), "macos-15");
+  for (const name of ["release", "release-mobile"]) {
+    const release = { ...build, path: `.github/workflows/${name}.yml`, event: "workflow_dispatch" };
+    assert.equal(select([job], [release]), "macos-15-intel");
+    assert.equal(select([job], [{ ...release, head_branch: "release/0.1" }]), "macos-15-intel");
+    assert.equal(select([job], [{ ...release, head_branch: "topic" }]), "macos-15");
+    assert.equal(select([job], [{ ...release, event: "pull_request" }]), "macos-15");
+    assert.equal(select([job], [{ ...release, head_repository: { full_name: "fork/repo" } }]), "macos-15");
+  }
+});
+
 test("Nightly splits runtime and Rust, routes iOS around sustained queues and honors capacity failures", () => {
   const queued = { status: "queued", labels: ["macos-15"], created_at: recent };
   const intel = { ...queued, labels: ["macos-15-intel"] };

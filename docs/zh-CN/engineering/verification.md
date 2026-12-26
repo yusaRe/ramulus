@@ -78,7 +78,7 @@ pnpm pr:visual check --pr "$PR"
 
 平台专属改动分别触发 [iOS 模拟器启动](../../../.github/workflows/ci-ios.yml)或 [Android 调试 APK 检查](../../../.github/workflows/ci-android.yml)。共享移动端工具或 Capacitor 配置变化时，两端使用同一份移动端资源包并行验证。iOS 模拟器冷启动最多等待六分钟，安装、启动和关闭都使用启动时返回的同一设备标识。PR 检查不接入签名密钥、个人运行器或真实模型凭据。界面渲染、平台交互手感、外部 Agent、升级与持久化恢复仍按[验收分级](#验收分级)在本地另行验证。
 
-[运行器选择任务](../../../.github/workflows/ci-macos-runner.yml)通常使用 Apple 芯片（`macos-15`）。Nightly 默认将运行时检查分配到 Intel（`macos-15-intel`），与 Rust 并行。首次手动运行 Nightly 时，如果本轮只有一个资源池存在等待至少一分钟的任务，iOS 会选择另一个池。其余情况下，选择任务会从最近十次失败记录中筛选本仓库的 CI 和 Nightly 任务，同一分支回看两小时，其他分支回看一小时。如果 macOS 任务被取消、没有分配运行器且没执行任何步骤，下次检查会改用另一个池。重试时查询上一次尝试。查询失败时使用 Apple 芯片。Intel 检查只覆盖 x86_64，打包仍覆盖两种架构。
+[运行器选择任务](../../../.github/workflows/ci-macos-runner.yml)通常使用 Apple 芯片（`macos-15`）。Nightly 默认将运行时检查分配到 Intel（`macos-15-intel`），与 Rust 并行。首次手动运行 Nightly 时，如果本轮只有一个资源池存在等待至少一分钟的任务，iOS 会选择另一个池。其余情况下，选择任务会从最近十次失败记录中筛选本仓库的 CI、Nightly 回归、iOS 和打包任务，以及手动触发的正式发布和移动端发布任务。Nightly 打包只看 `main`，发布工作流只看 `main` 或 `release/*`。同一分支回看两小时，其他分支回看一小时。如果 macOS 任务被取消、没有分配运行器且没执行任何步骤，下次检查会改用另一个池。重试时查询上一次尝试。查询失败时使用 Apple 芯片。Intel 检查只覆盖 x86_64，打包仍覆盖两种架构。
 
 Nightly 将 Linux 构建的同源 Web 和 Desktop 前端交给 Windows 和 macOS 做打包预检。各平台先核对提交、Web 模式和文件摘要，再在本机准备原生资源。缺少产物时在本机构建，校验失败则终止任务。iOS 任务在编译期间启动模拟器，等两者都成功后再安装应用。
 

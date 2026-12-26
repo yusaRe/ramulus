@@ -609,6 +609,7 @@ export function runNightlyAlert({
   const decision = decideNightlyAlert({ workflowPath, run: current, jobs: evidence ?? jobs, qualification });
   summary.push(`### Recovery alert decision\n\n- Action: \`${decision.action}\`\n- Reason: \`${decision.reason}\`\n`);
   let retried = false;
+  let recoveryNote;
   if (decision.action === "failure") {
     try {
       const retryRegression =
@@ -622,6 +623,10 @@ export function runNightlyAlert({
         const mainSha = api("commits/main")?.sha;
         if (!/^[0-9a-f]{40}$/.test(mainSha))
           throw new Error("Unable to verify the current main SHA before Nightly recovery");
+        if (current.event === "workflow_run" && qualification.sha !== mainSha) {
+          recoveryNote = `Automatic retry withheld. The scheduled source is no longer the tip of main (\`${mainSha}\`). The next scheduled run will evaluate the new revision.`;
+          summary.push(recoveryNote);
+        }
         retryBuild = canAutomaticallyRetryNightlyBuild({
           api,
           run: current,
@@ -644,7 +649,10 @@ export function runNightlyAlert({
     } finally {
       // A successful retry request gets its own completion event. A rejected or
       // uncertain request must leave the original failure visible.
-      if (!retried) recordFailure(renderFailureBody(current, jobs, qualification, decision), issueTitle, current);
+      if (!retried) {
+        const body = renderFailureBody(current, jobs, qualification, decision);
+        recordFailure(recoveryNote ? `${body}\n\n${recoveryNote}` : body, issueTitle, current);
+      }
     }
   }
 

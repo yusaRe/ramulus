@@ -34,7 +34,7 @@ jobs:
        (github.event.workflow_run.head_repository.full_name == github.repository &&
         github.event.workflow_run.event == 'schedule' && github.event.workflow_run.conclusion == 'success'))
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 9
     outputs:
       macos_fallback: ${{ steps.mac.outputs.target }}
       eligible: ${{ steps.check.outputs.eligible }}
@@ -54,6 +54,13 @@ jobs:
           RUN_ID: ${{ inputs.regression_id || github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ inputs.attempt || github.event.workflow_run.run_attempt }}
         run: node scripts/ci/nightly-qualify.mjs
+      - name: Give the matching Desktop build first access to Apple silicon
+        if: github.event_name == 'workflow_run' && steps.check.outputs.eligible == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGRESSION_ID: ${{ steps.check.outputs.regression_id }}
+          REGRESSION_ATTEMPT: ${{ steps.check.outputs.attempt }}
+        run: node scripts/ci/nightly-capacity.mjs ios
       - name: Authorize maintainer Mac
         id: mac
         if: github.run_attempt == 1 && inputs.macos_fallback && inputs.macos_fallback != 'hosted'

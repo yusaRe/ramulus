@@ -285,6 +285,7 @@ jobs:
     if: >-
       !cancelled() && !failure() && github.event_name == 'workflow_run' &&
       needs.qualify.outputs.eligible == 'true' && needs.qualify.outputs.publish == 'true' &&
+      needs.distribute.result == 'success' && needs.public-check.result == 'success' &&
       vars.NIGHTLY_DISTRIBUTION == 'enabled'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
