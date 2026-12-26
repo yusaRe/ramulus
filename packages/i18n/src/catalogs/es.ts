@@ -5763,6 +5763,7 @@ export const es: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Detalles",
   "graph.inspector.close": "Contraer detalles",
   "graph.inspector.objective": "Objetivo",
+  "graph.inspector.taskDetails": "Detalles de la tarea",
   "graph.inspector.criteria": "Criterios de aceptación",
   "graph.inspector.constraints": "Restricciones",
   "graph.inspector.refs": "Referencias",

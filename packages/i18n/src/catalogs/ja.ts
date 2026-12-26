@@ -5653,6 +5653,7 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "詳細",
   "graph.inspector.close": "詳細を閉じる",
   "graph.inspector.objective": "目的",
+  "graph.inspector.taskDetails": "タスクの詳細",
   "graph.inspector.criteria": "受け入れ基準",
   "graph.inspector.constraints": "制約",
   "graph.inspector.refs": "参照",

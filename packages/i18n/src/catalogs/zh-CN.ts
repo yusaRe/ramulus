@@ -5564,6 +5564,7 @@ export const zhCN = {
   "graph.inspector.open": "详情",
   "graph.inspector.close": "收起详情",
   "graph.inspector.objective": "任务目标",
+  "graph.inspector.taskDetails": "任务详情",
   "graph.inspector.criteria": "验收标准",
   "graph.inspector.constraints": "约束条件",
   "graph.inspector.refs": "参考上下文",

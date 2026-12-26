@@ -5648,6 +5648,7 @@ export const en: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Details",
   "graph.inspector.close": "Collapse details",
   "graph.inspector.objective": "Objective",
+  "graph.inspector.taskDetails": "Task details",
   "graph.inspector.criteria": "Acceptance criteria",
   "graph.inspector.constraints": "Constraints",
   "graph.inspector.refs": "References",

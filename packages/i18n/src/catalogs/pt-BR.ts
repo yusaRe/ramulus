@@ -5726,6 +5726,7 @@ export const ptBR: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Detalhes",
   "graph.inspector.close": "Recolher detalhes",
   "graph.inspector.objective": "Objetivo",
+  "graph.inspector.taskDetails": "Detalhes da tarefa",
   "graph.inspector.criteria": "Critérios de aceitação",
   "graph.inspector.constraints": "Restrições",
   "graph.inspector.refs": "Referências",

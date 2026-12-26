@@ -5587,6 +5587,7 @@ export const ko: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "상세 정보",
   "graph.inspector.close": "상세 정보 접기",
   "graph.inspector.objective": "목표",
+  "graph.inspector.taskDetails": "작업 세부 정보",
   "graph.inspector.criteria": "수락 기준",
   "graph.inspector.constraints": "제약 조건",
   "graph.inspector.refs": "참조",

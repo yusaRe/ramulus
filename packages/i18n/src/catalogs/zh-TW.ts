@@ -5427,6 +5427,7 @@ export const zhTW: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "詳細資料",
   "graph.inspector.close": "收合詳細資料",
   "graph.inspector.objective": "任務目標",
+  "graph.inspector.taskDetails": "任務詳情",
   "graph.inspector.criteria": "驗收標準",
   "graph.inspector.constraints": "限制條件",
   "graph.inspector.refs": "參考內容",

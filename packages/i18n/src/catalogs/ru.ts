@@ -5555,6 +5555,7 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Подробнее",
   "graph.inspector.close": "Свернуть подробности",
   "graph.inspector.objective": "Цель",
+  "graph.inspector.taskDetails": "Подробности задачи",
   "graph.inspector.criteria": "Критерии приёмки",
   "graph.inspector.constraints": "Ограничения",
   "graph.inspector.refs": "Ссылки и контекст",
