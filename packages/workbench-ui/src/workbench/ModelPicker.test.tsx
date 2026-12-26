@@ -644,9 +644,13 @@ describe("<ModelChip> & ModelPopover", () => {
     const label = () => container.querySelector(".mn")?.textContent;
     rerender(chip(compact, "gpt-5-codex"));
     expect(label()).toBe("GPT-5-Codex");
+    expect(container.querySelector(".loading-dots")).toBeNull();
     rerender(chip(compact, "auto/private-id"));
-    expect(label()).toBe("Checking…");
+    expect(container.querySelector('.model[aria-busy="true"] .loading-dots')).toBeTruthy();
+    expect(container.querySelector(".model")?.getAttribute("aria-label")).toContain("Checking…");
+    expect(container.textContent).not.toContain("Checking…");
     rerender(chip(CODEX_EXEC, "gemini-4-hydrogen"));
+    expect(container.querySelector(".loading-dots")).toBeNull();
     expect(label()).toBe("Gemini 4 Hydrogen · router");
   });
 

@@ -67,6 +67,18 @@ export function ComputerSidebarBody() {
 
   const closeSheet = () => api.ui.getState().set(() => ({ sheet: false }));
 
+  const sessionLabel = (title: string, agentTitle: string | undefined, meta: string, hostName?: string | null) => {
+    const owner = agentTitle || hostName;
+    if (!owner) return { title, tip: title, meta };
+    const detail = agentTitle ? t("sessions.ownerBy", { name: agentTitle }) : owner;
+    return {
+      title,
+      tip: `${title} · ${detail}`,
+      cls: "comp-sb-session",
+      sub: <span className="comp-sb-owner">{owner}</span>,
+    };
+  };
+
   const filteredBrowsers = browserSessions
     .filter((bs) => {
       if (bs.state === "hibernated") return false;
@@ -181,19 +193,14 @@ export function ComputerSidebarBody() {
                 key={sess.id}
                 d={0}
                 leaf
-                title={sess.target.label}
-                {...(ownerAgent
-                  ? { tip: `${sess.target.label} · ${t("sessions.ownerBy", { name: ownerAgent.title })}` }
-                  : {})}
+                {...sessionLabel(
+                  sess.target.label,
+                  ownerAgent?.title,
+                  t(`computer.state.${sess.state}`),
+                  owner?.local ? null : owner?.name,
+                )}
                 current={active}
                 id={<span className={`comp-status-dot is-${tone}`} aria-hidden="true" />}
-                meta={
-                  ownerAgent
-                    ? ownerAgent.title
-                    : owner && !owner.local && owner.name
-                      ? owner.name
-                      : t(`computer.state.${sess.state}`)
-                }
                 hov={
                   <button
                     type="button"
@@ -234,20 +241,16 @@ export function ComputerSidebarBody() {
                 key={bs.id}
                 d={0}
                 leaf
-                title={bsTitle}
-                {...(ownerAgent ? { tip: `${bsTitle} · ${t("sessions.ownerBy", { name: ownerAgent.title })}` } : {})}
+                {...sessionLabel(
+                  bsTitle,
+                  ownerAgent?.title,
+                  t(bs.backend === "headless_cdp" ? "browser.backend.headless" : "browser.backend.desktop"),
+                )}
                 id={
                   <span
                     className={`comp-status-dot is-${bs.state === "handoff_waiting" ? "att" : "accent"}`}
                     aria-hidden="true"
                   />
-                }
-                meta={
-                  ownerAgent
-                    ? ownerAgent.title
-                    : bs.backend === "headless_cdp"
-                      ? t("browser.backend.headless")
-                      : t("browser.backend.desktop")
                 }
                 onOpen={() => {
                   api.openTab(browserKey(bs.id), { dest: "workbench" });

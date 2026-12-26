@@ -13,7 +13,7 @@ const overviewKey = "plans:overview";
 const plansViews = lazyModule(() => import("./plans-views.tsx"));
 const PlansBody = plansViews.pick("PlansBody", null);
 const PlansHeaderAction = plansViews.pick("PlansHeaderAction", null);
-const PlansRender = plansViews.pick("PlansRender", <SurfacePending />);
+const PlansRender = plansViews.pick("PlansRender", <SurfacePending variant="list" labelKey="plans.loading" />);
 const PlansRightRender = plansViews.pick("PlansRightRender", null);
 const PlansCrumb = plansViews.pick("PlansCrumb", null);
 

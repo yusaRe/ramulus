@@ -1,3 +1,4 @@
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./companion-dest-styles.ts";
 import type { Agent, CompanionDelegation, CompanionRef, CompanionWorkerSession } from "@ramulus/core";
 import { useMemo, useState } from "react";
@@ -568,7 +569,7 @@ export function CompanionMattersView({ companionRef }: CompanionMattersViewProps
                       <Markdown text={body || `# ${activeMatter.title}`} />
                     </div>
                   ) : !edit && !matterFile.error && !matterFile.result ? (
-                    <span className="muted">{t("common.loading")}</span>
+                    <SurfacePending variant="lines" labelKey="file.loading" />
                   ) : null}
                 </section>
 

@@ -400,7 +400,9 @@ jobs:
             if [[ "$PLATFORM" == mac ]]; then
               : "${CSC_LINK:?Missing CSC_LINK}" "${CSC_KEY_PASSWORD:?Missing CSC_KEY_PASSWORD}"
               : "${APPLE_ID:?Missing APPLE_ID}" "${APPLE_APP_SPECIFIC_PASSWORD:?Missing APPLE_APP_SPECIFIC_PASSWORD}" "${APPLE_TEAM_ID:?Missing APPLE_TEAM_ID}"
-              EXTRA_ARGS+=("--config.dmg.sign=true" "--config.dmg.writeUpdateInfo=false")
+              # The artifact hook signs the DMG under forceCodeSigning so a timestamp retry
+              # never repeats app signing or notarization. The ZIP supplies updater metadata.
+              EXTRA_ARGS+=("--config.dmg.writeUpdateInfo=false")
               export DEBUG=electron-notarize,electron-notarize:staple
             else
               : "${WIN_CSC_LINK:?Missing WIN_CSC_LINK}" "${WIN_CSC_KEY_PASSWORD:?Missing WIN_CSC_KEY_PASSWORD}"

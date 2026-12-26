@@ -232,15 +232,24 @@ export function scheduledSlot(run) {
   return slotFor(Date.parse(run.created_at ?? run.run_started_at));
 }
 
-function scheduledRunsBySlot(nightlyRuns) {
+// GitHub can delay several schedules into the same slot. Use creation time,
+// not completion order, so a retry or a later no-op cannot replace the owner.
+export function scheduledRunsBySlot(nightlyRuns) {
   const bySlot = new Map();
   for (const run of nightlyRuns ?? []) {
     if (run?.event !== "schedule" || run?.head_branch !== "main") continue;
     const day = scheduledSlot(run);
     const current = bySlot.get(day);
-    if (!current || Date.parse(run.created_at ?? "") > Date.parse(current.created_at ?? "")) bySlot.set(day, run);
+    const delta = Date.parse(run.created_at) - Date.parse(current?.created_at);
+    if (!current || delta < 0 || (delta === 0 && run.id < current.id)) bySlot.set(day, run);
   }
   return bySlot;
+}
+
+export function scheduledRange(slot) {
+  const start = scheduledAt(slot);
+  const iso = (time) => new Date(time).toISOString().replace(".000Z", "Z");
+  return `${iso(start)}..${iso(start + interval - 1000)}`;
 }
 
 function slotEvidence(run, nightlyJobsByRun, buildRunEvidence) {

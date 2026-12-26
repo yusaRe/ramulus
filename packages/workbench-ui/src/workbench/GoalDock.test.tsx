@@ -161,6 +161,7 @@ describe("native goal controls", () => {
       });
       fireEvent(editor, new CustomEvent("ramulus:set-value", { detail: "Verify **these** edits" }));
       fireEvent.click(ui.container.querySelector("[data-composer-add]")!);
+      fireEvent.click(document.querySelector('[data-attach-act="tools"]')!);
       await waitFor(() => expect(document.querySelector('[data-attach-act="goal"]')).not.toBeNull());
       fireEvent.click(document.querySelector('[data-attach-act="goal"]')!);
       await waitFor(() => expect(ui.container.querySelector(".goal-mode")).not.toBeNull());
@@ -211,13 +212,18 @@ describe("native goal controls", () => {
         },
       ],
     });
+    const readCommands = vi.spyOn(client, "slashCommands");
     const store = createHostStore(client, { reconnectDelayMs: 25 });
     try {
       const ui = render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
       fireEvent.click(await ui.findByText("完善仓库 Wiki 工作台", {}, { timeout: 5000 }));
       await waitFor(() => expect(ui.container.querySelector("[data-composer-add]")).not.toBeNull());
       fireEvent.click(ui.container.querySelector("[data-composer-add]")!);
+      expect(document.querySelector('[data-attach-act="goal"]')).toBeNull();
+      expect(readCommands).not.toHaveBeenCalled();
+      fireEvent.click(document.querySelector('[data-attach-act="tools"]')!);
       await waitFor(() => expect(document.querySelector('[data-attach-act="goal"]')).not.toBeNull());
+      expect(readCommands).toHaveBeenCalledTimes(1);
       fireEvent.click(document.querySelector('[data-attach-act="goal"]')!);
       await waitFor(() => expect(ui.container.querySelector(".goal-mode")).not.toBeNull());
       expect(ui.container.querySelector(".goal-preview")).toBeNull();

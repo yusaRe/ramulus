@@ -137,6 +137,8 @@ jobs:
           node apps/mobile/scripts/verify-package.mjs "$app"
           echo "SIMULATOR_APP=$app" >> "$GITHUB_ENV"
       - run: pnpm accept:mobile install --platform ios --device "$SIMULATOR_UDID" --app "$SIMULATOR_APP"
-      - run: pnpm accept:mobile launch --platform ios --device "$SIMULATOR_UDID"
+      - name: Launch the installed app on the selected Simulator
+        timeout-minutes: 5
+        run: pnpm accept:mobile launch --platform ios --device "$SIMULATOR_UDID" --timeout 4m
       - if: always() && steps.prepare.outputs.device != ''
         run: pnpm accept:mobile shutdown --platform ios --device "$SIMULATOR_UDID"

@@ -70,7 +70,7 @@ import {
   resolveSuitePreview,
 } from "./execution-defaults.ts";
 import type { Executors } from "./executors.ts";
-import { checkExecutionPolicy, launchPermission } from "./launch-permission.ts";
+import { checkExecutionPolicy, launchPermission, transferPermission } from "./launch-permission.ts";
 import { libraryAccountSnapshot } from "./library-account.ts";
 import { type DelegationUpdates, ParentWakeQueue } from "./parent-wake.ts";
 import type { AgentRuntime } from "./runtime.ts";
@@ -3582,18 +3582,7 @@ export class OrchestrationService {
             fromAgent?.permissionMode,
             callerPrincipal !== null,
           );
-    const handoffPermissionMode: Agent["permissionMode"] = permissionModeAvailable(
-      execInfo.capabilities,
-      rawHandoffPerm,
-    )
-      ? rawHandoffPerm
-      : rawHandoffPerm === "read-only"
-        ? (() => {
-            throw new CommandError("unsupported", `${execInfo.name} does not support read-only permission mode`);
-          })()
-        : ((["auto", "ask", "full", "read-only"] as const).find((m) =>
-            permissionModeAvailable(execInfo.capabilities, m),
-          ) ?? rawHandoffPerm);
+    const handoffPermissionMode = transferPermission(rawHandoffPerm, execInfo);
     const inheritedPeers =
       handoffPermissionMode !== "read-only" && callerPrincipal && callerPrincipal.allowedPeerHostIds.length > 0
         ? [...callerPrincipal.allowedPeerHostIds]

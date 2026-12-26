@@ -584,6 +584,10 @@ export class ComputerCoordinator {
               (!ev.targetId || s.targetId === ev.targetId),
           );
     for (const session of candidates) {
+      // The native monitor identifies the interrupted Agent by lease. A late
+      // notification must not pause another share or a newer controller.
+      if (ev.kind === "physical_preempt" && ev.leaseId && this.leases.get(session.id)?.lease.id !== ev.leaseId)
+        continue;
       void this.triggerBargeIn(session.id, reason, systemActor).catch(() => {});
     }
   };
@@ -1777,7 +1781,10 @@ export class ComputerCoordinator {
             : "observing"
           : session.state,
       ...(session.mode === "live" || session.preempted ? { preempted: false, preemptReason: null } : {}),
-      controller: { kind: "none", actorId: null, leaseId: null, expiresAt: null },
+      controller:
+        session.state !== "stopped" && session.controller.kind === "human"
+          ? session.controller
+          : { kind: "none", actorId: null, leaseId: null, expiresAt: null },
       updatedAt: now,
       lastActivityAt: now,
     };
@@ -1971,7 +1978,7 @@ export class ComputerCoordinator {
   takeControl(
     sessionId: string,
     actor: ComputerActor,
-    options: { ttlMs?: number; connectionId?: string | null } = {},
+    options: { ttlMs?: number; connectionId?: string | null; liveGesture?: boolean } = {},
   ): ComputerInputLease {
     const session = this.getSession(sessionId, actor);
     this.assertCanControl(session, actor);
@@ -1985,13 +1992,35 @@ export class ComputerCoordinator {
     }
 
     const existing = this.leases.get(sessionId);
+    if (options.liveGesture) {
+      // Never turn a delayed click into a handoff acceptance, or replace an
+      // explicit human takeover (including one from the same operator).
+      if (
+        holderKind !== "human" ||
+        session.mode !== "live" ||
+        session.liveSubMode !== "act" ||
+        session.preempted ||
+        session.pendingApproval ||
+        session.state === "handoff_waiting" ||
+        session.handoff?.status === "human_taking_over" ||
+        (existing?.lease.holderKind === "human" && existing.lease.expiresAt > this.now())
+      ) {
+        throw new ComputerError(409, "control_busy", "Shared input is unavailable");
+      }
+    }
     if (existing && existing.lease.expiresAt > this.now()) {
       if (existing.lease.holderKind === "agent" && holderKind === "human") {
         // Human operator preempts Agent immediately
         this.cancelInFlightForSession(sessionId);
         this.revokeLeaseInternal(sessionId, actor, "lease.preempted");
       } else if (existing.lease.holderKind === "human" && holderKind === "agent") {
-        throw new ComputerError(409, "control_busy", "Human operator holds active control");
+        throw new ComputerError(
+          409,
+          "control_busy",
+          session.controller.liveGesture
+            ? "Brief Viewer input in progress. Let it finish, then recheck the session and target."
+            : "Human operator holds active control",
+        );
       } else if (existing.lease.holderId !== actor.actorId) {
         throw new ComputerError(409, "control_busy", "Another controller already holds the input lease");
       } else {
@@ -2056,6 +2085,7 @@ export class ComputerCoordinator {
         actorId: actor.actorId,
         leaseId: lease.id,
         expiresAt: lease.expiresAt,
+        ...(options.liveGesture && { liveGesture: true }),
       },
       handoff: updatedHandoff,
       updatedAt: now,
@@ -2091,6 +2121,9 @@ export class ComputerCoordinator {
     const session = this.getSession(sessionId, actor);
     this.assertCanControl(session, actor);
     const active = this.assertValidLease(sessionId, leaseId, actor);
+    if (session.controller.liveGesture) {
+      throw new ComputerError(409, "control_busy", "A Live gesture cannot be pinned by a viewer");
+    }
     const now = this.now();
     const nextExpiresAt = now + ttlMs;
     clearTimeout(active.timer);
@@ -5798,6 +5831,9 @@ export class ComputerCoordinator {
             ...(stream.requiresH264 ? { codec: "h264" } : {}),
             streamId: stream.id,
             maxFps: Math.min(rate.maxFps, limit?.maxFps ?? rate.maxFps),
+            // A refresh/ABR ceiling must not increase capture resolution and rebuild
+            // the encoder precisely when the viewer is under pressure.
+            ...(rate.maxFps > 60 && (limit?.maxFps ?? Infinity) <= 60 ? { dynamicSmooth120: true } : {}),
             maxBitrateBps: Math.min(rate.maxBitrateBps, limit?.maxBitrateBps ?? rate.maxBitrateBps),
           };
           await this.ipc.reconfigureStream(update, signal).catch(() => {});

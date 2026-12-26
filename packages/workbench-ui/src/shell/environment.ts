@@ -194,12 +194,15 @@ function ensureKeyboardWatcher(): void {
 function emitModality(patch: Partial<InputModality>, forceEmit = false): void {
   if (patch.lastInput !== undefined) liveLastInput = patch.lastInput;
   const next: InputModality = { ...modalityState, ...patch };
-  const touchChanged = (next.lastInput === "touch") !== (modalityState.lastInput === "touch");
+  // Direct input suppresses hover cursors. Keep pen, touch and indirect input distinct.
+  const pointerChanged =
+    (next.lastInput === "touch") !== (modalityState.lastInput === "touch") ||
+    (next.lastInput === "pen") !== (modalityState.lastInput === "pen");
   if (
     next.primaryPointer === modalityState.primaryPointer &&
     next.canHover === modalityState.canHover &&
     next.keyboardMode === modalityState.keyboardMode &&
-    (!forceEmit ? !touchChanged : next.lastInput === modalityState.lastInput)
+    (!forceEmit ? !pointerChanged : next.lastInput === modalityState.lastInput)
   ) {
     return;
   }

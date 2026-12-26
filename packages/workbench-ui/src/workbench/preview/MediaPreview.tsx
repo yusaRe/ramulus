@@ -1687,13 +1687,8 @@ export default function MediaPreview({
               <div className="preview-video-status-pill" role="status">
                 {t(modeError)}
               </div>
-            ) : pending ? (
-              <VideoLoadingStatus />
-            ) : buffering ? (
-              <div className="preview-video-status-pill" role="status">
-                <span className="spin" aria-hidden="true" />
-                <span>{t("preview.buffering")}</span>
-              </div>
+            ) : pending || buffering ? (
+              <VideoLoadingStatus buffering={!pending && buffering} />
             ) : showCover && !playing && !scrubbing && !isFullscreen ? (
               <button
                 type="button"
@@ -1927,12 +1922,7 @@ export default function MediaPreview({
                   <span>{formatMediaTime(duration)}</span>
                 </>
               ) : null}
-              {buffering ? (
-                <>
-                  <span className="preview-hud-dot" aria-hidden="true" />
-                  <span>{t("preview.buffering")}</span>
-                </>
-              ) : null}
+              {buffering ? <span className="spin" role="status" aria-label={t("preview.buffering")} /> : null}
             </div>
           </div>
 

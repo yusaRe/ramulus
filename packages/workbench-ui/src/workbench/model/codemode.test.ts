@@ -1,6 +1,7 @@
 import type { ItemOf } from "@ramulus/core";
 import { describe, expect, it } from "vitest";
 import {
+  codemodeOutputHeader,
   extractCodemodeInput,
   extractScriptSummary,
   formatNestedCost,
@@ -40,6 +41,19 @@ describe("codemode model helpers", () => {
     );
     expect(parsed.extraJson).toBeNull();
     expect(extractScriptSummary(parsed.code)).toBe("Gather repo status");
+  });
+
+  it("reads the header independently of the body for CRLF and incomplete streams", () => {
+    const header = "Script completed\r\nWall time 0.25 seconds\r\nOutput:\r\n";
+    const text = `${header}first\r\nlast`;
+    expect(codemodeOutputHeader(text)).toEqual({ statusHeader: "completed", wallTimeSec: 0.25, offset: header.length });
+    expect(parseCodemodeOutput(text).mainOutput).toBe("first\nlast");
+    expect(codemodeOutputHeader("Script completed\nWall time ")).toEqual({
+      statusHeader: null,
+      wallTimeSec: null,
+      offset: 0,
+    });
+    expect(extractScriptSummary("\n// @options: {}\n//\n// Find  the file\nreturn 1;")).toBe("Find the file");
   });
 
   it("parses Pi codemode output envelope, console output, script error, full output path, and saved images", () => {

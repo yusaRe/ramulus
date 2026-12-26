@@ -152,6 +152,16 @@ export const ContextInspector = memo(function ContextInspector({
   const canCompact = Boolean(agent && exec?.capabilities.compact);
 
   const [hoveredSeg, setHoveredSeg] = useState<SegmentId | null>(null);
+  const segmentFeedback = (id: SegmentId) => ({
+    onPointerEnter: (event: React.PointerEvent<HTMLButtonElement>) => {
+      if (event.pointerType === "mouse") setHoveredSeg(id);
+    },
+    onPointerLeave: () => setHoveredSeg(null),
+    onFocus: (event: React.FocusEvent<HTMLButtonElement>) => {
+      if (event.currentTarget.matches(":focus-visible")) setHoveredSeg(id);
+    },
+    onBlur: () => setHoveredSeg(null),
+  });
   const [runtimeExplainOpen, setRuntimeExplainOpen] = useState(false);
   const [expandedRuleKey, setExpandedRuleKey] = useState<string | null>(null);
   const [expandedMcp, setExpandedMcp] = useState<string | null>(null);
@@ -705,10 +715,7 @@ export const ContextInspector = memo(function ContextInspector({
                                 : `${seg.label} · ${fmtTokens(seg.tokens)} (${Math.round(share)}%)`
                             }
                             aria-label={`${seg.label}: ${fmtTokens(seg.tokens)}`}
-                            onMouseEnter={() => setHoveredSeg(seg.id)}
-                            onMouseLeave={() => setHoveredSeg(null)}
-                            onFocus={() => setHoveredSeg(seg.id)}
-                            onBlur={() => setHoveredSeg(null)}
+                            {...segmentFeedback(seg.id)}
                             onClick={() => handleSegmentClick(seg.id)}
                           />
                         );
@@ -728,10 +735,7 @@ export const ContextInspector = memo(function ContextInspector({
                           className={`ctxi-legend-item${isDim ? " is-dim" : ""}${isLit ? " is-lit" : ""}`}
                           aria-expanded={seg.id === "external" ? runtimeExplainOpen : undefined}
                           title={seg.tip ?? seg.label}
-                          onMouseEnter={() => setHoveredSeg(seg.id)}
-                          onMouseLeave={() => setHoveredSeg(null)}
-                          onFocus={() => setHoveredSeg(seg.id)}
-                          onBlur={() => setHoveredSeg(null)}
+                          {...segmentFeedback(seg.id)}
                           onClick={() => handleSegmentClick(seg.id)}
                         >
                           <span className="ctxi-legend-dot" data-seg={seg.id} aria-hidden="true" />

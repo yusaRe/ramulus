@@ -91,6 +91,11 @@ const THREAD_PROBE_TIMEOUT_MS = 2_000;
 const CODEX_SUBAGENT_POLL_MS = 1_500;
 const MAX_CHILD_POLL_MS = 24_000;
 const MAX_CHILD_READS = 2;
+const LOG_WRITE_WARNING_WINDOW_MS = 5 * 60_000;
+const LOG_WRITE_WARNINGS = new Set([
+  "Codex couldn't save diagnostic logs to its local database. Run `codex doctor` for diagnostics.",
+  "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics.",
+]);
 
 /** Converts hierarchical Codex 0.172+ agent paths (`/root/read_witness`) into clean titles + optional role. */
 function parseCodexAgentPath(raw: string | null): { title: string | null; role: string | null } {
@@ -1482,15 +1487,18 @@ class CodexSession implements AgentSession {
   #turnSettings: "enabled" | "disabled" | "unconfirmed" = "disabled";
   #catalogCache: { get(): ModelOption[] | null; set(models: ModelOption[]): void } | null = null;
   #serviceTierFastActive = false;
+  readonly #claimLogWarning: () => boolean;
 
   constructor(
     binary: string,
     options: StartOptions,
     env: NodeJS.ProcessEnv,
+    claimLogWarning: () => boolean,
     forkOnly = false,
     catalogCache: { get(): ModelOption[] | null; set(models: ModelOption[]): void } | null = null,
   ) {
     this.#options = options;
+    this.#claimLogWarning = claimLogWarning;
     this.#forkOnly = forkOnly;
     this.#catalogCache = catalogCache;
     this.#currentMode = options.permissionMode;
@@ -3681,6 +3689,8 @@ class CodexSession implements AgentSession {
       }
       case "warning": {
         const msg = str(params.message).trim();
+        // Idle sessions have no turn to display a notice and must not consume the profile's first warning.
+        if (!notifThreadId && core.turnActive && LOG_WRITE_WARNINGS.has(msg) && !this.#claimLogWarning()) return;
         // This startup notice describes our own thread override and embeds the user's config path.
         // Keep warnings about any user-selected features, including combined notices.
         if (
@@ -4237,6 +4247,17 @@ export function createCodexAdapter(base: AdapterOptions): AgentAdapter {
   const catalogCache = new Map<string, { models: ModelOption[]; expiresAt: number }>();
   const cacheKeyFor = (binary: string, env: NodeJS.ProcessEnv): string =>
     `${binary}\0${env.CODEX_HOME ?? ""}\0${env.HOME ?? ""}`;
+  // Codex reports the same shared log DB failure once per app-server process.
+  const logWarningExpiry = new Map<string, number>();
+  const claimLogWarning = (key: string): boolean => {
+    const now = Date.now();
+    for (const [profile, expiresAt] of logWarningExpiry) {
+      if (expiresAt <= now) logWarningExpiry.delete(profile);
+    }
+    if (logWarningExpiry.has(key)) return false;
+    logWarningExpiry.set(key, now + LOG_WRITE_WARNING_WINDOW_MS);
+    return true;
+  };
   const getCachedCatalog = (binary: string, env: NodeJS.ProcessEnv): ModelOption[] | null => {
     const hit = catalogCache.get(cacheKeyFor(binary, env));
     if (!hit) return null;
@@ -4262,10 +4283,17 @@ export function createCodexAdapter(base: AdapterOptions): AgentAdapter {
     };
     // A writer that never runs a turn needs the socket policy, but no parent Agent authority.
     if (forkOpts?.forkOnly) delete env.RAMULUS_AGENT_TOKEN;
-    const session = new CodexSession(launch.binary, opts, env, Boolean(forkOpts?.forkOnly), {
-      get: () => getCachedCatalog(launch.binary, env),
-      set: (models) => setCachedCatalog(launch.binary, env, models),
-    });
+    const session = new CodexSession(
+      launch.binary,
+      opts,
+      env,
+      () => claimLogWarning(cacheKeyFor(launch.binary, env)),
+      Boolean(forkOpts?.forkOnly),
+      {
+        get: () => getCachedCatalog(launch.binary, env),
+        set: (models) => setCachedCatalog(launch.binary, env, models),
+      },
+    );
     await session.open(resumeId, forkOpts);
     return session;
   };

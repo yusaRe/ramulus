@@ -1,5 +1,5 @@
 // ChatGPT & Claude conversation importer + AES-256-GCM encrypted `.ramulus-backup` export/restore and scheduled backups.
-import { createCipheriv, createDecipheriv, randomBytes, randomUUID, scrypt } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID, scrypt } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual, promisify } from "node:util";
@@ -12,6 +12,7 @@ import {
   type BackupExportResult,
   BackupRestoreRequest,
   type BackupRestoreResult,
+  type BackupReview,
   BackupScheduleConfig,
   type BackupScheduleInterval,
   BackupScheduleRunResult,
@@ -19,6 +20,7 @@ import {
   BackupScheduleUpdate,
   ChatImportRequest,
   type ChatImportResult,
+  type ChatImportReview,
   LibraryEntry,
   LibrarySettings,
   PermissionPrefs,
@@ -30,7 +32,14 @@ import { z } from "zod";
 import type { SecretVault } from "../security/vault.ts";
 import type { Repo } from "../storage/repo.ts";
 import { newId } from "../util/ids.ts";
-import { assertSafeSkillRelPath, type SkillStoreService, walkSkillDirFiles } from "./library/skill-store.ts";
+import { LibraryFileStage } from "./library/file-stage.ts";
+import {
+  assertSafeSkillRelPath,
+  computeSkillDirDigest,
+  copySkillDirFiltered,
+  SkillStoreService,
+  walkSkillDirFiles,
+} from "./library/skill-store.ts";
 import type { UsageAnalyticsService } from "./usage.ts";
 
 const BACKUP_MAGIC = Buffer.from("RMBK0002", "ascii");
@@ -128,9 +137,9 @@ function backupStem(fileName: string): string {
 }
 
 export class DataPortabilityError extends Error {
-  readonly status: 400 | 404 | 413 | 429;
+  readonly status: 400 | 404 | 409 | 413 | 429;
   readonly code: string;
-  constructor(status: 400 | 404 | 413 | 429, code: string, message: string) {
+  constructor(status: 400 | 404 | 409 | 413 | 429, code: string, message: string) {
     super(message);
     this.name = "DataPortabilityError";
     this.status = status;
@@ -478,7 +487,7 @@ export class DataPortabilityService {
     throw new DataPortabilityError(400, "no_workspace", "No available workspace found for chat import");
   }
 
-  importChats(rawInput: ChatImportRequest): ChatImportResult {
+  #parseChats(rawInput: ChatImportRequest) {
     const parsed = ChatImportRequest.safeParse(rawInput);
     if (!parsed.success) {
       throw new DataPortabilityError(400, "invalid_input", parsed.error.issues[0]?.message ?? "Invalid import payload");
@@ -498,6 +507,24 @@ export class DataPortabilityService {
     const conversations =
       input.source === "chatgpt" ? parseChatGptExport(json, now, warnings) : parseClaudeExport(json, now, warnings);
 
+    return { input, workspaceId, warnings, conversations };
+  }
+
+  previewChats(rawInput: ChatImportRequest): ChatImportReview {
+    const { input, workspaceId, warnings, conversations } = this.#parseChats(rawInput);
+    const usable = conversations.filter((c) => c.messages.length > 0);
+    return {
+      source: input.source,
+      workspaceId,
+      conversations: usable.length,
+      messages: usable.reduce((count, c) => count + c.messages.length, 0),
+      skipped: conversations.length - usable.length,
+      warnings: warnings.length,
+    };
+  }
+
+  importChats(rawInput: ChatImportRequest): ChatImportResult {
+    const { input, workspaceId, warnings, conversations } = this.#parseChats(rawInput);
     const agentIds: string[] = [];
     let skippedCount = 0;
 
@@ -707,7 +734,22 @@ export class DataPortabilityService {
     return this.#withArchiveSlot(() => this.#restoreBackup(rawInput));
   }
 
-  async #restoreBackup(rawInput: BackupRestoreRequest): Promise<BackupRestoreResult> {
+  previewRestore(rawInput: BackupRestoreRequest): Promise<BackupReview> {
+    return this.#withArchiveSlot(async () => (await this.#planRestore(rawInput)).preview);
+  }
+
+  restoreReviewed(rawInput: BackupRestoreRequest, version: string): Promise<BackupRestoreResult> {
+    return this.#withArchiveSlot(() => this.#restoreBackup(rawInput, version));
+  }
+
+  async #restoreBackup(rawInput: BackupRestoreRequest, expected?: string): Promise<BackupRestoreResult> {
+    const { preview, apply } = await this.#planRestore(rawInput);
+    if (expected !== undefined && expected !== preview.version)
+      throw new DataPortabilityError(409, "command_conflict", "Backup or destination changed. Preview again.");
+    return apply();
+  }
+
+  async #planRestore(rawInput: BackupRestoreRequest) {
     const parsed = BackupRestoreRequest.safeParse(rawInput);
     if (!parsed.success) {
       throw new DataPortabilityError(
@@ -779,7 +821,7 @@ export class DataPortabilityService {
     }
     const data = validated.data;
     const now = this.#now();
-
+    const actions: Array<() => void> = [];
     // Restore usage budget.
     let budgetRestored = false;
     const currentBudget = this.#usage.getBudget();
@@ -789,7 +831,7 @@ export class DataPortabilityService {
         data.usageBudget.monthlyLimitUsd !== null ||
         data.usageBudget.warnAtPercent !== currentBudget.warnAtPercent
       ) {
-        this.#usage.updateBudget(data.usageBudget);
+        actions.push(() => this.#usage.updateBudget(data.usageBudget));
         budgetRestored = true;
       }
     }
@@ -800,7 +842,7 @@ export class DataPortabilityService {
     if (incomingPrefs) {
       const existingPrefs = this.#repo.userPreferences();
       if (mergeMode === "overwrite_settings" || !existingPrefs) {
-        this.#repo.write(() => this.#repo.saveUserPreferences(incomingPrefs));
+        actions.push(() => this.#repo.saveUserPreferences(incomingPrefs));
         preferencesRestored = true;
       }
     }
@@ -809,7 +851,7 @@ export class DataPortabilityService {
     if (incomingAutoResume) {
       const hasExistingAutoResume = this.#repo.getKv("host.auto_resume") !== null;
       if (mergeMode === "overwrite_settings" || !hasExistingAutoResume) {
-        this.#repo.write(() => this.#repo.saveAutoResumeSettings(incomingAutoResume));
+        actions.push(() => this.#repo.saveAutoResumeSettings(incomingAutoResume));
         preferencesRestored = true;
       }
     }
@@ -825,7 +867,7 @@ export class DataPortabilityService {
               byWorkspace: {},
               confirmedFullWorkspaces: {},
             };
-      this.#repo.write(() => this.#repo.savePermissionSettings(prefs));
+      actions.push(() => this.#repo.savePermissionSettings(prefs));
       preferencesRestored = true;
     }
 
@@ -866,104 +908,167 @@ export class DataPortabilityService {
         !isDeepStrictEqual(curSettings, nextSettings) &&
         (mergeMode === "overwrite_settings" || this.#repo.library().length === 0)
       ) {
-        this.#repo.write(() => this.#repo.saveLibrarySettings(nextSettings));
+        actions.push(() => this.#repo.saveLibrarySettings(nextSettings));
         librarySettingsRestored = true;
       }
     }
 
-    // Restore Library entries (preserving local-only / offHere / localOverride; hooks always restore untargeted)
-    let libraryEntriesRestored = 0;
-    const incomingLibraryEntries = data.libraryEntries;
-    if (incomingLibraryEntries?.length) {
-      const existing = this.#repo.library();
-      const byKindName = new Map(existing.map((e) => [`${e.resource.kind}:${e.resource.name}`, e]));
-      this.#repo.write(() => {
-        for (const incoming of incomingLibraryEntries) {
-          const key = `${incoming.resource.kind}:${incoming.resource.name}`;
-          const prev = byKindName.get(key);
-          const safeTargets =
-            incoming.resource.kind === "hook" ? [] : incoming.targets.filter((t) => t.workspaceId === null);
-          if (prev) {
-            if (mergeMode !== "overwrite_settings") continue;
-            // Preserve local machine overrides on overwrite
-            let nextRes = incoming.resource;
-            if (
-              nextRes.kind === "mcp" &&
-              nextRes.server.transport === "stdio" &&
-              prev.resource.kind === "mcp" &&
-              prev.resource.server.transport === "stdio" &&
-              prev.resource.server.localOverride
-            ) {
-              nextRes = {
-                ...nextRes,
-                server: { ...nextRes.server, localOverride: prev.resource.server.localOverride },
-              };
-            }
-            const next = {
-              ...prev,
-              resource: nextRes,
-              ...(incoming.note !== undefined ? { note: incoming.note } : {}),
-              ...(incoming.group !== undefined ? { group: incoming.group } : {}),
-              ...(incoming.disabled !== undefined ? { disabled: incoming.disabled } : {}),
-              targets: safeTargets.length > 0 ? safeTargets : prev.targets,
-            };
-            if (isDeepStrictEqual(prev, next)) continue;
-            this.#repo.saveLibraryEntry({
-              ...next,
-              revision: prev.revision + 1,
-              updatedAt: now,
-            });
-            libraryEntriesRestored++;
-          } else {
-            this.#repo.saveLibraryEntry({
-              ...incoming,
-              id: newId("lib"),
-              revision: 1,
-              createdAt: incoming.createdAt || now,
-              updatedAt: now,
-              targets: safeTargets,
-            });
-            libraryEntriesRestored++;
-          }
+    const incomingLibraryEntries = data.libraryEntries ?? [];
+    const toSave: LibraryEntry[] = [];
+    let created = 0,
+      replaced = 0;
+    const existing = this.#repo.library();
+    const byKindName = new Map(existing.map((e) => [`${e.resource.kind}:${e.resource.name}`, e]));
+    const seen = new Set<string>();
+    for (const item of incomingLibraryEntries) {
+      const incoming = sanitizeEntryForPortableBackup(item);
+      const key = `${incoming.resource.kind}:${incoming.resource.name}`;
+      if (seen.has(key)) throw new DataPortabilityError(400, "invalid_backup", "Duplicate Library entry");
+      seen.add(key);
+      const prev = byKindName.get(key);
+      const safeTargets =
+        incoming.resource.kind === "hook" ? [] : incoming.targets.filter((t) => t.workspaceId === null);
+      if (prev) {
+        if (
+          mergeMode !== "overwrite_settings" ||
+          prev.localOnly ||
+          (prev.resource.kind === "skill" && prev.resource.linkedDir)
+        )
+          continue;
+        // Preserve local machine overrides on overwrite
+        let nextRes = incoming.resource;
+        if (
+          nextRes.kind === "mcp" &&
+          nextRes.server.transport === "stdio" &&
+          prev.resource.kind === "mcp" &&
+          prev.resource.server.transport === "stdio" &&
+          prev.resource.server.localOverride
+        ) {
+          nextRes = {
+            ...nextRes,
+            server: { ...nextRes.server, localOverride: prev.resource.server.localOverride },
+          };
         }
-      });
-
-      // Materialize restored skills & asset files into disk SkillStore
-      if (this.#skillStore) {
-        const assetByName = new Map((data.skillAssets ?? []).map((a) => [a.skillName, a.files]));
-        for (const entry of this.#repo.library()) {
-          if (entry.resource.kind !== "skill") continue;
-          const dir = this.#skillStore.ensureMaterialized(entry.resource);
-          const files = assetByName.get(entry.resource.name);
-          if (files) {
-            for (const [rel, b64] of Object.entries(files)) {
-              try {
-                const safeRel = assertSafeSkillRelPath(rel);
-                const dest = join(dir, safeRel);
-                mkdirSync(dirname(dest), { recursive: true });
-                writeFileSync(dest, Buffer.from(b64, "base64"));
-              } catch {
-                // skip invalid asset path
-              }
-            }
-          }
-        }
-      }
-      if (libraryEntriesRestored > 0 || librarySettingsRestored) {
-        this.#onLibraryRestored?.();
+        const next = {
+          ...prev,
+          resource: nextRes,
+          ...(incoming.note !== undefined ? { note: incoming.note } : {}),
+          ...(incoming.group !== undefined ? { group: incoming.group } : {}),
+          ...(incoming.disabled !== undefined ? { disabled: incoming.disabled } : {}),
+          targets:
+            incoming.resource.kind === "hook"
+              ? []
+              : safeTargets.length > 0
+                ? [...safeTargets, ...prev.targets.filter((t) => t.workspaceId !== null)]
+                : prev.targets,
+        };
+        if (isDeepStrictEqual(prev, next)) continue;
+        toSave.push({
+          ...next,
+          revision: prev.revision + 1,
+          updatedAt: now,
+        });
+        replaced++;
+      } else {
+        toSave.push({
+          ...incoming,
+          id: newId("lib"),
+          revision: 1,
+          createdAt: incoming.createdAt || now,
+          updatedAt: now,
+          targets: safeTargets,
+        });
+        created++;
       }
     }
 
-    return {
-      restoredAt: now,
-      meta: data.meta,
-      restored: {
-        preferencesRestored,
-        budgetRestored,
-        ...(libraryEntriesRestored > 0 ? { libraryEntriesRestored } : {}),
-        ...(librarySettingsRestored ? { librarySettingsRestored } : {}),
-      },
+    const savedSkills = toSave.flatMap((e) => (e.resource.kind === "skill" ? [e.resource] : []));
+    const skillStore = this.#skillStore;
+    const files = savedSkills.map((skill) => {
+      if (!skillStore) return null;
+      if (skillStore.linkedTarget(skill.name))
+        throw new DataPortabilityError(409, "command_conflict", "Cannot replace a linked Skill directory");
+      if (!skillStore.exists(skill.name)) return null;
+      if (!byKindName.has(`skill:${skill.name}`))
+        throw new DataPortabilityError(409, "command_conflict", "Local Skill folder already exists");
+      return computeSkillDirDigest(skillStore.skillDirPath(skill.name));
+    });
+    const version = createHash("sha256")
+      .update(binary)
+      .update(
+        JSON.stringify([
+          this.#hostId,
+          mergeMode,
+          currentBudget,
+          this.#repo.userPreferences()?.revision,
+          this.#repo.getKv("host.auto_resume"),
+          this.#repo.permissionSettings().revision,
+          this.#repo.librarySettings(),
+          existing.map((e) => [e.id, e.revision]),
+          files,
+        ]),
+      )
+      .digest("hex");
+    const preview: BackupReview = {
+      verified: true,
+      version,
+      mergeMode,
+      formatVersion: data.meta.formatVersion,
+      sameHost: data.meta.hostId === this.#hostId,
+      preferences: preferencesRestored,
+      budget: budgetRestored,
+      librarySettings: librarySettingsRestored,
+      created,
+      replaced,
+      skipped: incomingLibraryEntries.length - created - replaced,
+      untargetedHooks: toSave.filter((e) => e.resource.kind === "hook").length,
+      skillDirectories: savedSkills.length,
     };
+    const apply = (): BackupRestoreResult => {
+      const stage = skillStore && savedSkills.length ? new LibraryFileStage(dirname(skillStore.rootDir)) : null;
+      try {
+        if (stage && skillStore) {
+          const staging = new SkillStoreService(stage.root);
+          const assetByName = new Map((data.skillAssets ?? []).map((a) => [a.skillName, a.files]));
+          for (const skill of savedSkills) {
+            if (skillStore.exists(skill.name))
+              copySkillDirFiltered(skillStore.skillDirPath(skill.name), staging.skillDirPath(skill.name));
+            const generated = staging.syncFromResource(skill);
+            const directory = generated.dirPath;
+            for (const [rel, b64] of Object.entries(assetByName.get(skill.name) ?? {})) {
+              const safeRel = assertSafeSkillRelPath(rel);
+              if (safeRel === "SKILL.md" || safeRel === "manifest.json") continue;
+              const dest = join(directory, safeRel);
+              mkdirSync(dirname(dest), { recursive: true });
+              writeFileSync(dest, Buffer.from(b64, "base64"));
+            }
+            stage.replace(skillStore.skillDirPath(skill.name), directory);
+          }
+        }
+        this.#repo.write(() => {
+          stage?.publish();
+          for (const action of actions) action();
+          for (const entry of toSave) this.#repo.saveLibraryEntry(entry);
+        });
+      } catch (error) {
+        stage?.rollback();
+        throw error;
+      } finally {
+        stage?.close();
+      }
+      if (toSave.length || librarySettingsRestored) this.#onLibraryRestored?.();
+      return {
+        restoredAt: now,
+        meta: data.meta,
+        restored: {
+          preferencesRestored,
+          budgetRestored,
+          ...(toSave.length ? { libraryEntriesRestored: toSave.length } : {}),
+          ...(librarySettingsRestored ? { librarySettingsRestored } : {}),
+        },
+      };
+    };
+    return { preview, apply };
   }
 
   #readStoredSchedule(): StoredBackupSchedule {
@@ -1214,15 +1319,21 @@ export class DataPortabilityService {
           signal: AbortSignal.timeout(WEBDAV_TIMEOUT_MS),
         });
         if (!res.ok) {
-          const detail = (await res.text().catch(() => "")).trim().slice(0, 200);
-          const message = detail
-            ? `WebDAV upload failed with HTTP ${res.status}: ${detail}`
-            : `WebDAV upload failed with HTTP ${res.status}`;
-          return recordFailure(uploadUrl, message);
+          await res.body?.cancel().catch(() => {});
+          // Never persist arbitrary server response text in settings, logs or status events.
+          const reason =
+            res.status === 507
+              ? "Storage quota exceeded"
+              : res.status === 401 || res.status === 403
+                ? "Access denied"
+                : "Upload rejected";
+          return recordFailure(uploadUrl, `WebDAV upload failed with HTTP ${res.status}: ${reason}`);
         }
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        return recordFailure(uploadUrl, `WebDAV upload failed: ${message}`);
+        return recordFailure(
+          uploadUrl,
+          err instanceof Error && err.name === "TimeoutError" ? "WebDAV upload timed out" : "WebDAV connection failed",
+        );
       }
 
       this.#saveStoredSchedule({

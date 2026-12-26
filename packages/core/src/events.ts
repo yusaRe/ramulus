@@ -185,6 +185,18 @@ export type SnapshotDeferredSlices = z.infer<typeof SnapshotDeferredSlices>;
 
 /** Full model catalogs for all executors, fetched lazily when pickers or settings views need the complete list. */
 export const ExecutorModelsCatalog = z.object({
+  catalogs: z
+    .record(
+      z.string(),
+      z.object({
+        supported: z.boolean(),
+        readiness: z.string(),
+        fallback: z.string().optional(),
+        verifiedAt: z.number().optional(),
+        expiresAt: z.number().optional(),
+      }),
+    )
+    .optional(),
   executors: z.record(z.string(), z.array(ModelOption)),
   revisions: z.record(z.string(), z.string()).optional(),
 });
@@ -716,6 +728,11 @@ export const Routes = {
   suites: "/api/suites",
   suite: (name: string) => `/api/suites/${encodeURIComponent(name)}`,
   suitePreview: (name: string) => `/api/suites/${encodeURIComponent(name)}/preview`,
+  launchResolution: "/api/agents/launch-resolution",
+  libraryConsumers: (entryId: string) => `/api/library/consumers/${encodeURIComponent(entryId)}`,
+  libraryResolution: "/api/library/resolution",
+  agentIdentity: (id: string) => `/api/agents/${encodeURIComponent(id)}/identity`,
+  agentConfig: (id: string) => `/api/agents/${encodeURIComponent(id)}/config`,
   libraryEffective: "/api/library/effective",
   libraryRoutingRecommend: "/api/library/routing/recommend",
   libraryRevisions: (entryId: string) => `/api/library/entries/${encodeURIComponent(entryId)}/revisions`,
@@ -748,6 +765,9 @@ export const Routes = {
   libraryMcpRouterStatus: "/api/library/mcp/router",
   libraryMcpRouterConnect: "/api/library/mcp/router/connect",
   libraryMcpPreinstall: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/preinstall`,
+  libraryMcpOAuthStatus: (entryId: string, flowId: string) =>
+    `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/status/${encodeURIComponent(flowId)}`,
+  libraryMcpOAuthCancel: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/cancel`,
   libraryMcpOAuthStart: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/start`,
   libraryMcpOAuthAccounts: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/accounts`,
   libraryMcpOAuthUseAccount: (entryId: string) => `/api/library/mcp/${encodeURIComponent(entryId)}/oauth/use`,
@@ -761,6 +781,7 @@ export const Routes = {
   librarySkillsRemoveGone: "/api/library/skills/remove-gone",
   librarySkillFiles: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/files`,
   librarySkillFile: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/file`,
+  librarySkillFileChange: (entryId: string) => `/api/library/skills/${encodeURIComponent(entryId)}/file/review`,
   libraryProjects: "/api/library/projects",
   libraryProjectSync: (workspaceId: string) => `/api/library/projects/${encodeURIComponent(workspaceId)}/sync`,
   libraryProjectExport: (workspaceId: string) => `/api/library/projects/${encodeURIComponent(workspaceId)}/export`,
@@ -768,6 +789,7 @@ export const Routes = {
   libraryProjectImportOwn: (workspaceId: string) =>
     `/api/library/projects/${encodeURIComponent(workspaceId)}/import-own`,
   libraryPlugins: "/api/library/plugins",
+  libraryPluginChange: "/api/library/plugins/change",
   libraryPluginsMarket: "/api/library/plugins/market",
   libraryPluginsProbe: "/api/library/plugins/probe",
   libraryPluginsInstall: "/api/library/plugins/install",
@@ -782,6 +804,7 @@ export const Routes = {
   libraryHookTest: (entryId: string) => `/api/library/hooks/${encodeURIComponent(entryId)}/test`,
   libraryAgentFilesWriteBlock: (workspaceId: string) =>
     `/api/workspaces/${encodeURIComponent(workspaceId)}/agent-files/write-block`,
+  libraryGlobalFileChange: (executor: string) => `/api/library/global-files/${encodeURIComponent(executor)}/review`,
   libraryGlobalFiles: "/api/library/global-files",
   libraryGlobalFile: (executor: string) => `/api/library/global-files/${encodeURIComponent(executor)}`,
   libraryGlobalFileWriteBlock: (executor: string) =>

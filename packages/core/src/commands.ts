@@ -1,5 +1,6 @@
 // Client → Host commands. Each carries a client-generated commandId; the Host returns the
 // same receipt for a repeated commandId instead of applying it twice.
+
 import { z } from "zod";
 import { AttachmentRef, Mention, RequestAnswer, ReviewTarget } from "./agent-protocol.ts";
 import { AgentAutoResumeOverride } from "./auto-resume.ts";
@@ -50,6 +51,7 @@ import {
 } from "./model.ts";
 import { AssignmentRetryPolicy, ContextBundle, ReportArtifact, ReportFinding } from "./orchestration.ts";
 import { ScheduleSpec } from "./scheduling.ts";
+import { SettingsQuery } from "./settings.ts";
 import { PackageSlug } from "./skills.ts";
 import { BuiltinSkillsPolicy, GuidanceScenario } from "./skills-meta.ts";
 import {
@@ -96,6 +98,7 @@ const cmd = <T extends string, S extends z.ZodRawShape>(type: T, shape: S) =>
 
 export const Command = z
   .discriminatedUnion("type", [
+    cmd("settings.apply", { query: SettingsQuery }),
     cmd("library.add", {
       resource: LibraryResource,
       note: z.string().trim().max(200).optional(),
@@ -144,6 +147,7 @@ export const Command = z
     }),
     // One atomic resource-row edit. Hooks still use individual, revision-checked approvals.
     cmd("library.assign", {
+      revision: z.number().int().positive().optional(),
       entryId: Id,
       workspaceId: Id.nullable(),
       changes: z
@@ -162,6 +166,7 @@ export const Command = z
     }),
     cmd("library.switchInstructionSet", { setId: Id, version: z.string().regex(/^sha256:[0-9a-f]{64}$/) }),
     cmd("library.settings.update", {
+      expectedVersion: z.string().optional(),
       settings: LibrarySettings,
       expectedActiveSetId: Id.optional(),
       removeEmptySetId: Id.optional(),
@@ -528,7 +533,14 @@ export const Command = z
     cmd("agent.archiveBatch", { agentIds: z.array(Id).min(1).max(200), archived: z.boolean() }),
     cmd("agent.pin", { agentId: Id, pinned: z.boolean() }),
     cmd("agent.markRead", { agentId: Id }),
+    cmd("agent.workspaceDefaults", {
+      workspaceId: Id,
+      suite: PackageSlug.nullable(),
+      profile: PackageSlug.nullable(),
+      baseRevision: z.number().int().nonnegative(),
+    }),
     cmd("agent.configure", {
+      expectedConfig: z.string().min(1).max(128).optional(),
       agentId: Id,
       /** Allowed only before a native session or deferred native fork is established (e.g. pre-send context-carried fork). */
       executor: ExecutorId.optional(),
@@ -560,6 +572,7 @@ export const Command = z
       revert: z.boolean().optional(),
     }),
     cmd("agent.switchAccount", {
+      expectedConfig: z.string().min(1).max(128).optional(),
       agentId: Id,
       /** Pool ID to switch within (defaults to the Agent's effective bound pool). */
       poolId: Id.nullable().optional(),

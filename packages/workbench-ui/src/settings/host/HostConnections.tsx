@@ -1,7 +1,6 @@
 import "./host-connections.css";
 import {
   claimHostInvitationByShortCode,
-  createCloudClient,
   encodeHostInvitation,
   encodeHostInvitationDeepLink,
   encodeHostInvitationWebLink,
@@ -22,6 +21,8 @@ import {
   type HostInvitation,
   HostRoute,
   type InvitePreview,
+  type ManagementDomain,
+  mayTrustDevice,
   normalizeShortInviteCode,
   type RemoteAccessStatus,
   type RouteKind,
@@ -42,13 +43,22 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
+import { AccessButton } from "../../device-management/DevicePanel.tsx";
+import { OwnerReview } from "../../device-management/OwnerReview.tsx";
 import { formatRelayRuntimeError, formatUserError } from "../../errors.ts";
 import { DirectRetryTime } from "../../host/ConnectionHealth.tsx";
-import { connectionPath, rttQuality } from "../../host/use-connection-state.ts";
+import { hasCloudRoute, recheckCloudHost } from "../../host/cloud-host-setup.ts";
+import { useCloudHostName, useHostLabels } from "../../host/display-names.ts";
+import { connectionPath, missingLanRoute, rttQuality } from "../../host/use-connection-state.ts";
 import { useHostTree } from "../../host.tsx";
 import { useLocale, useT } from "../../i18n.tsx";
 import { Icon, type IconName } from "../../icons.tsx";
-import { activeCloudUser, ensureFreshCloudSession, useCloudAccountState } from "../../model/use-cloud-account.ts";
+import {
+  activeCloudUser,
+  ensureFreshCloudSession,
+  refreshCloudDirectoryAndHeal,
+  useCloudAccountState,
+} from "../../model/use-cloud-account.ts";
 import { useHostResource } from "../../model/use-host-resource.ts";
 import { isRemoteOnlyPlatform, type WorkbenchPlatform } from "../../platform.ts";
 import { canReadClientClipboard, openExternalUrl, readClientText } from "../../platform-io.ts";
@@ -138,11 +148,6 @@ function formatInvitationRoutes(routes: readonly HostRoute[], t: ReturnType<type
       return host ? `${label} (${host})` : label;
     })
     .join(" · ");
-}
-
-function hostDisplayName(source: HostSourceSummary | undefined): string {
-  if (!source) return "—";
-  return source.alias?.trim() || source.name || source.key || "—";
 }
 
 function formatCountdown(msRemaining: number): string {
@@ -535,6 +540,7 @@ export function PairHostFlow({
 }: PairHostFlowProps) {
   const api = useShell();
   const remote = api.platform.remoteHosts;
+  const labels = useHostLabels();
   const hostSources = useHostTree((s) => s.hostSources);
   const env = useDeviceEnvironment();
   const t = useT();
@@ -578,7 +584,6 @@ export function PairHostFlow({
   const [manualOpen, setManualOpen] = useState(() => Boolean(initialInvite?.trim()));
   const [howTab, setHowTab] = useState<"desktop" | "cli">("desktop");
   const [dragging, setDragging] = useState(false);
-  const [cloudHosts, setCloudHosts] = useState<CloudHostDirectoryEntry[]>([]);
   const [cloudConnectingId, setCloudConnectingId] = useState<string | null>(null);
   const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -777,35 +782,16 @@ export function PairHostFlow({
   // If signed in to Ramulus Account, surface unconnected Hosts for 1-click zero-QR pairing right inside the wizard.
   useEffect(() => {
     if (!remote?.pairCloudHost || pending || inspected || pairedResult) return;
-    const stored = loadStoredCloudSession();
-    if (!stored) return;
-    let cancelled = false;
-    const cloud = createCloudClient();
-    const run = async () => {
-      try {
-        const active = await ensureFreshCloudSession(cloud);
-        if (!active || active.user.id !== stored.user.id) return;
-        const list = await cloud.listHosts(active.accessToken);
-        if (cancelled || !mountedRef.current) return;
-        void api.host.directory?.reconcileCloudHostRoutes?.(list).catch(() => {});
-        setCloudHosts(list);
-      } catch {
-        // Stay silent & local-first if offline
-      }
-    };
-    void run();
-    return () => {
-      cancelled = true;
-    };
-  }, [api.host.directory, inspected, pairedResult, pending, remote?.pairCloudHost]);
+    if (loadStoredCloudSession()) void refreshCloudDirectoryAndHeal(api.host);
+  }, [api.host, inspected, pairedResult, pending, remote?.pairCloudHost]);
 
   const cloudAcct = useCloudAccountState();
   const cloudUser = activeCloudUser(cloudAcct);
+  const cloudName = useCloudHostName(cloudAcct.hosts, hostSources);
   const unconnectedCloudHosts = useMemo(() => {
     const existingIds = new Set((hostSources ?? []).map((s) => s.host?.id ?? s.key));
-    const list = cloudHosts.length > 0 ? cloudHosts : [...cloudAcct.hosts];
-    return list.filter((h) => !existingIds.has(h.hostId) || (repairHostKey && h.hostId === repairHostKey));
-  }, [cloudAcct.hosts, cloudHosts, hostSources, repairHostKey]);
+    return cloudAcct.hosts.filter((h) => !existingIds.has(h.hostId) || (repairHostKey && h.hostId === repairHostKey));
+  }, [cloudAcct.hosts, hostSources, repairHostKey]);
 
   const connectFromCloud = async (entry: CloudHostDirectoryEntry) => {
     if (!remote?.pairCloudHost || busy || cloudConnectingId) return;
@@ -815,15 +801,20 @@ export function PairHostFlow({
     setCloudConnectingId(entry.hostId);
     setOperation("pair");
     try {
+      if (!hasCloudRoute(entry)) return await recheckCloudHost(api, entry);
       const active = await ensureFreshCloudSession();
       if (!active || active.user.id !== stored.user.id) {
         if (mountedRef.current) setError(t("cloudAccount.signInCta"));
         return;
       }
-      const key = await remote.pairCloudHost(entry, active.accessToken, name.trim() || getDefaultDeviceName());
+      const key = await remote.pairCloudHost(
+        entry,
+        active.accessToken,
+        name.trim() || getDefaultDeviceName(env.os, env.formFactor),
+      );
       if (!mountedRef.current) return;
       onPaired?.(key);
-      setPairedResult({ key, name: entry.name });
+      setPairedResult({ key, name: cloudName(entry) });
       triggerHaptic(api.platform, api.ui, "success");
     } catch (err) {
       if (mountedRef.current) setError(formatUserError(err, t));
@@ -1277,7 +1268,7 @@ export function PairHostFlow({
             <>
               <WizardFacts
                 items={[
-                  { label: t("host.fact.host"), value: liveSource ? hostDisplayName(liveSource) : pairedResult.name },
+                  { label: t("host.fact.host"), value: liveSource ? labels.name(liveSource) : pairedResult.name },
                   { label: t("host.runStatus"), value: [statusLabel, routeText, rttText].filter(Boolean).join(" · ") },
                 ]}
               />
@@ -1701,11 +1692,13 @@ export function PairHostFlow({
                     onClick={() => void connectFromCloud(entry)}
                   >
                     <Icon name="server" cls="xs" />
-                    <span className="ell">{entry.name}</span>
+                    <span className="ell">{cloudName(entry)}</span>
                     <span className="mono host-nearby-chip-addr">
                       {cloudConnectingId === entry.hostId
-                        ? t("cloudAccount.hostConnecting")
-                        : entry.relayEdge || t(entry.online ? "cloudAccount.hostOnline" : "cloudAccount.hostOffline")}
+                        ? t(hasCloudRoute(entry) ? "cloudAccount.hostConnecting" : "cloudAccount.checkingHost")
+                        : !hasCloudRoute(entry)
+                          ? t("cloudAccount.checkHost")
+                          : entry.relayEdge || t(entry.online ? "cloudAccount.hostOnline" : "cloudAccount.hostOffline")}
                     </span>
                   </button>
                 ))}
@@ -2160,6 +2153,31 @@ function hostStatusBadge(
   }
 }
 
+function MissingRouteCard({ kind, status, hint }: { kind: "lan" | "tailscale"; status: string; hint: string }) {
+  const t = useT();
+  return (
+    <div className="host-route-card" data-route={kind} data-status="missing">
+      <Disclosure
+        variant="card"
+        summary={
+          <span className="host-route-card-top">
+            <span className="host-chip-route" data-route={kind}>
+              {t(`host.path.${kind}`)}
+            </span>
+            <span className="set-status">{status}</span>
+          </span>
+        }
+        bodyClassName="host-route-details"
+      >
+        <div className="host-route-guidance">
+          <Icon name="info" cls="sm" />
+          <span>{hint}</span>
+        </div>
+      </Disclosure>
+    </div>
+  );
+}
+
 interface RouteMatrixRow {
   kind: RouteKind;
   origins: string[];
@@ -2353,7 +2371,7 @@ function HostDetailSheet({
   }, [api.overlays, onClose, open]);
 
   const badge = hostStatusBadge(source, t);
-  const displayName = hostDisplayName(source);
+  const displayName = useHostLabels().name(source);
   const repairRoutes = () =>
     openPairRemoteHostDialog(api, {
       repairHostKey: source.key,
@@ -2362,6 +2380,7 @@ function HostDetailSheet({
     });
   const canSetAlias = Boolean(dir?.setAlias || remote?.setAlias);
   const routes = useMemo(() => buildRouteDiagnostics(source), [source]);
+  const missingLan = missingLanRoute(source, t);
 
   const hostWorkspaces = useMemo(
     () => workspaces.filter((w) => !w.archived && dir?.sourceForWorkspace(w.id)?.key === source.key),
@@ -2595,6 +2614,7 @@ function HostDetailSheet({
             />
           )}
 
+          {!source.local ? <AccessButton hostId={source.key} /> : null}
           {/* 3. Route Control & Live Diagnostics Matrix */}
           <div className="set-section host-sheet-sec">
             <div className="sec-h">
@@ -2626,6 +2646,18 @@ function HostDetailSheet({
                   >
                     {t("host.path.auto")}
                   </button>
+                  {missingLan ? (
+                    <button
+                      className="host-route-missing"
+                      type="button"
+                      aria-pressed={false}
+                      disabled
+                      title={missingLan.status}
+                    >
+                      <Icon name={source.lanAccess === "not_granted" ? "lock" : "info"} cls="xs" />
+                      {t("host.path.lan")}
+                    </button>
+                  ) : null}
                   {source.paths.map((path: RouteKind) => (
                     <button
                       key={path}
@@ -2780,6 +2812,7 @@ function HostDetailSheet({
                     );
                   })()
                 : null}
+              {missingLan && dir ? <MissingRouteCard kind="lan" {...missingLan} /> : null}
               {routes.map((row) => {
                 const obs = row.observation;
                 const rttText = obs ? formatRttMs(obs.rttMs) : null;
@@ -2787,11 +2820,13 @@ function HostDetailSheet({
                   row.kind === "relay" && source.enabled && source.directState === "active" && source.path === "relay";
                 const statusInfo = !obs
                   ? { label: t("host.detail.routeStatusUntested"), tone: "" }
-                  : obs.status === "reachable"
-                    ? { label: t("host.detail.routeStatusReachable"), tone: "ok" }
-                    : obs.status === "rejected"
-                      ? { label: t("host.detail.routeStatusRejected"), tone: "err" }
-                      : { label: t("host.detail.routeStatusUnavailable"), tone: "att" };
+                  : obs.localNetworkDenied
+                    ? { label: t("sysPerm.status.denied"), tone: "att" }
+                    : obs.status === "reachable"
+                      ? { label: t("host.detail.routeStatusReachable"), tone: "ok" }
+                      : obs.status === "rejected"
+                        ? { label: t("host.detail.routeStatusRejected"), tone: "err" }
+                        : { label: t("host.detail.routeStatusUnavailable"), tone: "att" };
                 const summary = (
                   <span className="host-route-card-top">
                     <span className="host-route-badges">
@@ -2862,7 +2897,16 @@ function HostDetailSheet({
                             </time>
                           </div>
                         ) : null}
-                        {obs?.error ? <div className="host-route-err">{formatUserError(obs.error, t)}</div> : null}
+                        {row.kind === "lan" && obs?.status === "unavailable" ? (
+                          <div className="host-route-guidance">
+                            <Icon name="info" cls="sm" />
+                            <span>
+                              {t(obs.localNetworkDenied ? "mobile.localNetworkDenied" : "host.detail.lanUnreachable")}
+                            </span>
+                          </div>
+                        ) : obs?.error ? (
+                          <div className="host-route-err">{formatUserError(obs.error, t)}</div>
+                        ) : null}
                       </Disclosure>
                     ) : (
                       summary
@@ -2875,25 +2919,11 @@ function HostDetailSheet({
               source.connection === "live" &&
               !source.local &&
               !routes.some((row) => row.kind === "tailscale") ? (
-                <div className="host-route-card" data-route="tailscale" data-status="missing">
-                  <Disclosure
-                    variant="card"
-                    summary={
-                      <span className="host-route-card-top">
-                        <span className="host-chip-route" data-route="tailscale">
-                          {t("host.path.tailscale")}
-                        </span>
-                        <span className="set-status">{t("host.detail.routeMissing")}</span>
-                      </span>
-                    }
-                    bodyClassName="host-route-details"
-                  >
-                    <div className="host-route-guidance">
-                      <Icon name="info" cls="sm" />
-                      <span>{t("host.detail.addTailscale")}</span>
-                    </div>
-                  </Disclosure>
-                </div>
+                <MissingRouteCard
+                  kind="tailscale"
+                  status={t("host.detail.routeMissing")}
+                  hint={t("host.detail.addTailscale")}
+                />
               ) : null}
             </div>
           </div>
@@ -3152,6 +3182,7 @@ export function HostConnections({
   const [error, setError] = useState("");
   const [, forceRefresh] = useState(0);
 
+  const labels = useHostLabels();
   const remoteSources = useMemo(() => sources.filter((s) => !s.local), [sources]);
 
   const peerByHostId = useMemo(() => {
@@ -3329,7 +3360,7 @@ export function HostConnections({
             {remoteSources.map((source) => {
               const badge = hostStatusBadge(source, t);
               const rowWorking = isWorking(source.key);
-              const displayName = hostDisplayName(source);
+              const displayName = labels.name(source);
               const hasAlias = Boolean(source.alias?.trim() && source.name && source.alias.trim() !== source.name);
               const matchedPeer = peerByHostId.get(source.host?.id ?? source.key) ?? peerByHostId.get(source.key);
               const canDispatch = Boolean(source.capabilities?.includes("dispatch") || matchedPeer);
@@ -5434,6 +5465,13 @@ function EditDeviceGrant({ grant, close, saved }: { grant: DeviceGrant; close: (
   const workspaces = useHostTree((s) => s.workspaces);
   const [capabilities, setCapabilities] = useState<DeviceCapability[]>(grant.capabilities);
   const [maintenance, setMaintenance] = useState(grant.hostMaintenance === true);
+  const [domains, setDomains] = useState<ManagementDomain[]>(() =>
+    grant.management && grant.management.expiresAt > Date.now() ? grant.management.domains : [],
+  );
+  const eligible = mayTrustDevice(grant.scope, capabilities);
+  useEffect(() => {
+    if (!eligible) setDomains([]);
+  }, [eligible]);
   const [addTailscale, setAddTailscale] = useState(false);
   const [narrowDispatch, setNarrowDispatch] = useState(() => Boolean(grant.agentDispatchWorkspaceIds?.length));
   const [dispatch, setDispatch] = useState(grant.agentDispatchWorkspaceIds ?? []);
@@ -5463,6 +5501,9 @@ function EditDeviceGrant({ grant, close, saved }: { grant: DeviceGrant; close: (
         void access
           .update(grant.id, {
             capabilities: effectiveCaps,
+            ...(grant.management !== undefined && {
+              management: { domains: eligible ? domains : [], expectedRevision: grant.management?.revision ?? null },
+            }),
             ...(addTailscale && { addTailscale: true as const }),
             ...(grant.hostMaintenance !== undefined
               ? { hostMaintenance: maintenance && effectiveCaps.includes("admin") }
@@ -5563,6 +5604,7 @@ function EditDeviceGrant({ grant, close, saved }: { grant: DeviceGrant; close: (
             />
           ) : null}
         </WizardToggleList>
+        <OwnerReview grant={grant} domains={domains} change={setDomains} eligible={eligible} busy={busy} />
         {capabilities.includes("dispatch") && narrowDispatch && targets.length > 0 && (
           <WizardSection title={t("host.dispatchWorkspaces")}>
             <DispatchWorkspaceToggles workspaces={targets} selected={dispatch} change={setDispatch} />

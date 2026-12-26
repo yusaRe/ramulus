@@ -19,6 +19,7 @@ import { writeClipboardText } from "../actions.tsx";
 import { observeNonZeroElementRect } from "./Controls.tsx";
 import { PreviewHeaderControls, usePreviewHeaderMenu } from "./header-slot.tsx";
 import { type JsonValidation, validateJson } from "./json-model.ts";
+import { usePreviewPosition } from "./preview-position.ts";
 
 function formatJsonPath(parent: string, key: string | number): string {
   if (typeof key === "number") return `${parent}[${key}]`;
@@ -401,12 +402,17 @@ export default function JsonPreview({
   }
 
   const shouldVirtualize = rows.length > VIRTUALIZE_THRESHOLD;
+  const saved = usePreviewPosition(scrollRef, {
+    ready: parsed.valid,
+    remember: !needle && expandDepth === 2 && overrides.size === 0,
+  });
+  const getItemKey = useCallback((index: number) => rows[index]?.path ?? index, [rows]);
   const virtualizer = useVirtualizer({
     count: shouldVirtualize ? rows.length : 0,
     getScrollElement: () => scrollRef.current,
-    initialOffset: () => scrollRef.current?.scrollTop ?? 0,
+    initialOffset: () => scrollRef.current?.scrollTop ?? saved?.top ?? 0,
     estimateSize: () => JSON_ROW_HEIGHT,
-    getItemKey: (index) => rows[index]?.path ?? index,
+    getItemKey,
     overscan: 20,
     initialRect: DEFAULT_VIRTUAL_RECT,
     observeElementRect: observeNonZeroElementRect,

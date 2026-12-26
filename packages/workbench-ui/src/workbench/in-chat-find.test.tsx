@@ -857,6 +857,10 @@ describe("Conversation full-history find, aroundTurn window, jump & CSS.highligh
 
     const convCalls: Array<Record<string, unknown>> = [];
     let failNewerPage = true;
+    let finishNewer!: () => void;
+    const pendingNewer = new Promise<void>((resolve) => {
+      finishNewer = resolve;
+    });
     const harness = mountConversationWithClient((base) => ({
       ...base,
       searchConversation: searchSpy,
@@ -890,7 +894,10 @@ describe("Conversation full-history find, aroundTurn window, jump & CSS.highligh
           };
         }
         if (opts.afterTurn === 20) {
-          if (failNewerPage) throw new Error("Simulated next page failure");
+          if (failNewerPage) {
+            await pendingNewer;
+            throw new Error("Simulated next page failure");
+          }
           return {
             agentId,
             turns: [
@@ -995,10 +1002,18 @@ describe("Conversation full-history find, aroundTurn window, jump & CSS.highligh
       expect(container.textContent).toContain("Viewing turns 2–20");
 
       // Load newer turns
-      fireEvent.click(screen.getByRole("button", { name: "Load newer turns" }));
+      const loadNewer = screen.getByRole("button", { name: "Load newer turns" });
+      fireEvent.click(loadNewer);
+      expect(loadNewer.getAttribute("aria-busy")).toBe("true");
+      expect(loadNewer.querySelector(".loading-dots")).toBeNull();
       await waitFor(() => expect(convCalls.some((c) => c.afterTurn === 20)).toBe(true));
+      await waitFor(() => expect(loadNewer.querySelector(".loading-dots")).toBeTruthy());
+      expect(screen.getByRole("button", { name: "Load newer turns" })).toBe(loadNewer);
+      expect(loadNewer.querySelector(".spin")).toBeNull();
+      finishNewer();
       await waitFor(() => expect(container.textContent).toContain("Couldn’t load newer turns"));
       expect(container.textContent).toContain("Viewing turns 2–20");
+      expect(loadNewer.querySelector(".loading-dots")).toBeNull();
       failNewerPage = false;
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(container.textContent).toContain("Viewing turns 2–35"));
@@ -1357,7 +1372,10 @@ describe("Conversation full-history find, aroundTurn window, jump & CSS.highligh
       await waitFor(() =>
         expect(container.querySelector(".thread-older-bar")?.getAttribute("data-state")).toBe("loading"),
       );
-      expect(container.textContent).toContain("Loading earlier turns…");
+      const busy = screen.getByRole("button", { name: "Loading earlier turns…" });
+      expect(busy.getAttribute("aria-busy")).toBe("true");
+      expect(busy.querySelector(".thread-older-dots")).toBeTruthy();
+      expect(busy.textContent).not.toContain("Loading earlier turns…");
 
       resolvePendingOlder();
       await waitFor(() => expect(container.textContent).toContain("Manual earlier turn 29"));

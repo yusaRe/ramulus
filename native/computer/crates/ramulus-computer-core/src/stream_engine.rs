@@ -337,6 +337,11 @@ const MAX_VISION_FRAME_AGE_US: u64 = 180_000;
 pub trait NativeVideoSource: Send + Sync {
     async fn start(&mut self, config: VideoSourceConfig) -> Result<()>;
     async fn reconfigure(&mut self, config: VideoSourceConfig) -> Result<()>;
+    /// Only called with an active subscriber. A source can request a bounded recovery
+    /// using its pinned target and the most recent negotiated configuration.
+    fn recovery_due(&self) -> bool {
+        false
+    }
     /// Wait for next dirty frame or timeout; returns `None` if unchanged (VFR 0 FPS).
     async fn next_unit(&mut self, timeout: Duration) -> Result<Option<EncodedUnit>>;
     /// Drain an available secondary observer rendition unit (if hardware dual-rendition is active).
@@ -411,6 +416,9 @@ pub struct StreamOpenInfo {
 pub struct StreamConfigUpdate {
     #[serde(default)]
     pub max_fps: Option<u32>,
+    /// Preserve the high-refresh capture budget when only the viewer's rate is capped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_smooth_120: Option<bool>,
     #[serde(default)]
     pub max_width: Option<u32>,
     #[serde(default)]
@@ -1019,7 +1027,7 @@ impl StreamEngine {
             let previous = cfg.clone();
             if let Some(fps) = update.max_fps {
                 cfg.max_fps = fps.clamp(1, 120);
-                cfg.dynamic_smooth_120 = cfg.max_fps > 60;
+                cfg.dynamic_smooth_120 = cfg.max_fps > 60 || update.dynamic_smooth_120.unwrap_or(false);
             }
             if let Some(w) = update.max_width {
                 cfg.width = w.clamp(64, u32::from(COMPUTER_FRAME_MAX_DIMENSION));
@@ -1263,7 +1271,7 @@ async fn run_stream_loop(
     let mut last_damage_sent = None::<Instant>;
     let mut last_keyframe_request = None::<Instant>;
 
-    while !shared.closed.load(Ordering::Acquire) {
+    'stream: while !shared.closed.load(Ordering::Acquire) {
         if pending_damage.is_some()
             && last_damage_sent.is_none_or(|last| last.elapsed() >= DAMAGE_NOTIFICATION_INTERVAL)
         {
@@ -1413,12 +1421,38 @@ async fn run_stream_loop(
             }
         }
 
-        if shared.pending_reconfigure.swap(false, Ordering::AcqRel) {
+        let recovering = active.recovery_due();
+        if shared.pending_reconfigure.swap(false, Ordering::AcqRel) || recovering {
+            if recovering {
+                if let Some(refresh) = lossless_refresh.take() {
+                    refresh.task.abort();
+                }
+                last_keyframe_request = None;
+                shared.keyframe_requested.store(true, Ordering::Release);
+            }
             last_dirty_at = Instant::now();
             lossless_sent_for_dirty = false;
             let cfg = shared.config.read().await.clone();
             *shared.window_reader.lock().unwrap_or_else(|p| p.into_inner()) = None;
-            if let Err(err) = active.reconfigure(cfg).await {
+            let result = if recovering {
+                // A native reopen may wait for the system for several seconds. Dropping
+                // it cancels publication and leaves late teardown with the native owner.
+                let opening = active.reconfigure(cfg);
+                tokio::pin!(opening);
+                loop {
+                    if shared.closed.load(Ordering::Acquire) || shared.total_subscriber_count() == 0 {
+                        continue 'stream;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = shared.wake.notified() => continue,
+                        result = &mut opening => break result,
+                    }
+                }
+            } else {
+                active.reconfigure(cfg).await
+            };
+            if let Err(err) = result {
                 tracing::warn!(stream_id = %shared.stream_id, %err, "video source reconfigure failed");
             } else {
                 *shared.window_reader.lock().unwrap_or_else(|p| p.into_inner()) = active.window_frame_reader();
@@ -1842,6 +1876,7 @@ mod tests {
         lossless_calls: Arc<AtomicUsize>,
         epoch: Arc<AtomicU32>,
         refresh_gate: Option<Arc<Notify>>,
+        recovery: Option<mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>>,
     }
 
     #[async_trait]
@@ -1850,7 +1885,16 @@ mod tests {
             self.starts.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
+        fn recovery_due(&self) -> bool {
+            self.recovery.is_some()
+        }
         async fn reconfigure(&mut self, _config: VideoSourceConfig) -> Result<()> {
+            if let Some(recovery) = &self.recovery {
+                let (resume, wait) = tokio::sync::oneshot::channel();
+                recovery.send(resume).unwrap();
+                wait.await?;
+                self.recovery = None;
+            }
             Ok(())
         }
         async fn next_unit(&mut self, timeout: Duration) -> Result<Option<EncodedUnit>> {
@@ -1893,6 +1937,7 @@ mod tests {
         lossless_calls: Arc<AtomicUsize>,
         epoch: Arc<AtomicU32>,
         refresh_gate: Option<Arc<Notify>>,
+        recovery: Option<mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>>,
     }
 
     #[async_trait]
@@ -1905,6 +1950,7 @@ mod tests {
                 lossless_calls: Arc::clone(&self.lossless_calls),
                 epoch: Arc::clone(&self.epoch),
                 refresh_gate: self.refresh_gate.clone(),
+                recovery: self.recovery.clone(),
             }))
         }
     }
@@ -1950,6 +1996,7 @@ mod tests {
             lossless_calls: Arc::clone(&lossless_calls),
             epoch,
             refresh_gate: None,
+            recovery: None,
         });
         let engine = StreamEngine::new(factory);
         engine.set_default_idle_encoder_release_s(1);
@@ -2029,6 +2076,7 @@ mod tests {
             lossless_calls: Arc::clone(&calls),
             epoch: Arc::new(AtomicU32::new(1)),
             refresh_gate: Some(Arc::clone(&gate)),
+            recovery: None,
         }));
         let info = engine
             .open_stream(StreamOpenParams {
@@ -2086,6 +2134,7 @@ mod tests {
             lossless_calls: Arc::clone(&calls),
             epoch: Arc::new(AtomicU32::new(1)),
             refresh_gate: Some(Arc::clone(&gate)),
+            recovery: None,
         }));
         engine.sync_geometry_epoch(7).await;
         let info = engine
@@ -2154,6 +2203,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovery_cancels_when_the_last_viewer_leaves_or_the_stream_closes() {
+        let (tx, mut attempts) = mpsc::unbounded_channel();
+        let engine = StreamEngine::new(Arc::new(FakeFactory {
+            units: Default::default(),
+            starts: Default::default(),
+            stops: Default::default(),
+            lossless_calls: Default::default(),
+            epoch: Arc::new(AtomicU32::new(1)),
+            refresh_gate: None,
+            recovery: Some(tx),
+        }));
+        let params = serde_json::from_value(serde_json::json!({"targetId":"window:1","maxFps":120})).unwrap();
+        let id = engine.open_stream(params).await.unwrap().stream_id;
+        let cap = serde_json::from_value(serde_json::json!({"maxFps":60,"dynamicSmooth120":true})).unwrap();
+        engine.reconfigure(&id, cap).await.unwrap();
+        let shared = Arc::clone(&engine.streams.lock().await.get(&id).unwrap().shared);
+        assert!(shared.config.read().await.dynamic_smooth_120);
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let viewer = engine.subscribe(&id).await.unwrap();
+            let mut opening = attempts.recv().await.unwrap();
+            drop(viewer);
+            opening.closed().await;
+            let _viewer = engine.subscribe(&id).await.unwrap();
+            let opening = attempts.recv().await.unwrap();
+            assert!(engine.close_stream(&id).await.unwrap());
+            assert!(opening.is_closed());
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn concurrent_subscription_drops_keep_subscriber_count_exact() {
         let factory = Arc::new(FakeFactory {
             units: Arc::new(std::sync::Mutex::new(VecDeque::new())),
@@ -2162,6 +2243,7 @@ mod tests {
             lossless_calls: Arc::new(AtomicUsize::new(0)),
             epoch: Arc::new(AtomicU32::new(1)),
             refresh_gate: None,
+            recovery: None,
         });
         let engine = StreamEngine::new(factory);
         let info = engine
@@ -2269,6 +2351,7 @@ mod tests {
             lossless_calls: Arc::new(AtomicUsize::new(0)),
             epoch: Arc::new(AtomicU32::new(4)),
             refresh_gate: None,
+            recovery: None,
         });
         let engine = StreamEngine::new(factory);
         let params = serde_json::from_value(serde_json::json!({"targetId":"window:12","losslessDelayMs":0})).unwrap();
@@ -2315,6 +2398,7 @@ mod tests {
             lossless_calls: Arc::new(AtomicUsize::new(0)),
             epoch: Arc::new(AtomicU32::new(4)),
             refresh_gate: None,
+            recovery: None,
         });
         let engine = StreamEngine::new(factory);
         let params = serde_json::from_value(serde_json::json!({"targetId":"display:2","losslessDelayMs":0})).unwrap();
@@ -2380,6 +2464,7 @@ mod tests {
             lossless_calls: Arc::new(AtomicUsize::new(0)),
             epoch: Arc::new(AtomicU32::new(4)),
             refresh_gate: None,
+            recovery: None,
         });
         let engine = StreamEngine::new(factory);
         let info = engine

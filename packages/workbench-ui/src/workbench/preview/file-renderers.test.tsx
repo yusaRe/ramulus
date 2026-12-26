@@ -19,6 +19,7 @@ import {
   discardFileDraft,
   fileWindowState,
   getFileSession,
+  getFileViewState,
   hydrateFileSession,
   releaseClosedSnapshots,
   requestFileLine,
@@ -26,6 +27,7 @@ import {
   restoreFileWindowState,
   saveFileSession,
   setFileDraft,
+  setFileViewState,
   toggleFileLock,
   useFileSession,
   windowFileWorkspaces,
@@ -39,6 +41,7 @@ import JsonPreview from "./JsonPreview.tsx";
 import { formatParsedJson, validateJson } from "./json-model.ts";
 import MediaPreview from "./MediaPreview.tsx";
 import { parseMarkdownDocument, toggleMarkdownTask } from "./markdown-doc.ts";
+import { PreviewFileContext } from "./preview-position.ts";
 import { highlightCodeToHtml, highlightDiffLineHtml, loadLanguageForPath } from "./source-highlight.ts";
 import { TablePreview } from "./TablePreview.tsx";
 import { VirtualizedDiff } from "./VirtualizedDiff.tsx";
@@ -478,6 +481,88 @@ function createMinimalShellApi(): ShellApi {
 }
 
 describe("performance & virtualization regressions", () => {
+  it.each(["json", "csv"])("restores a virtual %s preview independently of the editor and file revisions", (kind) => {
+    const shell = createMinimalShellApi();
+    const file = { ws: "w-main", path: `data.${kind}`, version: "one" };
+    const source = { scrollTop: 321, cursorOffset: 17 };
+    setFileViewState(file.ws, file.path, source);
+    const rows = Array.from({ length: 200 }, (_, i) => [String(i), "example"]);
+    const open = (version: string) => {
+      const view = render(
+        <I18nProvider i18n={createI18n("en")}>
+          <ShellContext.Provider value={shell}>
+            <PreviewFileContext.Provider value={{ ...file, version }}>
+              {kind === "json" ? (
+                <JsonPreview text={JSON.stringify(rows)} />
+              ) : (
+                <TablePreview sheets={[{ name: "Data", rows, columns: 2, limited: false }]} />
+              )}
+            </PreviewFileContext.Provider>
+          </ShellContext.Provider>
+        </I18nProvider>,
+      );
+      return { ...view, scroller: view.container.querySelector<HTMLElement>(".preview-scroll")! };
+    };
+    const first = open("one");
+    first.scroller.scrollTop = 2350;
+    first.scroller.scrollLeft = 48;
+    fireEvent.scroll(first.scroller);
+    first.unmount();
+    expect(getFileViewState(file.ws, file.path)).toMatchObject(source);
+    const restored = open("one");
+    expect(restored.scroller.scrollTop).toBe(2350);
+    expect(restored.scroller.scrollLeft).toBe(48);
+    restored.unmount();
+    expect(open("two").scroller.scrollTop).toBe(0);
+  });
+
+  it("locates a late Markdown section without reading every heading on scroll", async () => {
+    const client = createFixtureClient({ latencyMs: 0, script: false });
+    const host = createHostStore(client);
+    const ui = createUiStore(null);
+    const html = Array.from({ length: 170 }, (_, i) => `<h2>Section ${i}</h2>`).join("");
+    const { container, unmount } = render(
+      <I18nProvider i18n={createI18n("en")}>
+        <UiContext.Provider value={ui}>
+          <HostProvider store={host}>
+            <ShellContext.Provider value={{ ...createMinimalShellApi(), host, ui }}>
+              <PreviewFileContext.Provider value={{ ws: "w-main", path: "Notes.md", version: "one" }}>
+                <DocumentPreview html={html} ws="w-main" path="Notes.md" canSendSelection={false} />
+              </PreviewFileContext.Provider>
+            </ShellContext.Provider>
+          </HostProvider>
+        </UiContext.Provider>
+      </I18nProvider>,
+    );
+    try {
+      let reads = 0;
+      container.querySelectorAll(".doc-content-body h2").forEach((heading) => {
+        Object.defineProperty(heading, "offsetTop", {
+          get: () => {
+            reads++;
+            return Number(heading.textContent?.split(" ")[1]) * 100;
+          },
+        });
+      });
+      fireEvent.click(container.querySelector(".preview-tools button[aria-pressed]")!);
+      const scroller = container.querySelector<HTMLElement>(".doc-scroll")!;
+      reads = 0;
+      scroller.scrollTop = 16536;
+      fireEvent.scroll(scroller);
+      await waitFor(() => expect(container.querySelector(".doc-toc [aria-current]")?.textContent).toBe("Section 166"));
+      expect(reads).toBeLessThanOrEqual(8);
+      unmount();
+      expect(getFileViewState("w-main", "Notes.md")?.preview).toMatchObject({
+        top: 16536,
+        section: { offset: 64 },
+      });
+    } finally {
+      cleanup();
+      host.stop();
+      client.dispose();
+    }
+  });
+
   it("isolates per-file session subscriptions so editing file A never re-renders file B", () => {
     hydrateFileSession("w-main", {
       path: "src/a.ts",
@@ -820,11 +905,20 @@ describe("performance & virtualization regressions", () => {
     expect(scroller.scrollTop).toBe(120);
     const canvas = document.querySelector<HTMLElement>(".diff-virt-canvas")!;
     const height = canvas.style.height;
+    const firstRow = canvas.firstElementChild;
+    expect(firstRow).not.toBeNull();
     rerender(view("unified", false, true));
     expect(canvas.style.height).toBe(height);
-    expect(canvas.childElementCount).toBe(0);
+    expect(canvas.firstElementChild).toBe(firstRow);
     rerender(view("unified"));
     expect(scroller.scrollTop).toBe(120);
+    expect(canvas.firstElementChild).toBe(firstRow);
+    // A final trackpad delta can arrive without its scroll event.
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 420 });
+    scroller.scrollTop = 77;
+    rerender(view("unified", false, true));
+    rerender(view("unified"));
+    expect(scroller.scrollTop).toBe(77);
     rerender(view("split"));
     expect(document.querySelector(".diff-split-row")).toBeTruthy();
     expect(lineWidth()).toBe("120ch");

@@ -561,9 +561,19 @@
   white-space: normal;
 }
 
-.ob-welcome-account b {
+.ob-account-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
   font-size: var(--text-nav);
   color: var(--text);
+}
+
+.ob-account-identity .rm-acct-avatar {
+  /* Keep two full-width initials inside the circle at larger text scales. */
+  min-width: 2.5em;
+  min-height: 2.5em;
 }
 
 .ob-ai-card {
@@ -4552,20 +4562,6 @@
   display: flex;
   flex-direction: column;
   gap: 4px;
-}
-
-.ob-ready-cloud-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  font-size: var(--text-meta);
-  font-weight: 600;
-  color: var(--text);
-}
-
-.ob-ready-cloud-head > .i {
-  color: var(--brand-accent);
 }
 
 .ob-ready-cloud-copy p,

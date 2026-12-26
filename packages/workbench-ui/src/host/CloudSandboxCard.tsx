@@ -18,7 +18,7 @@ import {
 import { openExternalUrl } from "../platform-io.ts";
 import { openCloudSignInDialog } from "../settings/host/cloud-signin-lazy.tsx";
 import { useShell } from "../shell/context.ts";
-import { getDefaultDeviceName, triggerHaptic } from "../shell/environment.ts";
+import { getDefaultDeviceName, triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { RemoteStartIcon } from "./RemoteStartIcon.tsx";
 
@@ -64,6 +64,7 @@ export function CloudSandboxCard({
   onConnected,
 }: CloudSandboxCardProps) {
   const api = useShell();
+  const env = useDeviceEnvironment();
   const t = useT();
   const locale = useLocale();
   const cloudAcct = useCloudAccountState();
@@ -141,7 +142,7 @@ export function CloudSandboxCard({
       api.overlays.toast(t("cloudSandbox.pendingToast"), { kind: "info" });
       return;
     }
-    await pairCloudHost(sandbox.hostEntry, accessToken, getDefaultDeviceName());
+    await pairCloudHost(sandbox.hostEntry, accessToken, getDefaultDeviceName(env.os, env.formFactor));
     api.overlays.toast(t("cloudSandbox.launchedToast", { name: sandbox.name }), { kind: "ok" });
     onConnected?.();
   };

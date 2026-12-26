@@ -1084,6 +1084,14 @@
   white-space: nowrap;
 }
 
+.host-route-seg button.host-route-missing {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--tertiary);
+  cursor: not-allowed;
+}
+
 /* Route Diagnostics Matrix (Flex column prevents CSS Grid min-content horizontal blowout) */
 .host-route-matrix {
   display: flex;

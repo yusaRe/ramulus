@@ -476,6 +476,137 @@ describe("SecretVault, Isolated Profiles, AuthResolver, and AuthService", () => 
     expect(host.repo.agentProfile(profile.id)).toBeNull();
   });
 
+  it("refreshes warm snapshots across native account switches without changing the model catalog", async () => {
+    const adapter = createControlledAdapter("codex");
+    let selected = "first";
+    const probe = adapter.probe.bind(adapter);
+    adapter.probe = async (...args) => ({
+      ...(await probe(...args)),
+      auth: {
+        topology: "single-account",
+        state: "authenticated",
+        activeAccountId: selected,
+        canSwitchAccount: true,
+        canLogout: true,
+        supportsIsolatedProfiles: true,
+        manualCommand: null,
+        methods: [],
+        lastCheckedAt: 100,
+        accounts: [
+          {
+            id: selected,
+            provider: "openai",
+            source: "native_store",
+            authKind: "subscription_oauth",
+            status: "active",
+            email: null,
+            displayName: null,
+            orgOrWorkspace: null,
+            plan: null,
+            endpoint: null,
+            expiresAt: null,
+            rateLimits: null,
+            isActive: true,
+          },
+        ],
+      },
+    });
+    adapter.auth = {
+      switchAccount: async ({ accountId }) => {
+        selected = accountId;
+      },
+    };
+    const h = await startFixture({ adapter });
+    const client = createHostClient({ baseUrl: h.origin, token: h.host.token });
+    const read = async () => (await client.snapshot()).executors.find((e) => e.id === "codex")?.auth?.activeAccountId;
+    expect(await read()).toBe("first");
+    const pinned = () =>
+      h.host.authResolver.resolveForTarget(
+        {
+          workspaceId: "example",
+          executor: "codex",
+          authBindingOverride: { kind: "native_account", accountId: "first" },
+        },
+        null,
+      );
+    expect(pinned().resolvedTargetKey).toBe("native:first");
+    expect((await client.agentAuth!.switchAccount("codex", { accountId: "second" })).readback).toBe("observed");
+    expect(await read()).toBe("second");
+    expect(pinned).toThrow(/native account/);
+    await client.agentAuth!.switchAccount("codex", { accountId: "first" });
+    expect(await read()).toBe("first");
+    let logoutCalls = 0;
+    adapter.auth = {
+      switchAccount: async () => {},
+      logout: async () => {
+        logoutCalls++;
+      },
+    };
+    for (const body of ['{"accountId":', '{"acountId":"first"}', '{"accountId":"  "}', "null"]) {
+      const res = await fetch(h.origin + AccountVaultRoutes.executorAccountLogout("codex"), {
+        method: "POST",
+        headers: h.operator,
+        body,
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(logoutCalls).toBe(0);
+    expect((await client.agentAuth!.switchAccount("codex", { accountId: "second" })).readback).toBe("mismatch");
+    expect((await client.agentAuth!.logout("codex")).readback).toBe("mismatch");
+    expect(logoutCalls).toBe(1);
+    const profile = await client.profiles!.create({
+      executor: "codex",
+      mode: "managed",
+      name: "test",
+      cloneBaseConfig: false,
+    });
+    expect(
+      (await client.agentAuth!.switchAccount("codex", { accountId: "first", profileId: profile.id })).readback,
+    ).toBe("unknown");
+    adapter.auth.probeProfile = async () => ({ state: "unauthenticated", account: null });
+    expect((await client.agentAuth!.logout("codex", null, null, profile.id)).readback).toBe("observed");
+    adapter.auth.logout = async () => {
+      h.host.profiles.update(profile.id, { envOverrides: { EXAMPLE_SETTING: "new" } });
+    };
+    expect((await client.agentAuth!.logout("codex", null, null, profile.id)).readback).toBe("unknown");
+    expect(await read()).toBe("first");
+  });
+
+  it("ignores a late device approval after cancellation without replacing the new sign-in", async () => {
+    const adapter = createControlledAdapter("codex");
+    const approvals: (() => void)[] = [];
+    let cancellations = 0;
+    adapter.auth = {
+      startProtocolLogin: async () => ({
+        browserUrl: null,
+        deviceCode: { verificationUrl: "https://example.invalid/device", userCode: "TEST-0000", expiresAt: null },
+        completed: new Promise((resolve) => {
+          approvals.push(() => resolve({ success: true, error: null }));
+        }),
+        cancel: async () => {
+          cancellations++;
+        },
+      }),
+    };
+    const { host } = await startFixture({ adapter });
+    const auth = host.authService;
+    const start = () => auth.start({ executor: "codex", methodId: "chatgpt_device_code" });
+    const first = await start();
+    await auth.cancel(first.id);
+    const second = await start();
+    expect(second.id).not.toBe(first.id);
+    approvals[0]!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(auth.get(first.id)).toMatchObject({ state: "cancelled", deviceCode: null, detectedAssist: null });
+    expect(auth.pending("codex")).toMatchObject({ id: second.id, state: "awaiting_device_code" });
+    await auth.cancel(first.id);
+    expect(cancellations).toBe(1);
+    expect(auth.pending("codex")?.id).toBe(second.id);
+    await auth.cancel(second.id);
+    expect(cancellations).toBe(2);
+    expect(auth.pending("codex")).toBeNull();
+  });
+
   it("enforces manage_auth on remote devices, single-flight auth sessions, and SSRF-hardened loopback callback relay", async () => {
     let cancellations = 0;
     let relayedQuery: string | null = null;
@@ -588,6 +719,38 @@ describe("SecretVault, Isolated Profiles, AuthResolver, and AuthService", () => 
     const cancelled = await h.host.authService.cancel(device.id);
     expect(cancelled).toMatchObject({ state: "cancelled", detectedAssist: null, deviceCode: null, browserUrl: null });
     expect(cancellations).toBe(1);
+
+    // Closing a single observer leaves the login available. Losing its initiating grant cancels it.
+    const remote = await fetch(h.origin + AuthSessionRoutes.create, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ executor: "codex", methodId: "chatgpt_device_code" }),
+    });
+    expect(remote.status).toBe(201);
+    const remoteId = ((await remote.json()) as { id: string }).id;
+    const pending = async (profile?: string) =>
+      await (
+        await fetch(`${h.origin}${AuthSessionRoutes.pending}?executor=codex${profile ? `&profile=${profile}` : ""}`, {
+          headers: h.operator,
+        })
+      ).json();
+    const lookup = await pending();
+    expect(lookup).toMatchObject({ pending: { id: remoteId, state: "awaiting_device_code" } });
+    expect(JSON.stringify(lookup)).not.toMatch(/auth.example.com|DEMO-0000|deviceCode|browserUrl/);
+    expect(await pending("other")).toEqual({ pending: null });
+    const stateUrl = h.origin + AuthSessionRoutes.get(remoteId);
+    expect((await fetch(stateUrl, { headers: authHeaders })).status).toBe(200);
+    const owner = h.host.devices.list().find((d) => d.name === "Phone Auth Admin")!;
+    expect(h.host.devices.revoke(owner.id)).toBe(true);
+    expect((await fetch(stateUrl, { headers: authHeaders })).status).toBe(401);
+    expect(await (await fetch(stateUrl, { headers: h.operator })).json()).toMatchObject({
+      state: "cancelled",
+      deviceCode: null,
+      detectedAssist: null,
+      browserUrl: null,
+    });
+    expect(cancellations).toBe(2);
+    expect(await pending()).toEqual({ pending: null });
 
     // Start active protocol OAuth session (remote loopback callback relay + single-flight lock)
     const oauthRes = await fetch(h.origin + AuthSessionRoutes.create, {

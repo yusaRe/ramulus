@@ -931,13 +931,19 @@ it("persists structured error diagnostics, live retryNotice lifecycle, failed tu
   });
 
   // 4. auth_required on an agent with per-conversation authBindingOverride must NOT mark global executor needs-login.
+  const credential = host.vault.create({
+    label: "Conversation override",
+    kind: "api_key",
+    provider: "openai",
+    secrets: { apiKey: "fixture-override" },
+  });
   const currentAgent = host.repo.agent(agentId);
   if (!currentAgent) throw new Error("Missing test agent");
   host.repo.write(() => {
     host.repo.saveAgent({
       ...currentAgent,
       nativeRef: null,
-      authBindingOverride: { kind: "host_credential", credentialId: "cred-override-1" },
+      authBindingOverride: { kind: "host_credential", credentialId: credential.id },
     });
   });
   await executeCommand(host, {
@@ -949,6 +955,7 @@ it("persists structured error diagnostics, live retryNotice lifecycle, failed tu
     mentions: [],
   });
   const session2 = await adapter.waitForSend(2, 1);
+  expect(session2.options.env?.OPENAI_API_KEY).toBe("fixture-override");
   session2.emit({ type: "error", code: "auth_required", message: "Invalid override key", retryable: false });
   await expect.poll(() => host.repo.items(agentId).filter((i) => i.kind === "error")).toHaveLength(3);
   expect(host.executors.list().find((e) => e.id === adapter.id)?.readiness.status).toBe("ready");

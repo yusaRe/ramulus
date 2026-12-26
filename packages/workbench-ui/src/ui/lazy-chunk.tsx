@@ -9,8 +9,10 @@ import {
   Suspense,
   useRef,
 } from "react";
-import { BrandEmblem } from "../icons.tsx";
 import { hasAnyDirtyFileSession } from "../workbench/model/file-sessions.ts";
+import { SurfacePending } from "./SurfacePending.tsx";
+
+export { SurfacePending };
 
 export const CHUNK_RELOAD_GUARD_KEY = "ramulus.chunk-reload.v1";
 const CHUNK_RELOAD_COOLDOWN_MS = 30_000;
@@ -189,15 +191,6 @@ export function recoverableLazy<T extends ComponentType<any>>(
     );
 
   return RecoverableLazy;
-}
-
-export function SurfacePending() {
-  return (
-    <div role="status" aria-busy="true" className="stage-empty surface-pending">
-      <progress className="sr-only" />
-      <BrandEmblem size={48} className="surface-pending-mark" />
-    </div>
-  );
 }
 
 /** A first visit only suspends this pane. Other panes, tab labels and navigation remain interactive. */

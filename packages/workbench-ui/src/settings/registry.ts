@@ -967,6 +967,13 @@ export const SETTING_ITEMS: readonly SettingItemDef[] = [
     keywords: ["share", "link", "encrypted share", "snapshot", "加密分享", "分享链接", "快照"],
   },
   {
+    id: "data.settingsControl",
+    page: "data",
+    label: "set.control.section",
+    scope: "device",
+    keywords: ["CLI", "settings control", "窗口", "设置控制", "Agent"],
+  },
+  {
     id: "general.sync",
     page: "data",
     label: "set.sync.enable",

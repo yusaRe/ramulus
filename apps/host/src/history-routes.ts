@@ -14,7 +14,7 @@ import {
 } from "@ramulus/core";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
-import type { AgentPrincipal } from "./application/agents/access.ts";
+import { type AgentPrincipal, agentWithoutAccounts } from "./application/agents/access.ts";
 import { CommandError } from "./application/command-error.ts";
 import type { HistoryActor, HistoryListParams } from "./application/history/service.ts";
 import { visibleWorkspace } from "./connections/scope.ts";
@@ -333,6 +333,6 @@ export function registerHistoryRoutes<E extends { Variables: Record<string, unkn
         return fail(c, 404, "not_found", "Agent not found");
       }
     }
-    return c.json(agent);
+    return c.json(ap || pp ? agentWithoutAccounts(agent) : agent);
   });
 }

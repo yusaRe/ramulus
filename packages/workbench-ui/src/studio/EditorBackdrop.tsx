@@ -12,6 +12,7 @@ import { Icon } from "../icons.tsx";
 import { Seg } from "../settings/controls.tsx";
 import { useShell } from "../shell/context.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { Slider } from "./EditorTools.tsx";
 import { type DesktopWallpaper, recorder } from "./float.ts";
 import "./gallery.css";
@@ -216,9 +217,7 @@ function Gallery({
 
   const modes: Source[] = installed ? ["wallpapers", "builtin", "color", "image"] : ["builtin", "color", "image"];
   const selectedPreset = allWallpapers.find((p) => p === active);
-  const caption = pending
-    ? t("common.loading")
-    : (current?.name ?? (selectedPreset ? presetName(t, selectedPreset) : categoryName(category)));
+  const caption = current?.name ?? (selectedPreset ? presetName(t, selectedPreset) : categoryName(category));
   return (
     <div className="vse-gallery vse-library">
       <Seg<Source>
@@ -231,7 +230,7 @@ function Gallery({
       {!browsing ? (
         children
       ) : loading && (mode === "wallpapers" || category === "favorites") ? (
-        <small role="status">{t("common.loading")}</small>
+        <SurfacePending variant="inline" />
       ) : (
         <>
           <div className="vse-albums">
@@ -316,7 +315,7 @@ function Gallery({
           )}
           <div className="vse-gallery-actions">
             <span className="ell" title={caption}>
-              {caption}
+              {pending ? <SurfacePending variant="inline" /> : caption}
             </span>
             <button
               type="button"
@@ -655,8 +654,12 @@ export function Backdrop({
               title={!upload ? t("studio.edit.unsupported") : t("studio.edit.uploadType")}
               onClick={() => chooser.current?.click()}
             >
-              <Icon name="image" cls="sm" />
-              <span>{pending ? t("common.loading") : t("studio.edit.upload")}</span>
+              {pending ? (
+                <span className="spin" role="status" aria-label={t("common.loading")} />
+              ) : (
+                <Icon name="image" cls="sm" />
+              )}
+              <span>{t("studio.edit.upload")}</span>
             </button>
             {localWalls.length ? (
               <LocalWallpapers

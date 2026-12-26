@@ -24,6 +24,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { formatUserError } from "../errors.ts";
 import { openConnectionPopover } from "../host/ConnectionControls.tsx";
+import { useHostLabels } from "../host/display-names.ts";
 import { buildConnectionGuidance, useConnectionOverview } from "../host/use-connection-state.ts";
 import { useLocalHostControl } from "../host/use-local-host.ts";
 import { runCommand, useHostStore, useHostTree } from "../host.tsx";
@@ -243,6 +244,7 @@ export function NewAgentDraft({
   const agents = useHostTree((s) => s.agents);
   const workspaces = useHostTree((s) => s.workspaces);
   const projects = useHostTree((s) => s.projects);
+  const labels = useHostLabels();
   const hostSources = useHostTree((s) => s.hostSources);
   const peers = useHostTree((s) => {
     const hostKey = permissionHostKey(api.host, { workspaceId: ws?.id ?? wsId });
@@ -642,10 +644,13 @@ export function NewAgentDraft({
     );
   }
 
+  const source = api.host.directory?.sourceForWorkspace(ws.id);
+  const projectName = labels.personal(project, source) ?? project?.name;
+  const workspaceName = labels.workspace(ws);
   const where =
-    project?.name && project.name.trim().toLowerCase() !== ws.name.trim().toLowerCase()
-      ? `${project.name} · ${ws.name}`
-      : ws.name;
+    projectName && projectName.trim().toLowerCase() !== workspaceName.trim().toLowerCase()
+      ? `${projectName} · ${workspaceName}`
+      : workspaceName;
   const selectTargetWorkspace = (nextWsId: string) =>
     api.ui.getState().set((s) => {
       const cur = composerOf(s, tabKey);
@@ -751,7 +756,6 @@ export function NewAgentDraft({
       : null,
   ].filter((x) => x !== null);
 
-  const source = api.host.directory?.sourceForWorkspace(ws.id);
   const remote = source ? !source.local : isRemote(ws, host);
   const hostKey = source?.key ?? "local";
   const hostKind = source ? (source.local ? "local" : "remote") : host?.kind;
@@ -887,6 +891,7 @@ export function NewAgentDraft({
         agents={agents}
         host={host}
         hostSources={hostSources}
+        hostLabels={labels}
         sourceForWorkspace={(id) => api.host.directory?.sourceForWorkspace(id)}
         disabled={!!pending || !!waitingRunId || creatingWt}
         onSelectWorkspace={(nextId) => {
@@ -1349,11 +1354,11 @@ export function NewAgentDraft({
     !openingPrompt && showWorktreeDrawer ? (
       <>
         {isMobileHub ? <div className="mob-create-tray has-wt">{worktreeDrawerEl}</div> : null}
-        {creatingWt || wtError ? (
-          <div className="draft-wt-status" role={creatingWt ? "status" : "alert"}>
-            {creatingWt ? <span className="spin" /> : <Icon name="info" cls="sm" />}
-            <span>{creatingWt ? t("wt.wizard.creating") : wtError}</span>
-            {wtAttempt && !isMobileHub && !creatingWt ? (
+        {wtError && !creatingWt ? (
+          <div className="draft-wt-status" role="alert">
+            <Icon name="info" cls="sm" />
+            <span>{wtError}</span>
+            {wtAttempt && !isMobileHub ? (
               <button
                 type="button"
                 className="ibtn"
@@ -1406,7 +1411,9 @@ export function NewAgentDraft({
               ? { text: t("plans.status.starting") }
               : null
       }
-      beforeSend={showWorktreeDrawer ? prepareWorktree : undefined}
+      beforeSend={
+        showWorktreeDrawer ? { run: prepareWorktree, icon: "branch", label: t("wt.wizard.creating") } : undefined
+      }
       prepareSend={(r, commandId) => {
         if (isMobileHub) {
           const stage = wrapRef.current;

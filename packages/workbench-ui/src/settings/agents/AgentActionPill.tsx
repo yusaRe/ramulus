@@ -265,11 +265,13 @@ export function AgentActionPill({
       type="button"
       className="ag-pill"
       data-state={state}
+      aria-busy={state === "probing" || undefined}
+      aria-label={state === "probing" ? labelMap.probing : undefined}
       disabled={disabled}
       onClick={handleClick}
       data-tip={status?.stepLabel ?? undefined}
     >
-      {labelMap[state]}
+      {state === "probing" ? null : labelMap[state]}
     </button>
   );
 }

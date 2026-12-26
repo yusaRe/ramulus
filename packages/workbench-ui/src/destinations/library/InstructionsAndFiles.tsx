@@ -17,6 +17,7 @@ import { useUi } from "../../state/ui-store.ts";
 import { Disclosure } from "../../ui/Disclosure.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardSection, WizardToggleList, WizardToggleRow } from "../../ui/Wizard.tsx";
 import { fileKey } from "../../workbench/keys.ts";
 import { canonicalAssetSlug } from "./aggregate.ts";
@@ -143,6 +144,12 @@ export function InstructionSetsBar({ guarded = false }: { guarded?: boolean }) {
     });
   };
   if (owner !== primary) return null;
+  if (!host.client.libraryNativeStatus)
+    return (
+      <p className="dim">
+        {t("library.instr.sets")} · {sets.find((s) => s.id === activeId)?.name}
+      </p>
+    );
 
   const createSet = async () => {
     const label = newName.trim();
@@ -1096,7 +1103,7 @@ export function AgentFilesSection({
           </div>
           {globalError ? <div className="notice err">{globalError}</div> : null}
           {loadingGlobal && !globalFiles ? (
-            <p className="empty-note">{t("library.loading")}</p>
+            <SurfacePending variant="lines" labelKey="library.loading" />
           ) : existingGlobal.length > 0 ? (
             <ul className="library-rows">
               {existingGlobal.map((item) => {
@@ -1271,7 +1278,7 @@ export function AgentFilesSection({
             ) : null}
           </div>
           {loading ? (
-            <p className="empty-note">{t("library.loading")}</p>
+            <SurfacePending variant="lines" labelKey="library.loading" />
           ) : existing.length ? (
             <ul className="library-rows">
               {existing.map((spec) => {
@@ -1550,7 +1557,7 @@ function GlobalFileEditorModal({
         </div>
 
         {loading ? (
-          <p className="empty-note">{t("library.loading")}</p>
+          <SurfacePending variant="lines" labelKey="file.loading" />
         ) : viewMode === "preview" ? (
           <SkillMarkdownDocument text={text} className="lib-editor-preview" />
         ) : (

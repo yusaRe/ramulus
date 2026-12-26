@@ -16,6 +16,7 @@ import { useShell } from "../../shell/context.ts";
 import { CloneProgressCard } from "../../ui/CloneProgressCard.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardOptionCard, WizardOptionGroup } from "../../ui/Wizard.tsx";
 import { isNativePluginManaged, useUnmanagedNativeSummary } from "./bring-in.ts";
 import { useInitialCatalog } from "./InitialTargets.tsx";
@@ -328,7 +329,9 @@ function PluginImportModal({ onDone, close }: { onDone: () => void; close: () =>
           </div>
         ) : (
           <div className="lib-market-grid">
-            {loadingMarket && market.length === 0 ? <p className="empty-note">{t("library.loading")}</p> : null}
+            {loadingMarket && market.length === 0 ? (
+              <SurfacePending variant="lines" labelKey="library.loading" />
+            ) : null}
             {market.map((item) => {
               const title = locale === "zh-CN" && item.titleZh ? item.titleZh : item.title;
               const desc = locale === "zh-CN" && item.descriptionZh ? item.descriptionZh : item.description;
@@ -667,7 +670,7 @@ export function PluginsSection({
       />
 
       {loading && plugins.length === 0 ? (
-        <p className="empty-note">{t("library.loading")}</p>
+        <SurfacePending variant="lines" labelKey="library.loading" />
       ) : shown.length > 0 ? (
         <ul className="library-rows">
           {shown.map((p) => {

@@ -17,6 +17,14 @@ import {
   parseWwwAuthenticateHeader,
 } from "./mcp-oauth.ts";
 
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 function makeIsolatedHost(prefix: string, env?: NodeJS.ProcessEnv) {
   const root = mkdtempSync(join(tmpdir(), prefix));
   const home = join(root, "home");
@@ -47,6 +55,230 @@ function makeIsolatedHost(prefix: string, env?: NodeJS.ProcessEnv) {
 }
 
 describe("MCP OAuth 2.1 RFC 9728 / RFC 8414 / OIDC helpers", () => {
+  it("rejects malformed connector requests and stale targets before touching credentials or assignments", async () => {
+    const { host, app, headers, cleanup } = makeIsolatedHost("connector-options-");
+    try {
+      const disconnect = vi.spyOn(host.composio, "disconnect");
+      const refresh = vi.spyOn(host.composio, "refreshApps");
+      const login = vi.spyOn(host.mcpOAuth, "startSignIn");
+      for (const path of [
+        Routes.libraryComposioDisconnect,
+        Routes.libraryComposioAppRefresh,
+        Routes.libraryComposioConnectOAuth,
+      ]) {
+        for (const body of ['{"bad":', '{"typo":true}', "null"]) {
+          const res = await app.request(path, { method: "POST", headers, body });
+          expect(res.status).toBe(400);
+        }
+      }
+      expect(disconnect).not.toHaveBeenCalled();
+      expect(refresh).not.toHaveBeenCalled();
+      await expect(
+        host.composio.connectOAuth({ targets: [{ workspaceId: "missing", executor: "codex" }] }),
+      ).rejects.toThrow(/workspace/);
+      await expect(
+        host.composio.connectApiKey({ apiKey: "test", companionTarget: "companion_scoped", companionId: "missing" }),
+      ).rejects.toThrow(/Companion/);
+      await expect(
+        host.composio.connectOAuth({ targets: [{ workspaceId: null, executor: "codex", pinnedRevision: 80 }] }),
+      ).rejects.toThrow(/revision/);
+      expect(login).not.toHaveBeenCalled();
+      expect(host.composio.findEntry()).toBeNull();
+      expect((await app.request(Routes.libraryComposioDisconnect, { method: "POST", headers })).status).toBe(200);
+    } finally {
+      await cleanup();
+    }
+  });
+  it("cancels exactly one pending MCP login without exposing OAuth state as its identifier", async () => {
+    const { host, app, headers, cleanup } = makeIsolatedHost("oauth-cancel-");
+    try {
+      const service = host.mcpOAuth;
+      vi.spyOn(service, "discoverMetadata").mockResolvedValue({
+        authorizationEndpoint: "https://login.invalid/auth",
+        tokenEndpoint: "https://login.invalid/token",
+      });
+      const input = {
+        id: "test-mcp",
+        createdAt: 1,
+        revision: 1,
+        targets: [],
+        resource: {
+          kind: "mcp" as const,
+          name: "demo",
+          server: {
+            transport: "http" as const,
+            url: "https://mcp.invalid",
+            bearerTokenEnv: null,
+            oauth: { mode: "app" as const, clientId: "test-client" },
+          },
+        },
+      };
+      host.repo.write(() => host.repo.saveLibraryEntry(input));
+      const malformed = await app.request(Routes.libraryMcpOAuthStart(input.id), {
+        method: "POST",
+        headers,
+        body: '{"label":',
+      });
+      expect(malformed.status).toBe(400);
+      expect(service.discoverMetadata).not.toHaveBeenCalled();
+      const flow = await service.startSignIn(input);
+      expect(flow.flowId).not.toEqual(flow.state);
+      expect(service.signInStatus(input.id, flow.flowId)?.state).toBe("pending");
+      expect(service.signInStatus("another", flow.flowId)).toBeNull();
+      expect(service.cancelSignIn("another", flow.flowId)).toBe(false);
+      expect(service.cancelSignIn(input.id, flow.flowId)).toBe(true);
+      expect(service.cancelSignIn(input.id, flow.flowId)).toBe(false);
+      expect(service.signInStatus(input.id, flow.flowId)?.state).toBe("cancelled");
+      expect(service.listAccounts(input.id)).toEqual([]);
+    } finally {
+      await cleanup();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("completes a callback, coalesces rotating refreshes and ignores a late response after disconnect", async () => {
+    const { host, cleanup } = makeIsolatedHost("oauth-refresh-");
+    const renewal = deferred<Response>();
+    const called = deferred<void>();
+    let rotations = 0;
+    const service = new McpOAuthService(host.repo, host.vault, undefined, {}, undefined, async (_url, init) => {
+      if (String(init?.body).includes("grant_type=refresh_token")) {
+        rotations++;
+        called.resolve();
+        return renewal.promise;
+      }
+      return Response.json({ access_token: "private-first", refresh_token: "private-renewal", expires_in: 90 });
+    });
+    const entry = {
+      id: "sample",
+      createdAt: 1,
+      revision: 1,
+      targets: [],
+      resource: {
+        kind: "mcp" as const,
+        name: "sample",
+        server: {
+          transport: "http" as const,
+          url: "https://sample.invalid/mcp",
+          bearerTokenEnv: null,
+          oauth: { mode: "app" as const, clientId: "example" },
+        },
+      },
+    };
+    try {
+      host.repo.write(() => host.repo.saveLibraryEntry(entry));
+      vi.spyOn(service, "discoverMetadata").mockResolvedValue({
+        authorizationEndpoint: "https://provider.invalid/auth",
+        tokenEndpoint: "https://provider.invalid/token",
+      });
+      const flow = await service.startSignIn(entry);
+      const url = new URL(flow.redirectUri);
+      url.hostname = "127.0.0.1";
+      url.searchParams.set("code", "test-only");
+      url.searchParams.set("state", flow.state);
+      const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      expect(response.ok).toBe(true);
+      expect(await response.text()).not.toContain("private-first");
+      expect(service.signInStatus(entry.id, flow.flowId)?.state).toBe("connected");
+      expect(JSON.stringify(service.listAccounts(entry.id))).not.toContain("private");
+      expect(await service.getAccessToken(entry.id)).toBe("private-first");
+      host.repo.write(() =>
+        host.repo.saveLibraryEntry({
+          ...entry,
+          revision: 2,
+          resource: { ...entry.resource, server: { ...entry.resource.server, url: "https://replacement.invalid/mcp" } },
+        }),
+      );
+      const [old] = service.listAccounts(entry.id);
+      expect(old).toMatchObject({ active: false, endpointMatches: false, expired: false });
+      expect(() => service.useAccount(entry.id, old!.id)).toThrow(/current server/);
+      expect(await service.getAccessToken(entry.id, true)).toBeNull();
+      expect(rotations).toBe(0);
+      host.repo.write(() => host.repo.saveLibraryEntry({ ...entry, revision: 3 }));
+      expect(service.listAccounts(entry.id)[0]).toMatchObject({ active: true, endpointMatches: true });
+      const first = service.getAccessToken(entry.id, true);
+      const second = service.getAccessToken(entry.id, true);
+      await called.promise;
+      expect(rotations).toBe(1);
+      service.clearAccounts(entry.id);
+      renewal.resolve(
+        Response.json({ access_token: "private-late", refresh_token: "private-second", expires_in: 3600 }),
+      );
+      expect(await Promise.all([first, second])).toEqual([null, null]);
+      expect(service.listAccounts(entry.id)).toEqual([]);
+    } finally {
+      service.closeAll();
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("cannot finish an in-flight exchange after cancellation, or expose a remote error payload", async () => {
+    const { host, cleanup } = makeIsolatedHost("oauth-exchange-");
+    const started = deferred<void>();
+    const exchange = deferred<Response>();
+    let first = true;
+    const service = new McpOAuthService(host.repo, host.vault, undefined, {}, undefined, async () => {
+      started.resolve();
+      if (first) {
+        first = false;
+        return exchange.promise;
+      }
+      return Response.json({ error: "denied", error_description: "sensitive-provider-detail" }, { status: 400 });
+    });
+    const events: unknown[] = [];
+    service.onAuthUpdate((e) => events.push(e));
+    const entry = {
+      id: "test",
+      createdAt: 1,
+      revision: 1,
+      targets: [],
+      resource: {
+        kind: "mcp" as const,
+        name: "demo",
+        server: {
+          transport: "http" as const,
+          url: "https://demo.invalid",
+          bearerTokenEnv: null,
+          oauth: { mode: "app" as const, clientId: "example" },
+        },
+      },
+    };
+    const callback = (flow: { redirectUri: string; state: string }) => {
+      const url = new URL(flow.redirectUri);
+      url.hostname = "127.0.0.1";
+      url.searchParams.set("state", flow.state);
+      url.searchParams.set("code", "fixture");
+      return fetch(url, { signal: AbortSignal.timeout(5000) });
+    };
+    try {
+      host.repo.write(() => host.repo.saveLibraryEntry(entry));
+      vi.spyOn(service, "discoverMetadata").mockResolvedValue({
+        authorizationEndpoint: "https://provider.invalid/auth",
+        tokenEndpoint: "https://provider.invalid/token",
+      });
+      const flow = await service.startSignIn(entry);
+      const answer = callback(flow);
+      await started.promise;
+      expect(service.signInStatus(entry.id, flow.flowId)?.state).toBe("exchanging");
+      expect(service.cancelSignIn(entry.id, flow.flowId)).toBe(true);
+      exchange.resolve(Response.json({ access_token: "private-late" }));
+      expect((await answer).status).toBe(410);
+      expect(service.listAccounts(entry.id)).toEqual([]);
+      expect(service.signInStatus(entry.id, flow.flowId)?.state).toBe("cancelled");
+      const next = await service.startSignIn(entry);
+      const failed = await callback(next);
+      expect(failed.status).toBe(502);
+      expect(await failed.text()).not.toContain("sensitive-provider-detail");
+      expect(JSON.stringify(events)).not.toContain("sensitive-provider-detail");
+      expect(service.signInStatus(entry.id, next.flowId)?.state).toBe("failed");
+    } finally {
+      service.closeAll();
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
   it("reports discovery failures without disclosing URLs, response bodies or raw network errors", async () => {
     const { host, cleanup } = makeIsolatedHost("ramulus-oauth-errors-");
     try {
@@ -218,6 +450,446 @@ describe("Curated MCP Market & paginated searchPage", () => {
 });
 
 describe("ComposioService lifecycle, SecretVault encryption, Connect Links, and Companion binding", () => {
+  it("rolls back credentials and assignments together on a rejected first connection or key rotation", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-rejected-");
+    const bind = vi.fn(() => {
+      throw new Error("rejected assignment");
+    });
+    const connector = new ComposioService({
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: host.mcpOAuth,
+      mcpHealth: host.mcpHealth,
+      bindToCompanion: bind,
+      fetchImpl: async (url) =>
+        String(url).endsWith("/session")
+          ? Response.json({ mcp: { url: "https://connect.composio.dev/mcp" } })
+          : Response.json({ items: [] }),
+    });
+    vi.spyOn(host.mcpHealth, "checkOne").mockRejectedValue(new Error("unused"));
+    try {
+      const initial = host.vault.list();
+      const connect = () => connector.connectApiKey({ apiKey: "fixture-new" });
+      await expect(connect()).rejects.toThrow("rejected assignment");
+      expect(host.vault.list()).toEqual(initial);
+      expect(connector.findEntry()).toBeNull();
+      await connector.connectApiKey({ apiKey: "fixture-old", companionTarget: "none" });
+      const entry = connector.findEntry();
+      const old = host.vault.list().find((c) => c.provider === "composio")!;
+      await expect(connect()).rejects.toThrow("rejected assignment");
+      expect(host.vault.list().find((c) => c.id === old.id)).toEqual(old);
+      expect(host.vault.readSecrets(old.id)?.secrets.apiKey).toBe("fixture-old");
+      expect(connector.findEntry()).toEqual(entry);
+      expect(bind).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("never substitutes a stored API key for an unavailable or revoked OAuth login", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-login-");
+    const send = vi.fn(async (url: Parameters<typeof fetch>[0]) =>
+      String(url).endsWith("/session")
+        ? Response.json({ mcp: { url: "https://connect.composio.dev/mcp" } })
+        : Response.json({ items: [] }),
+    );
+    const connector = new ComposioService({
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: host.mcpOAuth,
+      mcpHealth: host.mcpHealth,
+      fetchImpl: send,
+    });
+    vi.spyOn(host.mcpHealth, "checkOne").mockRejectedValue(new Error("unused"));
+    try {
+      await connector.connectApiKey({ apiKey: "fixture", companionTarget: "none" });
+      send.mockClear();
+      const account = {
+        id: "chosen",
+        active: true,
+        label: "chosen",
+        expiresAt: null,
+        expired: false,
+        endpointMatches: true,
+      };
+      vi.spyOn(host.mcpOAuth, "listAccounts").mockReturnValue([account]);
+      vi.spyOn(host.mcpOAuth, "getAccessToken").mockResolvedValue(null);
+      expect((await connector.status()).mode).toBe("oauth");
+      await expect(connector.refreshApps(["gmail"])).rejects.toThrow(/temporarily unavailable/);
+      await expect(connector.connectApp("gmail")).rejects.toThrow(/temporarily unavailable/);
+      account.expired = true;
+      expect(await connector.status()).toMatchObject({ mode: null, connected: false, healthStatus: "needs_auth" });
+      expect((await connector.refreshApps()).connected).toBe(false);
+      await expect(connector.connectApp("gmail")).rejects.toThrow();
+      expect(send).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("keeps OAuth app status scoped to the requested toolkit with batch and single-toolkit servers", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-toolkit-");
+    const deps = {
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: host.mcpOAuth,
+      mcpHealth: host.mcpHealth,
+    };
+    const connector = new ComposioService({
+      ...deps,
+      fetchImpl: async (url) =>
+        String(url).endsWith("/session")
+          ? Response.json({ mcp: { url: "https://connect.composio.dev/mcp" } })
+          : Response.json({ items: [] }),
+    });
+    vi.spyOn(host.mcpHealth, "checkOne").mockRejectedValue(new Error("unused"));
+    try {
+      await connector.connectApiKey({ apiKey: "fixture", companionTarget: "none" });
+      const entry = connector.findEntry()!;
+      host.repo.write(() =>
+        host.repo.saveLibraryEntry({
+          ...entry,
+          revision: entry.revision + 1,
+          resource: {
+            kind: "mcp",
+            name: "composio",
+            server: { transport: "http", url: "https://connect.composio.dev/mcp", bearerTokenEnv: null },
+          },
+        }),
+      );
+      vi.spyOn(host.mcpOAuth, "listAccounts").mockReturnValue([
+        { id: "test", active: true, label: "test", expiresAt: null, expired: false, endpointMatches: true },
+      ]);
+      vi.spyOn(host.mcpOAuth, "getAccessToken").mockResolvedValue("fixture");
+      for (const batch of [true, false]) {
+        const callTool = vi.fn(async () => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({ results: { gmail: { status: "ACTIVE" }, slack: { status: "EXPIRED" } } }),
+            },
+          ],
+          isError: false,
+          text: "",
+        }));
+        const scoped = new ComposioService({
+          ...deps,
+          connectMcpImpl: async () => ({
+            serverName: "test",
+            protocolVersion: "test",
+            listResources: async () => [],
+            readResource: async () => "",
+            listTools: async () => [
+              {
+                name: "COMPOSIO_MANAGE_CONNECTIONS",
+                description: "test",
+                inputSchema: { properties: { [batch ? "toolkits" : "toolkit"]: {} } },
+              },
+            ],
+            callTool,
+            close: async () => {},
+          }),
+        });
+        const refreshed = await scoped.refreshApps(["gmail", "slack", "gmail"]);
+        expect(callTool).toHaveBeenCalledTimes(batch ? 1 : 2);
+        expect(refreshed.toolkits.filter((app) => app.status === "connected").map((app) => app.slug)).toEqual([
+          "gmail",
+        ]);
+      }
+    } finally {
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("publishes reviewed OAuth assignments only on completion and preserves the old connection on cancel, conflict or disconnect", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-publication-");
+    const service = new McpOAuthService(host.repo, host.vault, undefined, {}, undefined, async (url) =>
+      String(url).endsWith("/register")
+        ? Response.json({ client_id: "fixture-client" })
+        : Response.json({ access_token: "private-token", expires_in: 3600 }),
+    );
+    const bind = vi.fn();
+    const connector = new ComposioService({
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: service,
+      mcpHealth: host.mcpHealth,
+      bindToCompanion: bind,
+    });
+    vi.spyOn(service, "discoverMetadata").mockResolvedValue({
+      authorizationEndpoint: "https://example.invalid/auth",
+      tokenEndpoint: "https://example.invalid/token",
+      registrationEndpoint: "https://example.invalid/register",
+    });
+    const complete = async (flow: { state: string; redirectUri: string }) => {
+      const url = new URL(flow.redirectUri);
+      url.searchParams.set("code", "example");
+      url.searchParams.set("state", flow.state);
+      const response = await fetch(url, { signal: AbortSignal.timeout(5000) });
+      await response.body?.cancel();
+      return response.status;
+    };
+    try {
+      const first = await connector.connectOAuth({ targets: [{ workspaceId: null, executor: "codex" }] });
+      expect(connector.findEntry()).toBeNull();
+      expect(bind).not.toHaveBeenCalled();
+      expect(await complete(first)).toBe(200);
+      const before = connector.findEntry()!;
+      expect(before.id).toBe(first.entryId);
+      expect(bind).toHaveBeenCalledTimes(1);
+      const next = await connector.connectOAuth({
+        targets: [{ workspaceId: null, executor: "claude" }],
+        replaceGlobalTargets: true,
+      });
+      expect(service.cancelSignIn(next.entryId, next.flowId!)).toBe(true);
+      expect(connector.findEntry()).toEqual(before);
+      expect((await connector.status()).connected).toBe(true);
+      const interrupted = await connector.connectOAuth();
+      host.repo.write(() => host.repo.saveLibraryEntry({ ...before, revision: before.revision + 1, disabled: true }));
+      expect(await complete(interrupted)).toBe(410);
+      expect(service.listAccounts(before.id)).toHaveLength(1);
+      expect(connector.findEntry()?.disabled).toBe(true);
+      const pending = await connector.connectOAuth();
+      await connector.disconnect();
+      expect(service.signInStatus(pending.entryId, pending.flowId!)?.state).toBe("cancelled");
+      expect(bind).toHaveBeenCalledTimes(1);
+      expect((await connector.status()).connected).toBe(false);
+      const broken = await connector.connectOAuth();
+      bind.mockImplementationOnce(() => {
+        throw new Error("publication failed");
+      });
+      expect(await complete(broken)).toBe(500);
+      expect(service.listAccounts(before.id)).toEqual([]);
+      expect(connector.findEntry()?.disabled).toBe(true);
+    } finally {
+      service.closeAll();
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("rejects duplicate callbacks and never publishes a token returned after cancellation", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-cancel-");
+    const response = deferred<Response>();
+    let exchanges = 0;
+    const service = new McpOAuthService(host.repo, host.vault, undefined, {}, undefined, async (url) => {
+      if (String(url).endsWith("/register")) return Response.json({ client_id: "fixture-client" });
+      exchanges++;
+      // Model a provider that finishes the exchange even after the caller aborts.
+      return response.promise;
+    });
+    const bind = vi.fn();
+    const connector = new ComposioService({
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: service,
+      mcpHealth: host.mcpHealth,
+      bindToCompanion: bind,
+    });
+    const discovery = vi.spyOn(service, "discoverMetadata").mockResolvedValue({
+      authorizationEndpoint: "https://example.invalid/auth",
+      tokenEndpoint: "https://example.invalid/token",
+      registrationEndpoint: "https://example.invalid/register",
+    });
+    try {
+      const flow = await connector.connectOAuth();
+      const url = new URL(flow.redirectUri);
+      url.searchParams.set("code", "example");
+      url.searchParams.set("state", flow.state);
+      const callback = () => fetch(url, { signal: AbortSignal.timeout(5000) });
+      const pending = callback();
+      await vi.waitFor(() => expect(exchanges).toBe(1));
+      expect((await callback()).status).toBe(410);
+      expect(service.cancelSignIn(flow.entryId, flow.flowId!)).toBe(true);
+      response.resolve(Response.json({ access_token: "late-token", expires_in: 3600 }));
+      expect((await pending).status).toBe(410);
+      expect(service.signInStatus(flow.entryId, flow.flowId!)?.state).toBe("cancelled");
+      expect(exchanges).toBe(1);
+      expect(service.listAccounts(flow.entryId)).toEqual([]);
+      expect(connector.findEntry()).toBeNull();
+      expect(bind).not.toHaveBeenCalled();
+    } finally {
+      response.resolve(new Response(null, { status: 503 }));
+      discovery.mockRestore();
+      service.closeAll();
+      await cleanup();
+    }
+  });
+
+  it("renews a rejected OAuth token once and distinguishes a temporary outage from revoked access", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-recovery-");
+    let mode = "renew";
+    let rotations = 0;
+    let calls = 0;
+    const fetchImpl: typeof fetch = async (url, init) => {
+      if (String(url).endsWith("/register")) return Response.json({ client_id: "fixture-client" });
+      if (String(url).endsWith("/token")) {
+        const refresh = String(init?.body).includes("grant_type=refresh_token");
+        if (refresh) {
+          rotations++;
+          if (mode === "offline") return new Response("private upstream", { status: 503 });
+          if (mode === "revoked") return Response.json({ error: "invalid_grant" }, { status: 400 });
+        }
+        return Response.json({
+          access_token: refresh ? "renewed" : "initial",
+          refresh_token: "private",
+          expires_in: 3600,
+        });
+      }
+      const auth = new Headers(init?.headers).get("Authorization");
+      if (mode !== "renew" || auth !== "Bearer renewed") return new Response("private upstream", { status: 401 });
+      const { method, id } = JSON.parse(String(init?.body));
+      if (method === "notifications/initialized") return new Response(null, { status: 202 });
+      if (method === "tools/call") calls++;
+      return Response.json({
+        jsonrpc: "2.0",
+        id,
+        result:
+          method === "tools/list"
+            ? { tools: [{ name: "COMPOSIO_MANAGE_CONNECTIONS", inputSchema: { properties: { toolkit: {} } } }] }
+            : { content: [{ type: "text", text: '{"gmail":{"status":"ACTIVE"}}' }] },
+      });
+    };
+    let now = Date.now();
+    const oauth = new McpOAuthService(host.repo, host.vault, () => now, {}, undefined, fetchImpl);
+    vi.spyOn(oauth, "discoverMetadata").mockResolvedValue({
+      authorizationEndpoint: "https://example.invalid/auth",
+      tokenEndpoint: "https://example.invalid/token",
+      registrationEndpoint: "https://example.invalid/register",
+    });
+    const deps = {
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: oauth,
+      mcpHealth: host.mcpHealth,
+      fetchImpl,
+    };
+    const connector = new ComposioService(deps);
+    try {
+      const flow = await connector.connectOAuth({ companionTarget: "none" });
+      const callback = new URL(flow.redirectUri);
+      callback.searchParams.set("state", flow.state);
+      callback.searchParams.set("code", "fixture");
+      const response = await fetch(callback, { signal: AbortSignal.timeout(5000) });
+      await response.body?.cancel();
+      expect(response.ok).toBe(true);
+      expect((await connector.connectApp("gmail")).status).toBe("connected");
+      expect([rotations, calls]).toEqual([1, 1]);
+      mode = "offline";
+      await expect(connector.refreshApps(["gmail"])).rejects.toThrow(/503/);
+      expect(await connector.status()).toMatchObject({ connected: true, connectedCount: 1 });
+      now += 3_601_000;
+      const request = new Request("http://localhost/mcp");
+      const outage = await oauth.proxyRequest(flow.entryId, request, {});
+      expect(outage.status).toBe(503);
+      expect(await outage.text()).toBe("");
+      expect(oauth.listAccounts(flow.entryId)[0]?.expired).toBe(false);
+      now -= 3_601_000;
+      mode = "revoked";
+      await expect(connector.refreshApps(["gmail"])).rejects.toThrow(/sign in again/i);
+      expect((await oauth.proxyRequest(flow.entryId, request, {})).status).toBe(401);
+      expect([rotations, calls]).toEqual([4, 1]);
+      expect(oauth.listAccounts(flow.entryId)[0]?.expired).toBe(true);
+      expect(await new ComposioService(deps).status()).toMatchObject({
+        connected: false,
+        connectedCount: 0,
+        healthStatus: "needs_auth",
+        toolCount: 0,
+      });
+    } finally {
+      oauth.closeAll();
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
+  it("rejects unverifiable keys and discards delayed toolkit reads after disconnect", async () => {
+    const { host, cleanup } = makeIsolatedHost("connector-stale-");
+    const waiting = deferred<Response>(),
+      pending = deferred<void>();
+    const initial = host.vault.list().length;
+    let mode = "offline";
+    let rejected = 0;
+    const fetchImpl: typeof fetch = async (url) => {
+      if (mode === "offline") return new Response("private upstream", { status: 503 });
+      if (mode === "revoked") {
+        rejected++;
+        return new Response("private upstream", { status: 401 });
+      }
+      if (String(url).endsWith("/session")) return Response.json({ mcp: { url: "https://connect.composio.dev/mcp" } });
+      if (mode === "waiting") {
+        pending.resolve();
+        return waiting.promise;
+      }
+      return Response.json({ items: [{ status: "ACTIVE", toolkit: { slug: "gmail" } }] });
+    };
+    const connector = new ComposioService({
+      repo: host.repo,
+      vault: host.vault,
+      hostId: host.hostId,
+      mcpOAuth: host.mcpOAuth,
+      mcpHealth: host.mcpHealth,
+      fetchImpl,
+    });
+    vi.spyOn(host.mcpHealth, "checkOne").mockRejectedValue(new Error("unused"));
+    try {
+      await expect(connector.connectApiKey({ apiKey: "fixture" })).rejects.toThrow(/could not verify/);
+      expect(host.vault.list()).toHaveLength(initial);
+      expect(connector.findEntry()).toBeNull();
+      mode = "ok";
+      const result = await connector.connectApiKey({
+        apiKey: "fixture",
+        userId: "fixture-user",
+        companionTarget: "none",
+      });
+      expect(result.connectedCount).toBe(1);
+      mode = "offline";
+      await expect(connector.refreshApps()).rejects.toThrow(/^Composio refresh failed \(HTTP 503\)$/);
+      expect((await connector.status()).connectedCount).toBe(1);
+      mode = "revoked";
+      await expect(connector.connectApp("slack")).rejects.toThrow(/Sign in again/);
+      expect(rejected).toBe(1);
+      expect(await connector.status()).toMatchObject({
+        connected: false,
+        connectedCount: 0,
+        healthStatus: "needs_auth",
+      });
+      await expect(connector.refreshApps()).rejects.toThrow(/Sign in again/);
+      expect(await connector.status()).toMatchObject({
+        connected: false,
+        healthStatus: "needs_auth",
+        connectedCount: 0,
+      });
+      mode = "ok";
+      expect((await connector.refreshApps()).connectedCount).toBe(1);
+      const entry = connector.findEntry()!;
+      host.repo.write(() => host.repo.saveLibraryEntry({ ...entry, offHere: true }));
+      const paused = await connector.status();
+      expect(paused).toMatchObject({ offHere: true, disabled: false, connected: false });
+      expect(paused.toolkits.some((item) => item.status === "connected")).toBe(false);
+      host.repo.write(() => host.repo.saveLibraryEntry(entry));
+      mode = "waiting";
+      const late = connector.refreshApps();
+      await pending.promise;
+      await connector.disconnect();
+      waiting.resolve(Response.json({ items: [{ status: "ACTIVE", toolkit: { slug: "slack" } }] }));
+      await expect(late).rejects.toThrow(/Connector changed/);
+      expect((await connector.status()).connectedCount).toBe(0);
+    } finally {
+      vi.restoreAllMocks();
+      await cleanup();
+    }
+  });
+
   it("supports API key validation, Vault storage without plaintext, app Connect Link, refresh, Companion binding, and disconnect", async () => {
     const { host, app, headers, cleanup } = makeIsolatedHost("ramulus-composio-");
     try {

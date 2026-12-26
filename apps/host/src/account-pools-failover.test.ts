@@ -7,6 +7,7 @@ import { getRequestListener } from "@hono/node-server";
 import { createHostClient } from "@ramulus/client";
 import { AccountVaultRoutes, Routes } from "@ramulus/core";
 import { afterEach, describe, expect, it } from "vitest";
+import { activeLibraryProfile } from "./application/agents/library-account.ts";
 import { createHost } from "./host.ts";
 import { createApp } from "./server.ts";
 import { createControlledAdapter } from "./testing/controlled-adapter.ts";
@@ -99,6 +100,116 @@ function finishTurn(session: ReturnType<typeof createControlledAdapter>["session
 }
 
 describe("Account Pools, Sticky Leases, Auto-Failover, Context Handoff, and Security", () => {
+  it("reviews binding precedence, affected pool users and stale edits through the operator SDK", async () => {
+    const h = await startPoolFixture({ executor: "codex" });
+    const { wsId: workspaceId, client } = h;
+    const projectId = h.host.repo.workspace(workspaceId)!.projectId;
+    const executor = "codex";
+    const review = client.bindings.review!;
+    const resolve = () => review({ action: "resolve", executor, workspaceId });
+    expect((await resolve()).binding).toBeNull();
+    await expect(
+      review({
+        action: "bind",
+        input: {
+          executor,
+          scope: { kind: "workspace", workspaceId },
+          target: { kind: "isolated_profile", profileId: "missing" },
+        },
+      }),
+    ).rejects.toMatchObject({ status: 404 });
+    const defaults = await client.bindings.upsert({
+      executor,
+      scope: { kind: "executor_default" },
+      target: { kind: "native_default" },
+    });
+    const testPool = await client.pools.create({
+      executor,
+      name: "Group",
+      members: [{ target: { kind: "native_default" } }],
+    });
+    const input = {
+      executor,
+      scope: { kind: "project" as const, projectId },
+      target: { kind: "account_pool" as const, poolId: testPool.id },
+      envOverrides: { EXAMPLE: "not-for-output" },
+    };
+    const pending = await review({ action: "bind", input });
+    expect(pending.affectedWorkspaces).toContain(workspaceId);
+    expect((await resolve()).binding?.id).toBe(defaults.id);
+    const applied = await review({ action: "bind", input, version: pending.version! });
+    expect(applied.status).toBe("applied");
+    expect(JSON.stringify(applied)).not.toContain("not-for-output");
+    expect((await resolve()).inherited?.id).toBe(defaults.id);
+    const created = await client.command("agent.create", {
+      executor,
+      workspaceId,
+      model: null,
+      effort: null,
+      parentId: null,
+      text: "test",
+      mentions: [],
+      permissionMode: "auto",
+    });
+    const id = created.result!.agentId!;
+    const session = await h.adapter.waitForSend(1, 1);
+    finishTurn(session, "done");
+    await waitUntil(() => h.host.repo.agent(id)?.state === "idle");
+    const old = await review({ action: "removePool", id: testPool.id });
+    expect(old.affectedBindings).toContain(applied.binding?.id);
+    expect(old.affectedSessions).toContain(id);
+    expect(old.leasedSessions).toContain(id);
+    expect(old.fallbackBindings?.find((r) => r.workspaceId === workspaceId)?.binding?.id).toBe(defaults.id);
+    const unbind = { action: "unbind" as const, id: applied.binding!.id };
+    const beforeOverride = await review(unbind);
+    expect(beforeOverride.leasedSessions).toContain(id);
+    const original = h.host.repo.agent(id)!;
+    h.host.repo.write(() =>
+      h.host.repo.saveAgent({ ...original, authBindingOverride: { kind: "native_account", accountId: "selected" } }),
+    );
+    const overridden = await review(unbind);
+    expect(overridden.affectedSessions).not.toContain(id);
+    expect(overridden.launchSettingsSessions).toContain(id);
+    expect(overridden.leasedSessions).not.toContain(id);
+    await expect(review({ ...unbind, version: beforeOverride.version! })).rejects.toMatchObject({ status: 409 });
+    const independent = await review({ action: "updatePool", id: testPool.id, input: { strategy: "round_robin" } });
+    expect(independent.affectedSessions).not.toContain(id);
+    expect(independent.leasedSessions).toContain(id);
+    expect(independent.launchSettingsSessions).toEqual([]);
+    h.host.repo.write(() => h.host.repo.saveAgent(original));
+    const changed = await client.bindings.upsert({
+      executor,
+      scope: { kind: "workspace", workspaceId },
+      target: { kind: "native_default" },
+    });
+    await expect(review({ action: "removePool", id: testPool.id, version: old.version! })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(h.host.accountPools.get(testPool.id)).not.toBeNull();
+    const plan = await review({ action: "unbind", id: changed.id });
+    expect(plan.fallbackBindings?.[0]?.binding?.id).toBe(applied.binding?.id);
+    await review({ action: "unbind", id: changed.id, version: plan.version! });
+    const patch = { action: "updatePool" as const, id: testPool.id, input: { strategy: "round_robin" as const } };
+    const edit = await review(patch);
+    await expect(review({ ...patch, input: { strategy: "priority" }, version: edit.version! })).rejects.toMatchObject({
+      status: 409,
+    });
+    await review({ ...patch, version: edit.version! });
+    expect(h.host.accountPools.get(testPool.id)?.strategy).toBe("round_robin");
+    const current = h.host.accountPools.get(testPool.id)!;
+    const same = { ...patch, input: { ...patch.input, members: [{ target: { kind: "native_default" as const } }] } };
+    const repeated = await review(same);
+    expect(repeated.status).toBe("unchanged");
+    expect(repeated.members?.[0]?.id).toBe(current.members[0]?.id);
+    expect((await review({ ...same, version: repeated.version! })).status).toBe("unchanged");
+    expect(await client.pools.update(testPool.id, same.input)).toEqual(current);
+    expect(h.host.accountPools.get(testPool.id)).toEqual(current);
+    const remove = await review({ action: "removePool", id: testPool.id });
+    await review({ action: "removePool", id: testPool.id, version: remove.version! });
+    expect(h.host.accountPools.get(testPool.id)).toBeNull();
+    expect((await resolve()).binding?.id).toBe(defaults.id);
+  });
+
   it("supports heterogeneous pool CRUD, validation, cascade cleanup, and persisted cooldown across Host restart", async () => {
     const sharedHome = mkdtempSync(join(tmpdir(), "ramulus-pools-persist-"));
     cleanup.push(() => rmSync(sharedHome, { recursive: true, force: true }));
@@ -566,12 +677,27 @@ describe("Account Pools, Sticky Leases, Auto-Failover, Context Handoff, and Secu
     await waitUntil(() => h.host.repo.agent(childId)?.state === "idle", 4000, "child idle");
     expect(h.host.repo.agent(childId)?.poolLease?.memberId).toBe(memberBId);
 
+    const inspection = await h.client.agentIdentity!(parentId, { memberId: memberBId });
+    expect(inspection.current).toMatchObject({ kind: "account_pool", source: "session", selectedMemberId: memberAId });
+    expect(inspection.proposed.selectedMemberId).toBe(memberBId);
+    expect(inspection.lease?.memberId).toBe(memberAId);
+    expect(JSON.stringify(inspection)).not.toContain(profB.directory);
+    expect(h.host.repo.agent(parentId)?.poolLease?.memberId).toBe(memberAId);
     // Manual switch parent A -> B -> send turn -> switch back B -> A -> resumes nativeIdA
     await h.client.command("agent.switchAccount", {
       agentId: parentId,
+      expectedConfig: inspection.version,
       poolId: pool.id,
       memberId: memberBId,
     });
+    expect(h.host.repo.agent(parentId)?.poolLease?.memberId).toBe(memberBId);
+    const stale = await h.client.command("agent.switchAccount", {
+      agentId: parentId,
+      poolId: pool.id,
+      memberId: memberAId,
+      expectedConfig: inspection.version,
+    });
+    expect(stale.error?.code).toBe("command_conflict");
     expect(h.host.repo.agent(parentId)?.poolLease?.memberId).toBe(memberBId);
 
     await h.client.command("agent.send", {
@@ -603,6 +729,32 @@ describe("Account Pools, Sticky Leases, Auto-Failover, Context Handoff, and Secu
     expect(sParentBackA.resumedFrom?.nativeId).toBe(nativeIdA);
     finishTurn(sParentBackA, "Resumed native A!");
     await waitUntil(() => h.host.repo.agent(parentId)?.state === "idle", 4000, "parent idle back on A");
+
+    // Reusing the row ID for a different account must not carry over a lease or a cooldown.
+    const priorLease = h.host.repo.agent(parentId)?.poolLease;
+    expect(activeLibraryProfile(h.host.repo, h.host.repo.agent(parentId)!)).toBe(profA.id);
+    h.host.accountPools.recordFailure(pool.id, memberAId, { code: "rate_limited" });
+    h.host.accountPools.update(pool.id, {
+      members: [
+        { id: memberAId, target: { kind: "isolated_profile", profileId: profB.id }, enabled: true, priority: 0 },
+      ],
+    });
+    expect(h.host.accountPools.get(pool.id)?.health?.[memberAId]).toBeUndefined();
+    expect(h.host.accountPools.selectMember(pool.id, { currentLease: priorLease })).toMatchObject({
+      kind: "selected",
+      sticky: false,
+    });
+    expect(activeLibraryProfile(h.host.repo, h.host.repo.agent(parentId)!)).toBeUndefined();
+    const next = await h.client.agentIdentity!(parentId, { memberId: memberAId });
+    const swapped = await h.client.command("agent.switchAccount", {
+      agentId: parentId,
+      memberId: memberAId,
+      expectedConfig: next.version,
+    });
+    expect(swapped.error).toBeFalsy();
+    expect(swapped.result?.mode).not.toBe("noop");
+    expect(h.host.repo.agent(parentId)?.poolLease?.targetKey).toBe(`profile:${profB.id}`);
+    expect(activeLibraryProfile(h.host.repo, h.host.repo.agent(parentId)!)).toBe(profB.id);
   });
 
   it("writes back passive Claude rate_limit_event notices to profile quota summary and enforces Ramulus-Agent 403 / human_only boundaries", async () => {
@@ -676,6 +828,119 @@ describe("Account Pools, Sticky Leases, Auto-Failover, Context Handoff, and Secu
     expect(snapResp.status).toBe(200);
     const snapJson = (await snapResp.json()) as { accountPools?: unknown[] };
     expect(snapJson.accountPools ?? []).toEqual([]);
+    const readAsAgent = async (path: string) => {
+      const r = await fetch(h.origin + path, { headers: agentHeaders });
+      expect(r.status).toBe(200);
+      return r.text();
+    };
+    expect(h.host.repo.agent(agentId)?.poolLease?.poolId).toBe(pool.id);
+    for (const payload of [
+      JSON.stringify(snapJson),
+      await readAsAgent(`/api/agents/${agentId}`),
+      await readAsAgent(`/api/agents/${agentId}/conversation?includeAgent=1`),
+    ]) {
+      expect(payload).toContain(agentId);
+      expect(payload).not.toContain(pool.id);
+      expect(payload).not.toContain(prof.id);
+    }
+    const before = h.host.repo.lastSeq();
+    await h.client.command("agent.rename", { agentId, title: "replayed rename" });
+    const events = await fetch(`${h.origin}${Routes.events}?since=${before}`, {
+      headers: agentHeaders,
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(events.status).toBe(200);
+    const reader = events.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      let received = "";
+      for (const title of ["replayed rename", "live rename"]) {
+        if (title === "live rename") await h.client.command("agent.rename", { agentId, title });
+        while (!received.includes(title)) {
+          const item = await reader.read();
+          if (item.done) break;
+          received += item.value;
+        }
+        expect(received).toContain(title);
+        expect(received).not.toContain(pool.id);
+        expect(received).not.toContain(prof.id);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    expect((await h.client.snapshot()).agents.find((a) => a.id === agentId)?.poolLease?.poolId).toBe(pool.id);
+  });
+
+  it("never resolves native launch options for an exhausted pool, including discovery outside a turn", async () => {
+    const h = await startPoolFixture();
+    const pool = await h.client.pools.create({
+      executor: "codex",
+      name: "Required pool",
+      members: [{ target: { kind: "native_default" } }],
+    });
+    await h.bindDefaultPool(pool.id);
+    const resolve = () => h.host.authResolver.resolveForTarget({ executor: "codex", workspaceId: h.wsId }, null);
+    const id = pool.members[0]!.id;
+    expect(resolve().resolvedPoolMemberId).toBe(id);
+    h.host.accountPools.recordFailure(pool.id, id, { code: "auth_required" });
+    expect(resolve).toThrow(expect.objectContaining({ code: "auth_required" }));
+    expect(() => h.host.authResolver.resolveForProbe("codex")).toThrow(
+      expect.objectContaining({ code: "auth_required" }),
+    );
+    h.host.accountPools.clearCooldown(pool.id, id);
+    h.host.accountPools.recordFailure(pool.id, id, { code: "rate_limited", retryAfterSec: 90 });
+    expect(resolve).toThrow(expect.objectContaining({ code: "rate_limited" }));
+    h.host.accountPools.clearCooldown(pool.id, id);
+    expect(resolve().resolvedPoolMemberId).toBe(id);
+  });
+
+  it("discards obsolete pool probes across replacement, cancellation and a newer access failure", async () => {
+    const h = await startPoolFixture();
+    const adapter = h.host.executors.adapter("codex")!;
+    let releaseFirst!: () => void;
+    const first = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    let count = 0;
+    Object.assign(adapter, {
+      auth: {
+        ...adapter.auth,
+        probeProfile: async () => {
+          const index = ++count;
+          if (index === 1) await first;
+          return { state: index === 1 ? "unauthenticated" : "authenticated", account: null };
+        },
+      },
+    });
+    const pool = await h.client.pools.create({
+      executor: "codex",
+      name: "Changing",
+      members: [{ target: { kind: "native_default" } }],
+    });
+    const { accountPools } = h.host;
+    const id = pool.members[0]!.id;
+    const pending = accountPools.probeAll(pool.id);
+    const replacement = await h.client.vault.create({
+      label: "Fixture",
+      kind: "api_key",
+      provider: "openai",
+      secrets: { apiKey: "fixture-key" },
+    });
+    accountPools.update(pool.id, {
+      members: [{ id, target: { kind: "host_credential", credentialId: replacement.id } }],
+    });
+    releaseFirst();
+    expect((await pending).health?.[id]).toBeUndefined();
+    accountPools.update(pool.id, { members: [{ id, target: { kind: "native_default" } }] });
+    const controller = new AbortController();
+    const canceled = accountPools.probeAll(pool.id, controller.signal);
+    controller.abort();
+    await canceled;
+    const next = accountPools.probeAll(pool.id);
+    accountPools.recordFailure(pool.id, id, { code: "auth_required" });
+    expect((await next).health?.[id]?.status).toBe("invalid");
+    expect(count).toBe(3);
+    expect((await accountPools.probeAll(pool.id)).health?.[id]?.status).toBe("healthy");
+    expect(count).toBe(4);
   });
 
   it("probes native_default members during pool probeAll and marks exhausted native defaults as cooling_down", async () => {

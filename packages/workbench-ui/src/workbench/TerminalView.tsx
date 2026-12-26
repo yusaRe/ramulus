@@ -1,3 +1,4 @@
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "@xterm/xterm/css/xterm.css";
 import { SILENT_RECONNECT_GRACE_MS, type TerminalConnection } from "@ramulus/client";
 import { FitAddon } from "@xterm/addon-fit";
@@ -1579,8 +1580,11 @@ function TerminalSession({
             pointerEvents: "none",
           }}
         >
-          <span className="spin" />
-          <span>{t(terminalIdRef.current ? "term.reconnecting" : "conv.loading")}</span>
+          {terminalIdRef.current ? (
+            <span>{t("term.reconnecting")}</span>
+          ) : (
+            <SurfacePending variant="inline" labelKey="term.starting" />
+          )}
         </div>
       ) : null}
 

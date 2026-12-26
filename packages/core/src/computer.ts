@@ -825,6 +825,8 @@ export const ComputerSession = z.object({
     actorId: z.string().nullable(),
     leaseId: Id.nullable(),
     expiresAt: z.number().nullable(),
+    /** Temporary Viewer input. Other viewers must not pin this lease by renewing it. */
+    liveGesture: z.boolean().optional(),
   }),
   transport: z.enum(["local_ws", "webrtc", "relay_abr", "none"]),
   qualityPreset: ComputerQualityPreset,

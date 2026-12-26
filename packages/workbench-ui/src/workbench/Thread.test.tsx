@@ -1482,6 +1482,9 @@ describe("Conversation stream surface", () => {
       expect(container.querySelector(".tool-tail")).toBeNull();
       act(() => vi.advanceTimersByTime(LIVE_MIN_DWELL_MS + 50));
       expect(container.querySelector(".tool-tail")?.textContent).toBe("indexing");
+      const longLine = `${"x".repeat(1023)}🚀${"y".repeat(65536)}`;
+      renderItems([...idleItems, { ...secondCall, output: `\x1b[32m${longLine}\x1b[0m` }]);
+      expect(container.querySelector(".tool-tail")?.textContent).toBe(`${"x".repeat(1023)}🚀…`);
       renderItems([...idleItems, { ...secondCall, status: "completed" }]);
       const closingTail = container.querySelector(".tail-collapse")!;
       expect(closingTail.getAttribute("aria-hidden")).toBe("true");
@@ -2580,6 +2583,7 @@ describe("Conversation stream surface", () => {
     };
 
     let diffAttempts = 0;
+    let finishRetry!: () => void;
     const loadItemDetail = vi.fn(async (itemId: string, _signal?: AbortSignal) => {
       if (itemId === "i-cmp-diff" && diffAttempts === 0) {
         diffAttempts++;
@@ -2587,6 +2591,9 @@ describe("Conversation stream surface", () => {
       }
       if (itemId === "i-cmp-diff") {
         diffAttempts++;
+        await new Promise<void>((resolve) => {
+          finishRetry = resolve;
+        });
       }
     });
 
@@ -2667,6 +2674,12 @@ describe("Conversation stream surface", () => {
     const retryBtn = await screen.findByRole("button", { name: "Retry" });
     fireEvent.click(retryBtn);
     await waitFor(() => expect(diffAttempts).toBe(2));
+    const loading = screen.getByRole("button", { name: i18n.t("thread.loadingOutput") });
+    expect(loading.getAttribute("aria-busy")).toBe("true");
+    expect(loading.querySelector(".spin")).toBeTruthy();
+    expect(loading.textContent).not.toContain(i18n.t("thread.loadingOutput"));
+    finishRetry();
+    await waitFor(() => expect(screen.queryByRole("button", { name: i18n.t("thread.loadingOutput") })).toBeNull());
 
     const hydratedDiffItem: Item = {
       ...compactDiffItem,

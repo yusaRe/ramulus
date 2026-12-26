@@ -2,7 +2,9 @@
 // compares two sibling Git Worktrees via `GET /api/worktrees/diff` in three-dot or two-dot mode,
 // sharing VirtualizedDiff for constant-DOM scrolling, syntax highlighting, collapsible hunks,
 // in-diff search, and click-to-open-at-line in either the base or target Worktree.
+
 import { fileRevealItems } from "../model/file-reveal.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./orchestration-cards.css";
 import type { WorktreeConflictReport, WorktreeDiffResult } from "@ramulus/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -920,9 +922,7 @@ export function WorktreeDiffView({
             title={t("wt.diffEmpty", { base: baseLabel, target: targetLabel })}
           />
         ) : live ? (
-          <div className="empty-note" role="status">
-            {t("changes.loadingDiff")}
-          </div>
+          <SurfacePending variant="pane" labelKey="changes.loadingDiff" />
         ) : null}
       </div>
 

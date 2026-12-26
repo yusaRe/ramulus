@@ -5,18 +5,36 @@ on:
     paths:
       - .github/workflows/release-policy.yml
       - packages/core/src/release-policy.ts
+      - packages/core/src/official-urls.ts
+      - scripts/release-cloudflare.mjs
       - scripts/release-channels.mjs
       - infra/releases-worker/nightly.mjs
       - scripts/release-policy*.mjs
       - infra/releases-worker/policy-v1.json
       - infra/releases-worker/worker.mjs
+  schedule:
+    - cron: "41 */6 * * *"
   workflow_dispatch:
+    inputs:
+      operation:
+        description: Check expiry, renew the exact live policy, or publish a reviewed change
+        type: choice
+        required: true
+        default: publish
+        options: [check, renew, publish]
 
 permissions:
   contents: read
 
 jobs:
   validate:
+    if: github.event_name == 'pull_request' || (github.repository == 'ramulus-ai/ramulus' && github.ref == 'refs/heads/main')
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      digest: ${{ steps.live.outputs.digest }}
+      request: ${{ steps.queue.outputs.request }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -30,9 +48,29 @@ jobs:
       - run: pnpm install --filter @ramulus/core --frozen-lockfile --ignore-scripts
       - run: node scripts/release-policy.mjs
       - run: node --test scripts/release-policy.test.mjs
+      - name: Verify the public policy and check expiry
+        id: live
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.operation != 'publish')
+        run: node scripts/release-policy.mjs check
+      - name: Avoid duplicate scheduled approval requests
+        id: queue
+        if: github.event_name == 'schedule' && steps.live.outputs.due == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          waiting=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release-policy.yml/runs?branch=main&status=waiting&per_page=1" --jq '.total_count')
+          if [[ "$waiting" == 0 ]]; then
+            echo "request=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::A release policy deployment is already waiting for approval. Review it before expiry."
+          fi
 
   publish:
-    if: github.event_name == 'workflow_dispatch' && github.repository == 'ramulus-ai/ramulus' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'ramulus-ai/ramulus' && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish' || inputs.operation == 'renew')) ||
+       (github.event_name == 'schedule' && needs.validate.outputs.request == 'true'))
     needs: validate
     environment: release-policy
     concurrency:
@@ -49,8 +87,11 @@ jobs:
         with:
           node-version-file: .node-version
       - run: pnpm install --filter @ramulus/core --frozen-lockfile --ignore-scripts
-      - run: node scripts/release-policy.mjs publish
+      - name: Sign, publish and verify the public revision
+        run: node scripts/release-policy.mjs "$OPERATION"
         env:
+          OPERATION: ${{ github.event_name == 'schedule' && 'renew' || inputs.operation }}
+          POLICY_BASE_DIGEST: ${{ needs.validate.outputs.digest }}
           RELEASE_POLICY_PRIVATE_KEY: ${{ secrets.RELEASE_POLICY_PRIVATE_KEY }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_RELEASES_KV_NAMESPACE_ID: ${{ secrets.CLOUDFLARE_RELEASES_KV_NAMESPACE_ID }}

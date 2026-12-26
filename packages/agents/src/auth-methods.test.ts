@@ -310,6 +310,9 @@ console.log("Logged in (via Devin).\\n  Email: devin@example.com\\n  Tier: Devin
     mkdirSync(isoOmp, { recursive: true });
     writeFileSync(join(isoOmp, "models.yml"), "providers:\n  magpie:\n    baseUrl: http://127.0.0.1:4100/v1\n");
     const ompCfg = byId.get("omp")!;
+    expect((await ompCfg.probeLogin!("omp", { HOME: hostHome, PI_CODING_AGENT_DIR: isoOmp })).state).toBe(
+      "needs-login",
+    );
     expect((await ompCfg.probeLogin!("omp", { HOME: hostHome, OMP_AGENT_DIR: isoOmp })).state).toBe("needs-login");
     expect(
       (await ompCfg.probeLogin!("omp", { HOME: hostHome, OMP_AGENT_DIR: isoOmp, GEMINI_API_KEY: "AIza-omp" })).state,

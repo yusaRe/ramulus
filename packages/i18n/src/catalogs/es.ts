@@ -1,7 +1,9 @@
+import { deviceMessages } from "./device-messages.ts";
 // Spanish (es) catalog. Same keys as zh-CN (typechecked); ICU message syntax.
 import type { zhCN } from "./zh-CN.ts";
 
 export const es: Record<keyof typeof zhCN, string> = {
+  ...deviceMessages,
   "window.new": "Nueva ventana",
   "window.close": "Cerrar ventana",
   "window.reopen": "Reabrir ventana cerrada",
@@ -828,6 +830,7 @@ export const es: Record<keyof typeof zhCN, string> = {
   "agent.restoredWithAncestors": "Se restauraron “{title}” y su agente superior",
   "ws.primary": "Copia principal",
   "ws.worktree": "Worktree",
+  "ws.personalSpace": "Espacio personal",
   "ws.companionSpace": "Espacio del compañero",
   "ws.actions": "Acciones del espacio de trabajo",
   "ws.newAgentIn": "Nuevo agente en “{name}”",
@@ -1746,6 +1749,7 @@ export const es: Record<keyof typeof zhCN, string> = {
   "composer.mentionBadgeGit": "Modificado",
   "composer.attach.tip": "Agregar archivos, referencias o comandos",
   "composer.attach.label": "Agregar",
+  "composer.attach.tools": "Herramientas y comandos",
   "composer.attach.image": "Añadir imagen…",
   "composer.attach.imageUnsupported": "Este ejecutor no admite entrada de imágenes",
   "composer.attach.missing":
@@ -5759,6 +5763,7 @@ export const es: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Detalles",
   "graph.inspector.close": "Contraer detalles",
   "graph.inspector.objective": "Objetivo",
+  "graph.inspector.taskDetails": "Detalles de la tarea",
   "graph.inspector.criteria": "Criterios de aceptación",
   "graph.inspector.constraints": "Restricciones",
   "graph.inspector.refs": "Referencias",
@@ -6897,6 +6902,13 @@ export const es: Record<keyof typeof zhCN, string> = {
   "keys.cheatsheet.emptyContext": "En esta vista se aplican los atajos globales.",
   "set.editor": "Código y herramientas",
   "set.rootSub.editor": "Editor de código, vista de diffs, Terminal y Navegador integrado",
+  "set.control.section": "Acceso de la CLI y los agentes",
+  "set.control.allow": "¿Permitir que {host} ajuste esta ventana?",
+  "set.control.review":
+    "El Host podrá consultar las preferencias de apariencia y edición. Confirma los cambios remotos aquí. Al volver a abrir la ventana caduca el acceso remoto. La sincronización no cambia.",
+  "set.control.active": "Conectado · Ventana {id}",
+  "set.control.waiting": "Esperando conexión",
+  "set.control.off": "Sin acceso",
   "set.sync.section": "Sincronización entre dispositivos",
   "set.sync.shareBothWays":
     "¿Sincronizar las preferencias portátiles en ambos sentidos con {host}? Los demás clientes de este Host recibirán tus cambios.",
@@ -7609,6 +7621,8 @@ export const es: Record<keyof typeof zhCN, string> = {
     "{n, plural, =0 {Sin espacios de trabajo} one {# espacio de trabajo} other {# espacios de trabajo}}",
   "host.detail.open": "Inspeccionar {name}",
   "host.detail.identitySection": "Identidad y alias",
+  "host.detail.editAlias": "Editar alias del Host",
+  "host.detail.aliasResetHint": "Deja el campo vacío para restaurar el nombre predeterminado del Host.",
   "host.detail.aliasLabel": "Alias local",
   "host.detail.aliasPlaceholder": "p. ej., Mac del estudio, Linux de oficina",
   "host.detail.aliasSaved": "Alias guardado",
@@ -7625,6 +7639,14 @@ export const es: Record<keyof typeof zhCN, string> = {
   "host.detail.routeStatusRejected": "Rechazada",
   "host.detail.routeStatusUntested": "Sin probar todavía",
   "host.detail.routeMissing": "Sin dirección",
+  "host.detail.lanNotGranted": "Sin autorización",
+  "host.detail.lanOff": "Desactivada en el Host",
+  "host.detail.lanPair":
+    "Permite las conexiones LAN en el Host y vuelve a vincular este dispositivo con una nueva invitación.",
+  "host.detail.lanRefresh":
+    "Comprueba que el Host permite conexiones LAN y prueba todas las rutas para actualizar la dirección.",
+  "host.detail.lanUnreachable":
+    "Comprueba que ambos dispositivos estén en la misma red y puedan comunicarse. Vuelve a probar las rutas.",
   "host.detail.addTailscale":
     "Conecta ambos dispositivos a la misma red de Tailscale. Activa Tailscale HTTPS en el Host y revisa los permisos en Dispositivos autorizados. Vuelve a probar las rutas.",
   "host.detail.allowTailscale":
@@ -11836,6 +11858,23 @@ export const es: Record<keyof typeof zhCN, string> = {
   "cloudAccount.directoryFailed": "Error al actualizar el directorio. Se muestran los últimos datos disponibles.",
   "cloudAccount.hostOnline": "En línea",
   "cloudAccount.hostOffline": "Sin conexión",
+  "cloudAccount.setupNeeded": "Falta configurar",
+  "cloudAccount.setupOther":
+    "En ese equipo, abre Ajustes → Cuenta de Ramulus y permite el acceso entre redes. Vuelve aquí y comprueba de nuevo.",
+  "cloudAccount.setupLinux":
+    "En Linux portátil, ejecuta este comando en la carpeta de instalación y elige Mi cuenta de Ramulus.",
+  "cloudAccount.wakeOther": "Inicia Ramulus en ese equipo y vuelve a comprobar.",
+  "cloudAccount.checkHost": "Comprobar de nuevo",
+  "cloudAccount.checkingHost": "Comprobando…",
+  "cloudAccount.checkNamed": "Comprobar {name}",
+  "cloudAccount.readyToConnect": "Ya puedes conectar con {name}.",
+  "cloudAccount.routePending":
+    "Acceso configurado. La cuenta aún no ha confirmado la conexión. Vuelve a comprobar en un momento.",
+  "cloudAccount.deviceReview":
+    "Aprueba solo solicitudes que iniciaste en otro equipo. Verifica que los códigos coincidan.",
+  "cloudAccount.deviceSignIn": "Inicia sesión aquí para revisar la solicitud del otro equipo.",
+  "cloudAccount.deviceDenied": "Inicio de sesión del dispositivo rechazado.",
+  "cloudAccount.deviceRetry": "No se pudo comprobar la aprobación. Reintentando…",
   "cloudAccount.hostConnected": "Conectado",
   "cloudAccount.hostConnect": "Conectar",
   "cloudAccount.hostConnecting": "Conectando…",
@@ -12408,6 +12447,8 @@ export const es: Record<keyof typeof zhCN, string> = {
   "builtin.skill.ramulus-workspace-ops.desc": "Inspección de cambios, despacho por directorio y terminales del Host",
   "builtin.skill.ramulus-history.title": "Búsqueda en historial",
   "builtin.skill.ramulus-history.desc": "Búsqueda de texto completo de solo lectura en conversaciones anteriores",
+  "builtin.skill.ramulus-settings.title": "Ajustes del entorno",
+  "builtin.skill.ramulus-settings.desc": "Consulta y ajusta la apariencia, el editor y las conversaciones",
   "builtin.skill.ramulus-library.title": "Paquetes de Biblioteca",
   "builtin.skill.ramulus-library.desc": "Inspeccionar, validar, exportar e importar Skills, Perfiles y Suites",
   "builtin.skill.ramulus-core.title": "CLI y enlaces base",
@@ -12930,6 +12971,11 @@ export const es: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.tierRealtime": "Realtime",
   "computer.liveBar.state.idle": "Listo",
   "computer.liveBar.state.connecting": "Conectando",
+  "computer.liveBar.sharedControl": "Control compartido",
+  "computer.liveBar.yourInput": "Tú controlas",
+  "computer.liveBar.resumeControl": "Reanudar control compartido",
+  "computer.liveBar.onlyMe": "Solo yo",
+  "computer.liveBar.sharedHint": "Haz clic, desplázate o escribe. El agente puede continuar cuando hagas una pausa.",
   "computer.liveBar.state.sharing": "Compartiendo",
   "computer.liveBar.state.listening": "Escuchando",
   "computer.liveBar.state.speaking": "Hablando",

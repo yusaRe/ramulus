@@ -1035,7 +1035,7 @@ export function createHost(rawConfig: HostConfig, options: HostOptions): HostIns
       },
     }),
     resolveProbeOptions: (id) => {
-      const launch = authResolver.resolveForTarget({ workspaceId: "", executor: id }, null);
+      const launch = authResolver.resolveForProbe(id);
       const env = Object.keys(launch.env).length > 0 ? { ...getRuntimeEnv(), ...launch.env } : undefined;
       const extraArgs = launch.extraArgs.length > 0 ? launch.extraArgs : undefined;
       const binaryOverride = launch.binaryOverride ?? undefined;
@@ -1067,6 +1067,7 @@ export function createHost(rawConfig: HostConfig, options: HostOptions): HostIns
     ...(options.runtime?.now ? { now: options.runtime.now } : {}),
   });
   customAgentsRef = customAgents;
+  authResolver.setExecutorInfo((id) => executors.info(id));
   authResolver.setCustomApiKeyEnvVarResolver((id) => customAgents.getCustomApiKeyEnvVar(id));
   health.runIsolated("startup", "custom_agents_hydrate", () => customAgents.hydrateOnStart());
   const profileCatalog = new ProfileCatalog();
@@ -1326,8 +1327,7 @@ export function createHost(rawConfig: HostConfig, options: HostOptions): HostIns
         {
           cachePath: join(config.dataDir, "software-check-cache.json"),
           activeRunsFor: (id) => runtime.activeRunCountForExecutor(id),
-          resolveBinaryOverride: (id) =>
-            authResolver.resolveForTarget({ workspaceId: "", executor: id }, null).binaryOverride ?? null,
+          resolveBinaryOverride: (id) => authResolver.resolveForProbe(id).binaryOverride ?? null,
           onEvent: (ev) => repo.delta(ev),
           ...agentSoftwareOptions,
           env: runtimeManager.resolveEnv(agentSoftwareOptions.env),
@@ -2649,7 +2649,11 @@ export function createHost(rawConfig: HostConfig, options: HostOptions): HostIns
     kind: "local",
     status: "online",
     version: HOST_VERSION,
-    compatibility: { protocol: 1, minClientProtocol: 1, features: ["preferences-v1", "companion-model-pins-v1"] },
+    compatibility: {
+      protocol: 1,
+      minClientProtocol: 1,
+      features: ["preferences-v1", "companion-model-pins-v1", "settings-v1"],
+    },
     ...(config.buildSha ? { buildSha: config.buildSha } : {}),
   };
 

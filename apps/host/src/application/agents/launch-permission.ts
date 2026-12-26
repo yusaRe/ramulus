@@ -1,5 +1,6 @@
 import {
   defaultPermissionPrefs,
+  type ExecutorInfo,
   effectivePermissionMode,
   type HostPolicyBaseline,
   type HostPolicyProvider,
@@ -13,6 +14,20 @@ import {
 import { CommandError } from "../command-error.ts";
 import type { CommandStore } from "../ports.ts";
 import type { Executors } from "./executors.ts";
+
+export function importedPermission(info: ExecutorInfo, requested?: PermissionMode) {
+  const modes = info.capabilities.permissionModes;
+  return requested && modes.includes(requested) ? requested : modes.includes("auto") ? "auto" : (modes[0] ?? "ask");
+}
+
+export function transferPermission(mode: PermissionMode, info: ExecutorInfo | undefined | null) {
+  if (!info || permissionModeAvailable(info.capabilities, mode)) return mode;
+  if (mode === "read-only")
+    throw new CommandError("unsupported", `${info.name} does not support read-only permission mode`);
+  return (
+    (["auto", "ask", "full", "read-only"] as const).find((m) => permissionModeAvailable(info.capabilities, m)) ?? mode
+  );
+}
 
 export function checkExecutionPolicy(
   provider: HostPolicyProvider | undefined,

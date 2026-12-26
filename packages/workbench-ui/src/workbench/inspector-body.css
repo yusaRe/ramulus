@@ -686,6 +686,12 @@
   color: var(--secondary);
 }
 
+.inspector-loading > .skel {
+  width: min(60%, 144px);
+  height: 10px;
+  border-radius: var(--radius-pill);
+}
+
 .ftree-inline-err {
   display: flex;
   align-items: center;

@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { RAMULUS_URLS } from "@ramulus/core/official-urls";
+import { policyReadBackoff } from "@ramulus/core/release-policy";
 import { DESKTOP_HOST_PROTOCOL } from "./index.ts";
 
 const channelsFeed = RAMULUS_URLS.channelsManifest;
@@ -281,10 +283,17 @@ async function fetchBytesBounded(
 ): Promise<Buffer> {
   let currentUrl = url;
   for (let hop = 0; hop < 3; hop += 1) {
-    const response = await fetch(currentUrl, {
-      signal: AbortSignal.timeout(timeoutMs),
-      redirect: allowTrustedRedirect ? "manual" : "error",
-    });
+    const signal = AbortSignal.timeout(timeoutMs);
+    const request = () => fetch(currentUrl, { signal, redirect: allowTrustedRedirect ? "manual" : "error" });
+    let response = await request();
+    if (url === RAMULUS_URLS.releasePolicy) {
+      const backoff = policyReadBackoff(response.status, response.headers.get("retry-after"));
+      if (backoff !== null) {
+        await response.body?.cancel();
+        await delay(backoff, undefined, { signal });
+        response = await request();
+      }
+    }
     if (allowTrustedRedirect && response.status >= 300 && response.status < 400) {
       const next = response.headers.get("location");
       if (!next) throw new ReleaseError("integrity");

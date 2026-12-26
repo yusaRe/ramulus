@@ -3,6 +3,7 @@
 export function watchComputerFrames(options: {
   firstPreviewMs?: number;
   requestKeyframe(): void;
+  refreshAfterInput?(): void;
   showPreview(signal: AbortSignal): Promise<void>;
   onError(error: unknown): boolean;
 }) {
@@ -10,9 +11,18 @@ export function watchComputerFrames(options: {
   let failures = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let nextKeyframeAt = 0;
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let nextRefreshAt = 0;
   let capture: AbortController | undefined;
 
+  function cancelRefresh() {
+    if (refreshTimer === undefined) return;
+    clearTimeout(refreshTimer);
+    refreshTimer = undefined;
+  }
+
   function cancel() {
+    cancelRefresh();
     clearTimeout(timer);
     capture?.abort();
     capture = undefined;
@@ -61,6 +71,21 @@ export function watchComputerFrames(options: {
 
   document.addEventListener("visibilitychange", schedule);
   return {
+    // A quiet window can stop producing video even though the socket is
+    // healthy. Request one sharp frame only if no paint follows an action.
+    // A burst shares one deadline, and a stationary pointer never polls.
+    afterInput() {
+      if (!options.refreshAfterInput || waiting || document.hidden || refreshTimer !== undefined) return;
+      refreshTimer = setTimeout(
+        () => {
+          refreshTimer = undefined;
+          if (waiting || document.hidden) return;
+          nextRefreshAt = performance.now() + 1_000;
+          options.refreshAfterInput?.();
+        },
+        Math.max(350, nextRefreshAt - performance.now()),
+      );
+    },
     wait() {
       if (waiting) return;
       waiting = true;
@@ -69,6 +94,7 @@ export function watchComputerFrames(options: {
       schedule();
     },
     stop() {
+      cancelRefresh();
       if (!waiting) return false;
       waiting = false;
       cancel();

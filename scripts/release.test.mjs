@@ -28,6 +28,12 @@ import {
 import { checkWeb, webDigest } from "./release.mjs";
 import { buildVersion, nativeBuildVersion, releaseVersion } from "./release-version.mjs";
 
+// Desktop can launch these tests with its own installed channel and version.
+// Let each packaging fixture supply its complete build identity.
+const metadataEnv = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !/^(?:RAMULUS_|GITHUB_|INPUT_|CANDIDATE_SUMMARY$|BUILT_AT$)/.test(key)),
+);
+
 test("only stable and numbered beta releases share the Desktop version grammar", () => {
   assert.equal(releaseVersion("v1.20.0"), "1.20.0");
   assert.equal(releaseVersion("v0.0.1-beta.0"), "0.0.1-beta.0");
@@ -69,7 +75,7 @@ test("Linux Desktop artifacts normalize to release names and checksums ignore un
     writeFileSync(join(dist, "nightly-mac.yml"), "per-arch");
     writeFileSync(join(dist, "app-unpacked", "duplicate.bin"), "first");
     writeFileSync(join(dist, "linux-unpacked", "duplicate.bin"), "second");
-    const env = { ...process.env, RAMULUS_DISTRIBUTION: distribution, RAMULUS_RELEASE_VERSION: version };
+    const env = { ...metadataEnv, RAMULUS_DISTRIBUTION: distribution, RAMULUS_RELEASE_VERSION: version };
 
     execFileSync(process.execPath, [script, "normalize-linux", dist], { cwd, env, stdio: "pipe" });
     execFileSync(process.execPath, [script, "checksums", dist], { cwd, env, stdio: "pipe" });
@@ -110,7 +116,7 @@ test("Desktop stamping resolves the installed Electron versions and Nightly buil
   const githubEnv = join(cwd, "env");
   execFileSync(process.execPath, ["apps/desktop/scripts/release-metadata.mjs", "stamp"], {
     cwd,
-    env: { ...process.env, GITHUB_ENV: githubEnv, GITHUB_REF_TYPE: "branch", INPUT_CHANNEL: "beta" },
+    env: { ...metadataEnv, GITHUB_ENV: githubEnv, GITHUB_REF_TYPE: "branch", INPUT_CHANNEL: "beta" },
   });
   const pkg = JSON.parse(readFileSync(join(desktop, "package.json"), "utf8"));
   assert.equal(pkg.version, "0.0.0-beta.0");
@@ -124,7 +130,7 @@ test("Desktop stamping resolves the installed Electron versions and Nightly buil
   execFileSync(process.execPath, ["apps/desktop/scripts/release-metadata.mjs", "stamp"], {
     cwd,
     env: {
-      ...process.env,
+      ...metadataEnv,
       GITHUB_ENV: nightlyEnv,
       GITHUB_REF_NAME: "main",
       GITHUB_REF_TYPE: "branch",
@@ -184,10 +190,14 @@ test("Nightly assembly verifies immutable Desktop and Host assets before writing
     add(name);
   }
   add(`Ramulus-Nightly-${version}-linux-x86_64.AppImage`, appImage);
-  execFileSync(process.execPath, [script, "checksums", join(inputs, "artifacts")], { cwd, stdio: "pipe" });
+  execFileSync(process.execPath, [script, "checksums", join(inputs, "artifacts")], {
+    cwd,
+    env: metadataEnv,
+    stdio: "pipe",
+  });
 
   const env = {
-    ...process.env,
+    ...metadataEnv,
     RAMULUS_DISTRIBUTION: "nightly",
     RAMULUS_RELEASE_VERSION: version,
     RAMULUS_BUILD_SHA: sha,
@@ -242,7 +252,7 @@ test("Manual and tagged builds assemble all platforms and reject missing Linux p
     const version = preview ? "0.0.0-beta.0" : "1.2.3";
     const out = join(cwd, channel);
     const env = {
-      ...process.env,
+      ...metadataEnv,
       INPUT_CHANNEL: channel,
       GITHUB_REF_NAME: preview ? "main" : tag,
       GITHUB_REF_TYPE: preview ? "branch" : "tag",
@@ -287,6 +297,159 @@ function desktopArtifacts(t, platform, arch, extensions) {
   for (const ext of extensions) writeFileSync(join(dir, `Ramulus-${version}-${platform}-${arch}.${ext}`), "fixture");
   return { dir, version, platform, arch };
 }
+
+const teamId = "ABCDE12345";
+const signingIdentity = { name: `Developer ID Application: Fixture (${teamId})`, hash: "a".repeat(40) };
+const keychainFile = "temporary signing.keychain";
+const missingTimestamp = "A timestamp was expected but was not found.";
+
+function dmgFixture(errors = [], identity = signingIdentity) {
+  const events = [];
+  const file = "Ramulus-Nightly-0.1.7-nightly.7401-mac-x64.dmg";
+  const packager = {
+    forceCodeSigning: true,
+    config: { dmg: { writeUpdateInfo: false } },
+    platformSpecificBuildOptions: { identity: "Fixture" },
+    codeSigningInfo: { value: Promise.resolve({ keychainFile }) },
+    helper: {
+      async findSigningIdentity(mas, development, qualifier, keychain, config) {
+        assert.deepEqual(
+          [mas, development, qualifier, keychain, config.type],
+          [false, false, "Fixture", keychainFile, "distribution"],
+        );
+        events.push("identity");
+        return identity;
+      },
+      async notarizeIfProvided(target) {
+        assert.equal(target, file);
+        events.push("notarize");
+      },
+    },
+  };
+  const dependencies = {
+    teamId,
+    wait: async (ms) => events.push(ms),
+    async execute(command, args, options) {
+      assert.equal(command, "/usr/bin/codesign");
+      assert.equal(args.at(-1), file);
+      if (args[0] === "--display") {
+        events.push("display");
+        return { stderr: "Format=disk image\nTimestamp=Dec 26, 2026 at 12:00:00 AM\n" };
+      }
+      const force = events.includes("sign") ? ["--force"] : [];
+      assert.deepEqual(args, [
+        "--sign",
+        signingIdentity.hash,
+        "--keychain",
+        keychainFile,
+        "--timestamp",
+        ...force,
+        file,
+      ]);
+      assert.equal(options.timeout, 120_000);
+      events.push("sign");
+      if (errors.length) {
+        const error = errors.shift();
+        throw typeof error === "string"
+          ? Object.assign(Error(error), { code: 1, stderr: `${file}: ${error}\n` })
+          : error;
+      }
+    },
+  };
+  function verify(target, team) {
+    assert.deepEqual([target, team], [file, teamId]);
+    events.push("verify");
+  }
+  const run = (check = verify) => artifactBuildCompleted({ file, packager }, check, dependencies);
+  return { events, packager, dependencies, run };
+}
+
+test("signed macOS packaging delegates DMG signing to the completion hook before verification", () => {
+  const workflow = readFileSync(".github/workflows/package.yml", "utf8");
+  assert.match(workflow, /--config\.forceCodeSigning=true/);
+  assert.match(workflow, /--config\.dmg\.writeUpdateInfo=false/);
+  assert.doesNotMatch(workflow, /--config\.dmg\.sign=true/);
+  assert.match(workflow, /verify-release-signatures\.mjs/);
+  assert.match(
+    readFileSync("apps/desktop/electron-builder.yml", "utf8"),
+    /^artifactBuildCompleted: \.\/scripts\/dmg\.mjs$/m,
+  );
+});
+
+test("DMG timestamp recovery repeats only signing with the same key, then verifies and notarizes once", async () => {
+  const first = dmgFixture();
+  await first.run();
+  assert.deepEqual(first.events, ["identity", "sign", "verify", "display", "notarize"]);
+  for (const transient of [
+    "The timestamp service is not available.",
+    "The time source for the Timestamp Authority is not available.",
+  ]) {
+    const { run, events } = dmgFixture([missingTimestamp, transient]);
+    await run();
+    assert.deepEqual(events, ["identity", "sign", 5000, "sign", 15000, "sign", "verify", "display", "notarize"]);
+  }
+});
+
+test("DMG signing stops after three timestamp errors and immediately on permanent or ambiguous failures", async () => {
+  const exhausted = dmgFixture(Array(3).fill(missingTimestamp));
+  await assert.rejects(exhausted.run(), /timestamp was expected/);
+  assert.deepEqual(exhausted.events, ["identity", "sign", 5000, "sign", 15000, "sign"]);
+  for (const failure of [
+    "The timestamp was not trusted.",
+    "The timestamp was not valid.",
+    "errSecInternalComponent",
+    "no identity found",
+    Object.assign(Error("killed"), { code: null, signal: "SIGTERM", stderr: missingTimestamp }),
+  ]) {
+    const { run, events } = dmgFixture([failure]);
+    await assert.rejects(run(), typeof failure === "string" ? { message: failure } : failure);
+    assert.deepEqual(events, ["identity", "sign"]);
+  }
+});
+
+test("DMG signing requires a matching Developer ID, the build keychain and disabled DMG update metadata", async () => {
+  for (const identity of [
+    null,
+    { ...signingIdentity, name: "Developer ID Application: Fixture (OTHER12345)" },
+    { ...signingIdentity, name: "Mac Developer: Fixture (ABCDE12345)" },
+    { ...signingIdentity, hash: "-" },
+  ]) {
+    const { run, events } = dmgFixture([], identity);
+    await assert.rejects(run(), /Developer ID Application/);
+    assert.deepEqual(events, ["identity"]);
+  }
+  const { run, packager, events } = dmgFixture();
+  packager.config.dmg.writeUpdateInfo = true;
+  await assert.rejects(run(), /metadata/);
+  packager.config.dmg.writeUpdateInfo = false;
+  packager.codeSigningInfo.value = Promise.resolve({ keychainFile: null });
+  await assert.rejects(run(), /keychain/);
+  assert.deepEqual(events, []);
+});
+
+test("DMG verification and notarization failures never cause another signing attempt", async () => {
+  const fixture = dmgFixture();
+  await assert.rejects(
+    fixture.run(() => {
+      throw Error(missingTimestamp);
+    }),
+    /timestamp was expected/,
+  );
+  assert.deepEqual(fixture.events, ["identity", "sign"]);
+  const unsignedTime = dmgFixture();
+  const execute = unsignedTime.dependencies.execute;
+  unsignedTime.dependencies.execute = (command, args, options) =>
+    args[0] === "--display" ? { stderr: "Signed Time=local time only" } : execute(command, args, options);
+  await assert.rejects(unsignedTime.run(), /secure timestamp/);
+  assert.deepEqual(unsignedTime.events, ["identity", "sign", "verify"]);
+  const rejected = dmgFixture();
+  rejected.packager.helper.notarizeIfProvided = async () => {
+    rejected.events.push("notarize");
+    throw Error("notarization rejected");
+  };
+  await assert.rejects(rejected.run(), /notarization rejected/);
+  assert.deepEqual(rejected.events, ["identity", "sign", "verify", "display", "notarize"]);
+});
 
 test("only signed DMGs go through the extra notarization step", async () => {
   const submitted = [];

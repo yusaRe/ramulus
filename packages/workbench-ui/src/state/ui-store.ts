@@ -1304,7 +1304,7 @@ export const SYNCED_PREF_KEYS = [
   "terminal",
 ] as const;
 
-function sanitizePrefs(raw: unknown, fallback: Prefs = defaultPrefs()): Prefs {
+export function sanitizePrefs(raw: unknown, fallback: Prefs = defaultPrefs()): Prefs {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return fallback;
   const p = raw as Partial<Prefs>;
   const appearance: Appearance =

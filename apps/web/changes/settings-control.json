@@ -1,0 +1,5 @@
+{
+  "level": "quiet",
+  "en": "Choose which connected Host can read and adjust Workbench preferences under Sync & data. Review remote changes in the receiving window.",
+  "zh-CN": "在“同步与数据”中选择可读取和调整工作台偏好的 Host。远程变更须在接收窗口确认。"
+}

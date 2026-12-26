@@ -64,10 +64,11 @@ import { type ApprovalActionOption, ApprovalRequestCard } from "../ui/ApprovalRe
 import { Collapsible } from "../ui/Collapsible.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { useHoverCard } from "../ui/HoverCard.tsx";
-import { deferredSurface, lazyModule } from "../ui/lazy-chunk.tsx";
+import { deferredSurface, lazyModule, recoverableLazy, SurfacePending } from "../ui/lazy-chunk.tsx";
 import { trackMotionVisibility } from "../ui/motion-visibility.ts";
+import { ToolOutputButton } from "./ToolOutputButton.tsx";
 
-const LazyComposioConnectCards = deferredSurface(() =>
+const LazyComposioConnectCards = recoverableLazy(() =>
   import("../ui/ComposioConnectCard.tsx").then((m) => ({ default: m.ComposioConnectCards })),
 );
 
@@ -131,11 +132,13 @@ export function preloadOrchestrationCards(): Promise<unknown> {
   return orchestrationCardsMod.preload();
 }
 
-const ComputerLiveCard = deferredSurface(() =>
-  import("../computer/ComputerLiveCard.tsx").then((m) => ({ default: m.ComputerLiveCard })),
+const ComputerLiveCard = deferredSurface(
+  () => import("../computer/ComputerLiveCard.tsx").then((m) => ({ default: m.ComputerLiveCard })),
+  <SurfacePending variant="inline" />,
 );
-const AttachmentPreviewModal = deferredSurface(() =>
-  import("./rich/AttachmentPreviewModal.tsx").then((m) => ({ default: m.AttachmentPreviewModal })),
+const AttachmentPreviewModal = deferredSurface(
+  () => import("./rich/AttachmentPreviewModal.tsx").then((m) => ({ default: m.AttachmentPreviewModal })),
+  null,
 );
 
 function attachmentPreviewKind(att: AttachmentRef): "video" | "audio" | "pdf" | null {
@@ -166,6 +169,7 @@ import type { WorkspacePathCandidate } from "./rich/workspace-href.ts";
 import { ThreadIcon, type ThreadIconKind } from "./ThreadIcons.tsx";
 import { useNow, useStreamHidden } from "./use-now.ts";
 import { LIVE_MIN_DWELL_MS, useSettledActivity } from "./use-settled-activity.ts";
+import { snapCodePointEnd } from "./use-smooth-stream.ts";
 import {
   followReplyLines,
   readScrollMemory,
@@ -681,7 +685,8 @@ function MessageMoreButton({
   const restore = committed && canRestore && actions.restoreInput;
   // The answer already has a dedicated fork button.
   const fork = entry.k === "user" && committed && actions.forkFromTurn;
-  if (!quoteMessage && !device?.share && !copyContext && !restore && !fork) return null;
+  const liveUsage = entry.k === "prose" && entry.foot?.computerLive && entry.foot.usage;
+  if (!quoteMessage && !device?.share && !copyContext && !restore && !fork && !liveUsage) return null;
 
   const open = (ev: React.MouseEvent<HTMLButtonElement>) => {
     const items: MenuItem[] = [];
@@ -702,6 +707,7 @@ function MessageMoreButton({
     }
     if (restore) items.push({ label: t("msg.restoreHere"), icon: "reset", run: () => restore(turnId) });
     const agent = committed && api.host.getState().agents.find((a) => a.id === entry.item.agentId);
+    if (liveUsage) items.unshift({ group: usageLabels(t, liveUsage).join(" · ") }, { sep: true });
     if (agent) items.push({ sep: true }, ...agentCopyItems(api, agent));
     api.overlays.menu(ev.currentTarget, items, { align: entry.k === "user" ? "end" : "start" });
   };
@@ -1254,10 +1260,9 @@ function ItemDetailHydrationBar({
           <span>{t("thread.loadOutputFailed", { message: error })}</span>
         </span>
       ) : null}
-      <button type="button" className="btn xs ghost" disabled={pending} onClick={onRetry}>
-        {pending ? <span className="spin" /> : null}
-        {pending ? t("thread.loadingOutput") : t("common.retry")}
-      </button>
+      <ToolOutputButton pending={pending} onClick={onRetry}>
+        {t("common.retry")}
+      </ToolOutputButton>
     </div>
   );
 }
@@ -1573,6 +1578,18 @@ type ToolRowProps = {
   autoExpandKey?: string | null | undefined;
 };
 
+// The collapsed preview shows three single-line excerpts. A single JSON line
+// can be much longer than the pane. Leave the expanded and copied text intact.
+const TOOL_PREVIEW_CHARS = 1024;
+function toolTail(output: string) {
+  return tailLines(output, 3).map(({ offset, text }) => {
+    const plain = hasAnsiCodes(text) ? stripAnsiCodes(text) : text;
+    const preview =
+      plain.length > TOOL_PREVIEW_CHARS ? `${plain.slice(0, snapCodePointEnd(plain, TOOL_PREVIEW_CHARS))}…` : plain;
+    return { offset, text: preview };
+  });
+}
+
 function LiveToolRow(props: ToolRowProps) {
   const item = useStreamingItem(props.item, props.item.status === "running");
   return <ToolRowBody {...props} item={item} />;
@@ -1623,14 +1640,14 @@ const ToolRowBody = memo(function ToolRowBody({
       loadAbortRef.current = null;
     };
   }, [item.id]);
+  const isCodemode = useMemo(() => isCodemodeToolCall(item), [item]);
   const tail = useMemo(
-    () => (running && live && !open ? tailLines(item.output, 3) : []),
-    [item.output, running, live, open],
+    () => (running && live && !open && !isCodemode ? toolTail(item.output) : []),
+    [item.output, running, live, open, isCodemode],
   );
   const lastTailRef = useRef(tail);
   if (tail.length > 0) lastTailRef.current = tail;
   const shownTail = tail.length > 0 ? tail : lastTailRef.current;
-  const isCodemode = useMemo(() => isCodemodeToolCall(item), [item]);
   const argPreview = useMemo(() => (isCodemode ? null : toolInputPreview(item)), [isCodemode, item]);
   const imageArtifactSources = useMemo<InlineImageSource[]>(() => {
     if (running || item.diffs.length || !item.locations.length) return [];
@@ -1853,7 +1870,7 @@ const ToolRowBody = memo(function ToolRowBody({
         <LiveStepPreview startedAt={item.createdAt} open={tail.length > 0} className="tail-collapse">
           <div className="tool-tail" aria-live="off">
             {shownTail.map((l) => (
-              <div key={l.offset}>{hasAnsiCodes(l.text) ? stripAnsiCodes(l.text) : l.text}</div>
+              <div key={l.offset}>{l.text}</div>
             ))}
           </div>
         </LiveStepPreview>
@@ -1918,21 +1935,13 @@ const ToolRowBody = memo(function ToolRowBody({
                     <span>{t("thread.loadOutputFailed", { message: loadOutError })}</span>
                   </span>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn xs ghost"
-                  disabled={fullOut?.loading}
-                  onClick={() => void loadFullPage()}
-                >
-                  {fullOut?.loading ? <span className="spin" /> : null}
-                  {fullOut?.loading
-                    ? t("thread.loadingOutput")
-                    : loadOutError
-                      ? t("common.retry")
-                      : t("thread.loadMoreOutput", {
-                          bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
-                        })}
-                </button>
+                <ToolOutputButton pending={fullOut?.loading} onClick={() => void loadFullPage()}>
+                  {loadOutError
+                    ? t("common.retry")
+                    : t("thread.loadMoreOutput", {
+                        bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
+                      })}
+                </ToolOutputButton>
               </div>
             ) : null}
           </div>
@@ -2169,7 +2178,12 @@ function ProcessGroup({
         }),
     );
   }
-  const [open, toggle] = useFindAwareOpen(actions.agent.id, e.id, e.active || keepOpen, autoExpandKey);
+  const [open, toggle] = useFindAwareOpen(
+    actions.agent.id,
+    e.id,
+    (e.active && !e.computerLive) || keepOpen,
+    autoExpandKey,
+  );
   if (open && autoFold) setAutoFold(false);
 
   // Track which step IDs existed on first sight so newly spawned steps glide in once,
@@ -2277,7 +2291,7 @@ function ProcessGroup({
         <span className="work-dur" title={primaryTitle}>
           <ActivityLabel active={e.active && !open}>{primaryTitle}</ActivityLabel>
         </span>
-        {secondaryDigest ? (
+        {secondaryDigest && (!e.computerLive || open) ? (
           <span className="work-digest ell" title={secondaryDigest}>
             {secondaryDigest}
           </span>
@@ -2893,6 +2907,17 @@ function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
+}
+
+function usageLabels(t: ReturnType<typeof useT>, usage: NonNullable<Turn["usage"]>) {
+  const labels = [
+    t("chat.usage.in", { count: formatTokens(usage.inputTokens) }),
+    t("chat.usage.out", { count: formatTokens(usage.outputTokens) }),
+  ];
+  if ("cacheReadTokens" in usage && usage.cacheReadTokens)
+    labels.push(t("chat.usage.cached", { count: formatTokens(usage.cacheReadTokens) }));
+  if ("costUsd" in usage && usage.costUsd) labels.push(`$${usage.costUsd.toFixed(4)}`);
+  return labels;
 }
 
 function parseRetryAfterSec(message: string): number | null {
@@ -3671,7 +3696,7 @@ const ProseEntryBody = memo(function ProseEntryBody({
   const locale = useLocale();
   const wasStreamingRef = useRef(e.item.streaming);
   if (e.item.streaming) wasStreamingRef.current = true;
-  const usage = e.foot?.usage;
+  const usage = !e.foot?.computerLive && e.foot?.usage;
   const [localForking, setLocalForking] = useState(false);
   const forking = localForking || Boolean(forkingTurn);
   const [reverting, setReverting] = useState(false);
@@ -3823,12 +3848,9 @@ const ProseEntryBody = memo(function ProseEntryBody({
           {branch && branch.total >= 2 ? <BranchSwitcher branch={branch} onSwitch={actions.switchBranch} /> : null}
           {usage ? (
             <span className="turn-usage-line">
-              <span>{t("chat.usage.in", { count: formatTokens(usage.inputTokens) })}</span>
-              <span>{t("chat.usage.out", { count: formatTokens(usage.outputTokens) })}</span>
-              {"cacheReadTokens" in usage && usage.cacheReadTokens ? (
-                <span>{t("chat.usage.cached", { count: formatTokens(usage.cacheReadTokens) })}</span>
-              ) : null}
-              {"costUsd" in usage && usage.costUsd ? <span>${usage.costUsd.toFixed(4)}</span> : null}
+              {usageLabels(t, usage).map((label) => (
+                <span key={label}>{label}</span>
+              ))}
             </span>
           ) : null}
           {!e.foot.suppressStatus ? (
@@ -4074,7 +4096,7 @@ const EntryView = memo(
       case "computerActivity":
         return (
           <div className="find-entry-wrap" data-find-entry={e.id} data-find-hit={findState}>
-            <ComputerLiveCard item={e.item} actions={actions} fresh={fresh} />
+            <ComputerLiveCard item={e.item} actions={actions} fresh={fresh} fromLive={!!e.computerLive} />
           </div>
         );
       case "subagent":
@@ -4782,6 +4804,17 @@ const VirtualizedThreadUnits = forwardRef<
   const observeOffset = useCallback<typeof observeElementOffset>((instance, notify) => {
     observedTop.current = null;
     pendingTravel.current = 0;
+    // The tab may have hidden between a native scroll and its event. Seed
+    // the last confirmed reading position before attachment writes a stale
+    // offset. A collapsed viewport or cold mount still uses the saved anchor.
+    const scroller = instance.scrollElement;
+    if (scroller?.getAttribute("data-pin") === "reading") {
+      const top = scroller.scrollTop;
+      if (top !== instance.scrollOffset) {
+        const saved = readScrollMemory(agentIdRef.current);
+        if (saved && !saved.pinned && saved.scrollTop === top) notify(top, false);
+      }
+    }
     return observeElementOffset(instance, (top, scrolling) => {
       observedTop.current = top;
       pendingTravel.current = 0;

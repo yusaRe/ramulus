@@ -131,6 +131,64 @@ it("probes a Windows stdio server with mixed-case env names and separate HOME an
   }
 });
 
+it("drops live and disk tool inventories when the selected credential changes or is removed", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ramulus-router-rotation-"));
+  const tools = [{ name: "first", description: "before" }];
+  const server = await startMockHttpMcp({ tools, requireAuth: true });
+  const host = createRouterHost(root);
+  try {
+    const key = host.vault.create({
+      label: "router",
+      kind: "mcp_secret",
+      provider: "fixture",
+      secrets: { apiKey: "first" },
+    });
+    const saved = await executeCommand(host, {
+      type: "library.add",
+      commandId: "first",
+      resource: {
+        kind: "mcp",
+        name: "selected",
+        server: { transport: "http", url: server.url, bearerTokenEnv: null, bearerCredentialId: key.id },
+      },
+      targets: [{ workspaceId: null, executor: "opencode" }],
+    });
+    const id = saved.result!.entryId!;
+    await executeCommand(host, {
+      type: "library.settings.update",
+      commandId: "enabled",
+      settings: {
+        ...DEFAULT_LIBRARY_SETTINGS,
+        mcpRouter: { ...DEFAULT_LIBRARY_SETTINGS.mcpRouter, enabled: true, allTools: true },
+      },
+    });
+    const list = async () =>
+      (
+        await host.mcpRouter.handleHttpRequest(
+          new Request("http://localhost/mcp/router/opencode", {
+            method: "POST",
+            body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+          }),
+          { executor: "opencode" },
+        )
+      ).text();
+    expect(await list()).toContain("selected__first");
+    expect((await host.mcpHealth.checkOne(id)).status).toBe("ok");
+    tools[0] = { name: "second", description: "after" };
+    host.vault.update(key.id, { secrets: { apiKey: "second" } });
+    expect(host.mcpRouter.status().toolCount).toBe(0);
+    expect(host.mcpHealth.getAllHealth().find((x) => x.entryId === id)?.status).toBe("unchecked");
+    expect(await list()).toContain("selected__second");
+    host.vault.remove(key.id, { force: true });
+    expect(await list()).not.toContain("selected__second");
+    expect(host.mcpRouter.status().activeBackends).toEqual([]);
+  } finally {
+    await host.close();
+    await server.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it("prunes only pooled backends and stops the timer after the last one expires", async () => {
   const root = mkdtempSync(join(tmpdir(), "ramulus-mcp-idle-"));
   const server = await startMockHttpMcp({ tools: [{ name: "echo", description: "Echo" }] });

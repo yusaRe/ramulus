@@ -101,9 +101,13 @@ describe("L1 + L2 Split-pane ContextInspector & one-click entry points", () => {
       expect(Number.parseFloat(usedTrack?.style.width ?? "100")).toBeLessThan(80);
       const segButtons = document.querySelectorAll<HTMLButtonElement>(".ctxi-seg");
       expect(segButtons.length).toBeGreaterThanOrEqual(3);
-      fireEvent.mouseEnter(segButtons[0] as HTMLButtonElement);
+      const segment = segButtons[0] as HTMLButtonElement;
+      fireEvent.pointerOver(segment, { pointerType: "touch" });
+      fireEvent.mouseEnter(segment);
+      expect(document.querySelector(".ctxi-legend-item.is-lit, .ctxi-seg.is-dim")).toBeNull();
+      fireEvent.pointerOver(segment, { pointerType: "mouse" });
       expect(segButtons[1]?.classList.contains("is-dim")).toBe(true);
-      fireEvent.mouseLeave(segButtons[0] as HTMLButtonElement);
+      fireEvent.pointerOut(segment, { pointerType: "mouse" });
       expect(segButtons[1]?.classList.contains("is-dim")).toBe(false);
       const extSeg = document.querySelector<HTMLButtonElement>('.ctxi-seg[data-seg="external"]');
       expect(extSeg).not.toBeNull();

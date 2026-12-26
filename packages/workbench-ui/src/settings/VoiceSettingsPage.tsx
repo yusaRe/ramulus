@@ -1,5 +1,6 @@
 // Settings › Voice: Multi-Host offline STT (Sherpa-ONNX) with live mic testing,
 // Relay-safe background model downloads, Edge Neural TTS, Qwen3-TTS CustomVoice, and smart System TTS.
+
 import { HostRequestError } from "@ramulus/client";
 import {
   EDGE_TTS_VOICES,
@@ -34,7 +35,7 @@ import { triggerHaptic } from "../shell/environment.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import type { MenuItem } from "../ui/overlays.tsx";
 import { RangeSlider } from "../ui/RangeSlider.tsx";
-import { useDelayedPending } from "../ui/use-delayed-pending.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { writeClipboardText } from "../workbench/actions.tsx";
 import { useVoiceDictation } from "../workbench/use-voice-dictation.ts";
 import { VoiceDictationBar } from "../workbench/VoiceDictationBar.tsx";
@@ -848,8 +849,6 @@ export function VoiceSettingsPage({
     api.overlays.menu(anchor, items, { align: "end", cls: "wide voice-picker-menu", toggle: true });
   };
 
-  const showVoiceLoading = useDelayedPending(loading && !status, 150);
-
   return (
     <div className="voice-page">
       <PageHead
@@ -863,9 +862,7 @@ export function VoiceSettingsPage({
       ) : readOnly ? (
         <div className="set-note">{t("voice.readOnly")}</div>
       ) : loading && !status ? (
-        showVoiceLoading ? (
-          <div className="voice-loading dim">{t("voice.loading")}</div>
-        ) : null
+        <SurfacePending variant="lines" labelKey="voice.loading" />
       ) : error && !status ? (
         <div className="set-note err voice-error-row">
           <span>{t("voice.loadFailed", { message: formatUserError(error, t) })}</span>

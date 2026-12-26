@@ -2,7 +2,9 @@
 
 [English](README.md)
 
-`@ramulus/client/release-policy` 入口不携带凭据，限制公开策略响应的大小。原生客户端按来源在本地保存通过验签的策略和灰度分组，交接安装前重新验签。参见[跨端发布](../../docs/zh-CN/engineering/releases.md#跨端发布修复)。
+[受信设备管理](../../docs/zh-CN/architecture/remote-device-access.md) — 配对设备通过目标主机的 `deviceGrant` 和 `deviceManagement` 操作，结果不明时按回执编号与索引核对。本机机主通过 `deviceAccess.reviewManagement` 处理登记请求。
+
+`@ramulus/client/release-policy` 入口不携带凭据，限制公开策略响应的大小。原生客户端按来源在本地保存通过验签的策略和灰度分组，交接安装前重新验签。参见[跨端发布](../../docs/zh-CN/engineering/releases.md#跨端发布修复)。获取策略时若收到 502、503 或 504，可在原超时期限内重试一次，默认等待 250 毫秒。若响应指定了 `Retry-After`，仅当值为 0 或 1 秒时按指定时间重试。
 
 Node 对等 Host 通过 `RouteFetch.nativeDirect` 复用浏览器的候选交换、Host 身份验证、重试和选路逻辑。适配器负责 ICE 实现，并提供已认证的 Relay 身份用于绑定通道。即使对端收集完毕，本地仍可发送迟到的候选。ICE 停滞至少 3.2 秒且已等待八个参考往返时间后，每分钟最多提前重试一次。验证过的 UDP 中继可以支持这次重试。只有 WebSocket 时，双方还须完成候选交换，拥有同一地址族的映射或公网 IPv6 候选，且至少 2.5 秒没有新增候选。ICE 已接通时保留原协商时限。非流式 GET 或 HEAD 等待响应且多路复用回显也无应答时，SDK 可提前发起备用读取。不同通道的计量状态分别维护。
 
@@ -51,6 +53,8 @@ Android 原生客户端通过 `withLocalNetworkAccess` 在私网短码领取和�
 本机回环操作端通过 `localCloudAccess` 获取同一次桌面登录的访问凭据。本地持久化的 `hostManaged` 标记防止将原始登录凭据再次用于直接向云端续期。独立登录的浏览器和移动端仍分别续期。
 
 连接和已认证的复查会按当前设备授权校验 Host 签名的 Tailscale HTTPS 地址。目录先保存变更再探测，保留手动选路偏好，地址不可达时仍可使用 Relay。`RemoteHostBinding.syncedTailscaleOrigin` 区分自动同步和邀请中手动指定的地址，防止延迟的云端目录覆盖同步结果。
+
+目录只接受已配对 Host 签名且当前设备授权允许的局域网地址更新。更新先保存，再探测新地址。云端心跳漏报局域网时，保留已保存的地址。在 Wi-Fi 下使用自动模式时，客户端会对新的私有局域网地址进行两次验证，确认是同一个正在运行的 Host 实例后，再从正常的 Tailscale 或 Relay 连接切换过去。地址不可达时保留原连接，手动指定的路径保持不变。
 
 通过 `directory.clientForHost(key)?.maintenance` 维护[指定的 Host](../../docs/zh-CN/architecture/host-continuity.md#web-维护-host)。保留原 Host 身份、数据纪元和授权。确认响应丢失后，使用预览 ID 调用 `maintenance({ type: "status", id })`。禁止向其他路径或默认 Host 重放写请求。旧 Host 可能拒绝此接口或未实现它。
 
@@ -235,6 +239,8 @@ Companion 详情订阅跟踪每个 Companion 的消息、触发器运行、通�
 
 通过 WebSocket 或有序的 WebRTC 控制通道发送实时协同麦克风输入时，`sendControl` 在传输层将数据包放入队列后返回。队列字节数加上编码后的音频超过 16 KiB 时会拒绝该包。发送失败时应停止采集并丢弃待发语音。关闭和停止操作仍然可用。
 
+在实时操作模式下临时输入时，调用 `takeControl(sessionId, signal, { liveGesture: true })`，输入结束后释放返回的租约。SDK 将该选项转交归属 Host。旧版 Host 可能忽略查询参数，发起操作的查看器仍会主动释放租约。显式接管沿用原来的双参数调用。
+
 实时协同客户端保留归属 Host 范围内的 `sessionId`，并使用 `startLiveLoop` 返回的 `liveRunId`。标准模式通过带有 `computerSessionId` 和 `computerLiveRunId` 的 `agent.create` 或 `agent.send` 提交指令。实时模式通过 `sendLiveInstruction` 提交指令，重试时沿用原命令标识。文字和音频不会降级到其他 Host。旧 Host 缺少运行标识时，实时任务提交不可用。切换目标后需要新的串流票据。音频使用经过鉴权的电脑控制通道，连接中断时关闭。
 
 报告 `vad_speech_onset` 时，`triggerBargeIn` 可通过第四个参数传入 `{ liveRunId, pendingCommandId? }`。标准模式指令仍在等待回执时，传入原命令标识。两种 Host 目录调用方式都会将这两个标识原样转交会话所属的 Host。旧版 Host 忽略新增字段，无法区分晚到的旧命令和新指令。
@@ -248,6 +254,8 @@ Companion 详情订阅跟踪每个 Companion 的消息、触发器运行、通�
 位于网络路由上或启用了播放反馈的直连 WebSocket 查看器会协商 `ramulus-computer-flow-v1` 并批量确认已消费媒体。`getPlaybackFpsLimit` 可在确认中携带当前显示帧率上限。自动路由在回环地址（包括经验证的直连回环地址）上优先使用二进制流。若同源 WebSocket 升级失败，客户端可降级打开 HTTP 流。Relay 读超时随入站字节动态续期，并在流停滞时取消读取器。
 
 `computer.connectStream` 通过可选的 `onStats` 管道指标暴露 macOS 采集帧率、编码提交帧率、编码完成帧率以及平均编码往返耗时；流本身的 `fps` 反映的是守护进程输出帧率。
+
+Computer 通过原生套接字的 `displayHz` 字段报告 60、90 或 120 Hz。标记为 `transferable` 的帧独占套接字缓冲区，接收端可将其转移给工作线程。其他视图需要先复制再转移。浏览器 WebSocket 播放默认按 60 Hz 启动，`getDisplayHz` 发生变化时发送 `display` 消息。浏览器 WebRTC 通过定期播放反馈报告刷新率。
 
 查看器通过在活跃控制传输上发送轻量回显包测量 RTT，并在探测过期或流重连时清空读数。回显请求绕过原生输入与辅助功能路径。已确认输入严格保持顺序。同一租约与几何纪元下，新的绝对指针动作可覆盖排队中的悬停事件。针对同一点且方向、滚轴、模式一致的滚轮事件，若能合并进单次原生滚轮动作，则会合批发送。
 
@@ -272,3 +280,15 @@ SDK 在工作室请求和摄像头上传时协商可选的 `cursorEffects` 响�
 使用 `client.studio(workspaceId, request, signal)` 操作本地工程，使用 `client.studioCamera` 附加独立的 WebM 人像轨。目录把工作区、录制目标和可选 Agent 解析到同一 Host。响应丢失时先读取工程再重试。使用 `studioAssets`、`studioImportAsset` 和 `studioDeleteAsset` 管理 Host 级 Studio 素材库。文件预览票据同时读取工作区源媒体和受限的 `.ramulus-studio/...` 自动生成媒体。
 
 通过 `client.studioWallpaper(workspaceId, projectId, file, signal)` 上传选定的位图，结果包含受限的 Studio 媒体路径。
+
+## 设置与配置读取
+
+`settingsTargets`、`settingsQuery` 和 `watchSettings` 分别支持目标发现、预览和向在线窗口定向投递。通过 `command("settings.apply", …)` 提交变更并保留回执。重连后重新选择目标并读取最新值。通过 `agentConfig`、`resolveLaunch` 和 `libraryResolution` 查询会话配置、启动偏好及授权范围内的分配元数据。使用前检查方法和 Host 支持情况。
+
+操作者可用 `agentIdentity` 和 `libraryConsumers` 检查身份与采用情况。目录按所属 Host 标记会话、工作区与执行器 ID，拒绝混用不同 Host 的启动解析或会话比较。账号引用和窗口连接使用所属 Host 的客户端。`libraryPluginChange` 省略版本时预览受影响条目。`libraryMcpOAuthStatus` 只查指定流程，不会重新发起登录。`previewChats` 和 `previewBackup` 由服务端校验，复核后把版本交给 `restoreReviewed`。接口不可用时保留草稿并报告缺失的能力。
+
+在目标 Host 上，`bindings.review` 接收解析请求或拟议的绑定、账号池变更。省略版本查看影响范围，带上返回的版本并提交相同提案即可应用。过期版本需重新复核。原生登录状态查询与取消沿用原 `agentAuth` 会话 ID。
+
+连接器请求区分省略目标与显式空数组。核对登录结果时同时匹配资源和流程。原生切换或退出缺少 `readback` 时结果未知。更新账号池后按返回的成员 ID 核对租约。
+
+可选方法 `librarySkillFileChange` 将复核后的编辑请求发送至技能所属的 Host，并保留带 Host 限定的条目标识。旧版 Host 缺少支持时应提示错误并保留原文件。禁止将条件变更降级为旧版无条件写入或删除。

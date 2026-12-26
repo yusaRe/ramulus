@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+[受信设备管理](../../docs/zh-CN/architecture/remote-device-access.md) — 受信管理使用 `management.*` 消息键。简体中文维护独立文案，其他语言可逐项覆盖 `device-messages.ts` 中的英文默认文案。
+
 面向 Ramulus 10 种全球主流语言（`zh-CN`、`zh-TW`、`en`、`ja`、`ko`、`es`、`fr`、`de`、`pt-BR`、`ru`）的语言协商、懒加载词库运行时、ICU MessageFormat 格式化、本地化纯格式化辅助函数以及静态国际化治理套件。基于 `i18next`、`i18next-icu` 与 `intl-messageformat` 构建。
 
 跨 Workbench、Desktop、Mobile、Web/H5、Host、Companion 与 CLI 的端到端国际化约定、语言选择器 UI/UX 规范、分文字 CJK 排版以及 10 语种核心产品词表，请参见 [国际化架构](../../docs/zh-CN/engineering/i18n.md)。

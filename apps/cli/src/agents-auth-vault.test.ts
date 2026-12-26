@@ -1,7 +1,14 @@
 import { type HostClient, HostRequestError } from "@ramulus/client";
 import type { AuthSessionEvent, AuthSessionView, HostCredential, Snapshot } from "@ramulus/core";
 import { describe, expect, it, vi } from "vitest";
-import { type CliIo, runAgentsAccountsCommand, runAgentsLoginCommand, runVaultCommand } from "./agents-auth-vault.ts";
+import {
+  type CliIo,
+  runAgentsAccountsCommand,
+  runAgentsLoginCommand,
+  runAgentsLogoutCommand,
+  runAgentsSwitchAccountCommand,
+  runVaultCommand,
+} from "./agents-auth-vault.ts";
 
 function makeIo(stdin = ""): { io: CliIo; logs: string[]; errors: string[]; exitCode: () => number } {
   const logs: string[] = [];
@@ -124,6 +131,28 @@ function fakeSnapshot(): Snapshot {
 }
 
 describe("CLI agents accounts, agents login, and vault commands", () => {
+  it("keeps legacy acknowledgements distinct from native confirmations and contradictions", async () => {
+    const client = {
+      agentAuth: {
+        switchAccount: vi
+          .fn()
+          .mockResolvedValueOnce({ ok: true })
+          .mockResolvedValueOnce({ ok: true, readback: "mismatch" }),
+        logout: vi.fn().mockResolvedValueOnce({ ok: true, readback: "observed" }),
+      },
+    } as unknown as HostClient;
+    const legacy = makeIo();
+    await runAgentsSwitchAccountCommand(["codex", "new", "--json"], client, legacy.io);
+    expect(JSON.parse(legacy.logs[0]!)).toEqual({ ok: true, readback: "unknown" });
+    const changed = makeIo();
+    await runAgentsSwitchAccountCommand(["codex", "new"], client, changed.io);
+    expect(changed.exitCode()).toBe(1);
+    expect(changed.errors).toHaveLength(1);
+    expect(changed.logs).toEqual([]);
+    const logout = makeIo();
+    await runAgentsLogoutCommand(["codex", "--json"], client, logout.io);
+    expect(JSON.parse(logout.logs[0]!)).toEqual({ ok: true, readback: "observed" });
+  });
   it("prints accounts in text and JSON formats", async () => {
     const client = { snapshot: vi.fn(async () => fakeSnapshot()) } as unknown as HostClient;
 
@@ -172,6 +201,38 @@ describe("CLI agents accounts, agents login, and vault commands", () => {
     );
     expect(out.logs.join(" ")).toContain("Factory Droid");
     expect(out.logs.join(" ")).not.toContain("fk-fixture-secret");
+  });
+
+  it("resumes an interrupted device login by session ID without creating another session or replaying a terminal code", async () => {
+    const current = {
+      executor: "codex",
+      id: "auth-resume",
+      deviceCode: { verificationUrl: "https://example.invalid", userCode: "private-device-code" },
+      state: "awaiting_device_code",
+    };
+    const get = vi
+      .fn()
+      .mockResolvedValueOnce(current)
+      .mockResolvedValue({ ...current, state: "succeeded" });
+    const auth = {
+      get,
+      start: vi.fn(),
+      events: vi.fn(async function* (): AsyncGenerator<AuthSessionEvent> {
+        yield { type: "auth.state", session: current as AuthSessionView };
+        throw new Error("stream interrupted");
+      }),
+    };
+    const client = { agentAuth: auth } as unknown as HostClient;
+    const first = makeIo();
+    await runAgentsLoginCommand(["codex", "--resume", current.id], client, first.io);
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(first.exitCode()).toBe(0);
+    const second = makeIo();
+    await runAgentsLoginCommand(["codex", "--resume", current.id], client, second.io);
+    expect(second.logs.join(" ")).not.toContain("private-device-code");
+    expect(auth.start).not.toHaveBeenCalled();
+    expect(auth.events).toHaveBeenCalledTimes(1);
+    await expect(runAgentsLoginCommand(["claude", "--resume", current.id], client, second.io)).rejects.toThrow();
   });
 
   it("streams device code auth session events until succeeded", async () => {

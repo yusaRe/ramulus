@@ -845,7 +845,11 @@ export function executeAgentSwitchAccount(deps: SwitchAccountDeps, req: SwitchAc
   const targetKey = accountPoolMemberTargetKey(targetMember.target);
   const targetLabel = accountPools.describeMember(targetMember);
   const prevLabel = a.poolLease?.label ?? a.poolLease?.memberId ?? "previous account";
-  if (a.poolLease?.poolId === pool.id && a.poolLease.memberId === targetMember.id) {
+  if (
+    a.poolLease?.poolId === pool.id &&
+    a.poolLease.memberId === targetMember.id &&
+    a.poolLease.targetKey === targetKey
+  ) {
     return { agentId: a.id, poolId: pool.id, memberId: targetMember.id, mode: "noop" };
   }
 

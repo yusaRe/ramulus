@@ -510,6 +510,7 @@ const bridge: RamulusDesktopBridge = {
         }
       : {}),
     getPreferences: () => ipcRenderer.invoke("ramulus:desktop-get-prefs"),
+    inspectPreferences: (shortcut) => ipcRenderer.invoke("ramulus:desktop-pref-status", shortcut),
     setPreferences: (patch) => ipcRenderer.invoke("ramulus:desktop-set-prefs", patch),
     updateTrayState: (state: DesktopTrayState) => ipcRenderer.invoke("ramulus:desktop-tray-state", state),
     setLocale: (locale: Locale) => ipcRenderer.invoke("ramulus:desktop-set-locale", locale),

@@ -981,47 +981,28 @@
   stroke-width: 1.4;
 }
 
-/* ── Floating Frosted Glass Node Inspector (Wide Canvas >= 920px) ─────────── */
-.graph-inspector.is-floating {
+/* Node details share a single reading surface across the canvas and bottom sheet. */
+.graph-inspector {
   position: absolute;
-  top: 14px;
-  right: 14px;
-  bottom: 14px;
-  width: 336px;
-  max-width: calc(100% - 28px);
   z-index: 15;
   display: flex;
   flex-direction: column;
   border-radius: var(--radius-card);
-  background: var(--glass-sheen-sheet), var(--glass-sheet);
-  -webkit-backdrop-filter: var(--glass-blur-sheet);
-  backdrop-filter: var(--glass-blur-sheet);
+  background: var(--glass-sheen-pop), var(--glass-pop);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
   border: 1px solid var(--glass-border);
   box-shadow: var(--elevation-overlay), var(--glass-highlight);
   contain: layout style;
   overflow: hidden;
+}
+.graph-inspector.is-floating {
+  top: 14px;
+  right: 14px;
+  width: var(--graph-inspector-width);
+  max-width: calc(100% - 28px);
+  max-height: calc(100% - 28px);
   animation: graph-ins-in var(--motion-surface) var(--ease-expo) both;
-}
-.graph-inspector.is-floating::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 22px;
-  right: 22px;
-  height: 2px;
-  border-radius: var(--radius-pill);
-  background: var(--brand-accent);
-  opacity: 0.65;
-  pointer-events: none;
-}
-.graph-inspector.is-floating[data-tone="ok"]::before {
-  background: var(--status-accepted);
-}
-.graph-inspector.is-floating[data-tone="att"]::before {
-  background: var(--status-attention);
-}
-.graph-inspector.is-floating[data-tone="err"]::before {
-  background: var(--status-error);
 }
 @keyframes graph-ins-in {
   from {
@@ -1044,43 +1025,51 @@
   }
 }
 
-/* Contextual Floating Bottom Glass Sheet (Touch-First: Grabber Handle + Clean 2-Line Header) */
+/* The handle and title share one hit area. Editing and closing stay independent. */
 .graph-inspector.is-sheet {
-  position: absolute;
   left: 10px;
   right: 10px;
   bottom: 10px;
-  max-height: 46%;
-  z-index: 16;
-  display: flex;
-  flex-direction: column;
-  border-radius: var(--radius-card);
-  background: var(--glass-sheen-sheet), var(--glass-sheet);
-  -webkit-backdrop-filter: var(--glass-blur-sheet);
-  backdrop-filter: var(--glass-blur-sheet);
-  border: 1px solid var(--glass-border);
-  box-shadow: var(--elevation-overlay), var(--glass-highlight);
-  contain: layout style;
-  overflow: hidden;
-  animation: graph-sheet-in 260ms var(--ease-expo) both;
-  transition: max-height 280ms var(--ease-expo);
+  max-height: min(78%, calc(100% - 72px - var(--inset-bottom, var(--sab))));
+  animation: graph-sheet-in var(--motion-overlay) var(--ease-expo) both;
+  transition: translate var(--motion-sheet) var(--ease-sheet);
 }
-.graph-inspector.is-sheet.is-expanded {
-  max-height: 82%;
+.graph-inspector.is-sheet[data-dragging] {
+  transition: none;
 }
 .graph-sheet-grabber {
-  display: grid;
-  place-items: center;
-  width: 100%;
-  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-inline-start: auto;
   padding: 0;
   border: 0;
+  color: var(--brand-accent);
+  font-size: var(--text-meta);
+  font-weight: var(--weight-semibold);
   background: transparent;
-  cursor: ns-resize;
-  flex: none;
+  cursor: pointer;
   touch-action: none;
 }
-.graph-sheet-grabber-bar {
+.graph-sheet-grabber::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+.graph-sheet-grabber:focus-visible {
+  outline: none;
+}
+.graph-sheet-grabber:focus-visible::before {
+  outline: var(--focus-ring-width) solid var(--focus);
+  outline-offset: calc(-1 * var(--focus-ring-offset));
+  border-radius: var(--radius-card);
+}
+.graph-sheet-grabber::after {
+  content: "";
+  position: absolute;
+  top: 8px;
+  left: 50%;
+  transform: translateX(-50%);
   width: 34px;
   height: 4px;
   border-radius: var(--radius-pill);
@@ -1089,162 +1078,182 @@
     width var(--motion-feedback) var(--ease-standard),
     background var(--motion-feedback) var(--ease-standard);
 }
+.graph-sheet-grabber .i {
+  transform: rotate(-90deg);
+  transition: transform var(--motion-surface) var(--ease-standard);
+}
+.graph-sheet-grabber[aria-expanded="true"] .i {
+  transform: rotate(90deg);
+}
 @media (hover: hover) and (pointer: fine) {
-  .graph-sheet-grabber:hover .graph-sheet-grabber-bar {
+  .graph-sheet-grabber:hover::after {
     width: 44px;
     background: color-mix(in oklab, var(--text) 34%, transparent);
   }
 }
-.graph-sheet-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 0 12px 8px;
-  flex: none;
+.graph-ins-scroll {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  padding: 4px 16px 14px;
 }
-.graph-sheet-info {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  min-width: 0;
-  flex: 1;
-}
-.graph-sheet-copy {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-}
-.graph-sheet-title-row {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-}
-.graph-sheet-title-row strong {
-  font-size: var(--text-meta);
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.3;
-  min-width: 0;
-  max-width: 100%;
-}
-.graph-sheet-sub-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: nowrap;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
-}
-.graph-sheet-sub-row .orch-pill {
-  padding: 1px 7px;
-  font-size: var(--text-micro);
-  flex: none;
-}
-.graph-sheet-sub-row .orch-chip {
-  padding: 1px 7px;
-  font-size: var(--text-micro);
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.graph-sheet-head-btns {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-}
-.graph-sheet-head-btns .ibtn.is-active {
-  color: var(--brand-accent);
-  background: color-mix(in oklab, var(--brand-accent) 12%, transparent);
-}
-.graph-sheet-cta {
-  padding: 0 12px 10px;
-  flex: none;
-}
-.graph-inspector.is-sheet .graph-sheet-cta .graph-act-row {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding-bottom: 1px;
-}
-.graph-inspector.is-sheet .graph-sheet-cta .graph-act-row::-webkit-scrollbar {
-  display: none;
-}
-.graph-inspector.is-sheet .graph-sheet-cta .graph-act-row > * {
-  flex: none;
-  white-space: nowrap;
-}
-.graph-act-trail {
-  margin-inline-start: auto;
-  color: var(--tertiary);
-}
-.graph-inspector.is-sheet.is-expanded .graph-sheet-cta {
-  border-bottom: 1px solid var(--hairline);
-}
-
 .graph-ins-head {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  padding: 14px 14px 10px;
-  border-bottom: 1px solid var(--hairline);
+  padding: 16px 16px 8px;
   flex: none;
+  overflow-wrap: anywhere;
+}
+.graph-inspector.is-sheet .graph-ins-head {
+  position: relative;
+  flex-wrap: wrap;
+  padding: 22px 16px 10px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.graph-inspector.is-sheet .graph-ins-head-btns {
+  position: relative;
+}
+.graph-ins-preview,
+.graph-inspector.is-sheet:not(.is-expanded) .graph-ins-title {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+}
+.graph-ins-preview {
+  flex: 0 0 100%;
+  min-width: 0;
+  color: var(--secondary);
+  line-height: 1.4;
+  font-size: var(--text-meta);
 }
 .graph-ins-head-copy {
   flex: 1;
   min-width: 0;
-  display: grid;
-  gap: 5px;
 }
-.graph-ins-title-row strong {
+.graph-ins-title {
+  display: block;
+  max-height: 4.2em;
+  overflow: auto;
   font-size: var(--text-control);
-  font-weight: 600;
-  color: var(--text);
-  line-height: 1.35;
-  overflow-wrap: anywhere;
+  font-weight: var(--weight-semibold);
+  line-height: 1.4;
 }
 .graph-ins-sub-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 8px;
+  margin-top: 5px;
 }
-.graph-ins-close {
+.graph-ins-sub-row .orch-pill {
+  padding: 1px 8px;
+  white-space: normal;
+  max-width: 100%;
+}
+.graph-ins-sub-row .graph-elapsed {
+  color: var(--secondary);
+  font-size: var(--text-caption);
+}
+.graph-ins-head-btns {
+  display: flex;
   flex: none;
+  gap: 2px;
+  margin-inline-end: -4px;
 }
-.graph-ins-cta {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--hairline);
-  flex: none;
-}
-.graph-ins-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 12px 14px 16px;
+.graph-ins-head-btns .ibtn.is-active {
+  color: var(--brand-accent);
+  background: color-mix(in oklab, var(--brand-accent) 12%, transparent);
 }
 .graph-act-row {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
+  min-width: 0;
+  gap: 8px;
+}
+.graph-act-row .btn,
+.graph-ins-sections .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--ctl-h-sm, 28px);
+  padding-block: 5px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.graph-inspector .graph-act-row {
+  container: graph-actions / inline-size;
+  flex-wrap: nowrap;
   gap: 6px;
 }
+.graph-inspector .graph-act-row .btn {
+  min-width: 0;
+  padding-inline: 9px;
+  min-height: var(--ctl-h, 34px);
+  font-size: var(--text-meta);
+}
+.graph-inspector .graph-act-more {
+  flex: none;
+  margin-inline-start: auto;
+}
+/* Both a narrow sheet and a landscape side panel can have little room for labels. */
+@container graph-actions (max-width: 288px) {
+  .graph-inspector .graph-act-row .btn {
+    padding-inline: 6px;
+  }
+  .graph-act-row .btn > .i {
+    display: none;
+  }
+}
+.graph-inspector.is-sheet > .graph-act-row {
+  flex: none;
+  margin-top: auto;
+  padding: 0 14px 12px;
+}
+.graph-inspector.is-sheet.is-expanded > .graph-act-row {
+  border-top: 1px solid var(--hairline);
+  padding-top: 10px;
+}
+.graph-inspector.is-sheet > .graph-act-row .btn {
+  flex: 1 1 auto;
+}
+@container graph-stage (min-width: 520px) {
+  .graph-inspector.is-sheet > .graph-act-row .btn {
+    max-width: 210px;
+  }
+}
+.graph-ins-scroll > .graph-act-row + .graph-ins-sections {
+  margin-top: 14px;
+}
 
-/* Inspector interior sections (shared across Floating, Drawer & List Inline) */
+/* Use shrinkable tracks throughout. A long constraint or file path must not
+   determine the width of other sections in a narrow inspector. */
+.graph-ins-sections,
+.graph-ins-sections
+  :is(.graph-ins-sec, .graph-ins-sub, .graph-ins-question, .graph-ins-finding-copy, .graph-ins-rel-row) {
+  grid-template-columns: minmax(0, 1fr);
+  overflow-wrap: anywhere;
+}
 .graph-ins-sections {
   display: grid;
-  gap: 14px;
+  gap: 16px;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.graph-ins-reason {
+  white-space: pre-wrap;
 }
 .graph-ins-callout {
   display: flex;
   align-items: flex-start;
   gap: 7px;
-  padding: 9px 11px;
+  flex-wrap: wrap;
+  padding: 10px 12px;
   border-radius: var(--radius-nav);
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   line-height: 1.48;
   color: var(--text);
   border: 1px solid var(--hairline);
@@ -1329,10 +1338,10 @@
 }
 .graph-ins-prose {
   margin: 0;
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   line-height: 1.56;
   color: var(--text);
-  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 .graph-ins-sub {
   display: grid;
@@ -1340,8 +1349,8 @@
   margin-top: 2px;
 }
 .graph-ins-sub-k {
-  font-size: var(--text-micro);
-  color: var(--tertiary);
+  font-size: var(--text-caption);
+  color: var(--secondary);
   font-weight: 600;
 }
 .graph-ins-bullets {
@@ -1355,7 +1364,7 @@
   display: flex;
   align-items: flex-start;
   gap: 6px;
-  font-size: var(--text-caption);
+  font-size: var(--text-meta);
   line-height: 1.45;
   color: var(--text);
 }
@@ -1368,6 +1377,79 @@
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
+}
+
+.graph-ins-folds {
+  border-top: 1px solid var(--hairline);
+}
+.graph-ins-fold.rm-disc {
+  margin-top: 0;
+  padding-block: 3px;
+}
+.graph-ins-fold + .graph-ins-fold {
+  border-top: 1px solid var(--hairline);
+}
+.graph-ins-fold.rm-disc > .rm-disc-sum {
+  display: flex;
+  min-height: 36px;
+  margin: 0;
+  padding-inline: 4px;
+  gap: 10px;
+  border-radius: var(--radius-nav);
+  color: var(--text);
+}
+.graph-ins-fold .rm-disc-chev {
+  order: 1;
+}
+.graph-ins-fold .rm-disc-label {
+  flex: 1;
+}
+.graph-ins-fold .rm-disc-trail {
+  display: block;
+  min-width: 0;
+  max-width: 56%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: var(--text-caption);
+  color: var(--secondary);
+}
+.graph-ins-fold > .rm-disc-body {
+  padding: 0 4px 10px;
+}
+.graph-ins-constraints {
+  padding-inline-start: 16px;
+  margin: 0;
+  list-style: disc;
+  font-size: var(--text-meta);
+  line-height: 1.5;
+}
+.graph-ins-constraints li::marker {
+  color: var(--tertiary);
+}
+.graph-ins-sections
+  :is(
+    .orch-inline-approval-copy,
+    .orch-chip,
+    .orch-artifact-pill,
+    .orch-loc,
+    .orch-deliv-pill,
+    .orch-arch-badge,
+    .orch-pill
+  ) {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.graph-ins-sections :is(.orch-chip, .orch-artifact-pill, .orch-loc) {
+  text-align: start;
+  border-radius: var(--radius-nav);
+}
+.graph-ins-sections .orch-deliv-pill {
+  flex-wrap: wrap;
+}
+.graph-ins-sections .orch-inline-approval-btns {
+  min-width: 0;
 }
 
 .graph-ins-rel-groups {
@@ -1389,6 +1471,8 @@
 }
 .graph-rel-chip {
   display: inline-flex;
+  justify-self: start;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   max-width: 100%;
@@ -1465,24 +1549,20 @@
 
 .graph-ins-facts {
   display: grid;
-  grid-template-columns: auto 1fr;
-  gap: 5px 12px;
+  grid-template-columns: fit-content(36%) minmax(0, 1fr);
+  gap: 9px 12px;
   margin: 0;
-  padding: 9px 11px;
-  border-radius: var(--radius-nav);
-  background: color-mix(in oklab, var(--text) 2.5%, var(--surface));
-  border: 1px solid var(--hairline);
+  line-height: 1.5;
   font-size: var(--text-caption);
 }
 .graph-ins-facts dt {
-  color: var(--tertiary);
-  white-space: nowrap;
+  color: var(--secondary);
 }
 .graph-ins-facts dd {
   margin: 0;
   color: var(--text);
-  text-align: end;
-  overflow-wrap: anywhere;
+  min-width: 0;
+  text-align: start;
 }
 
 .graph-detail-whisper {
@@ -1578,6 +1658,7 @@
 }
 
 .graph-list-card {
+  grid-template-columns: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
   display: grid;
@@ -1686,6 +1767,82 @@
 }
 
 :root[data-tier="mobile"] {
+  .graph-bar {
+    padding-block: 2px;
+  }
+  .graph-bar .graph-bar-right :is(.graph-bar-pill, .ibtn),
+  .graph-hud :is(.graph-hud-pct, .graph-hud-btn),
+  .graph-inspector :is(.ibtn, .graph-act-row .btn, .graph-ins-sections :is(button, .rm-disc-sum, .input)) {
+    min-width: 44px;
+    min-height: 44px;
+    justify-content: center;
+  }
+  .graph-bar .graph-bar-right {
+    gap: 3px;
+  }
+  .graph-progress-pill {
+    flex-shrink: 1;
+  }
+  .graph-progress-label {
+    flex-shrink: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .graph-progress-pill:only-child .graph-mini-track {
+    display: flex;
+    flex-shrink: 1;
+    min-width: 0;
+  }
+  .graph-node {
+    padding: 10px 11px;
+    justify-content: center;
+  }
+  .graph-node-top {
+    display: grid;
+    grid-template-columns: 22px minmax(0, 1fr);
+    gap: 6px;
+  }
+  .graph-node-title-wrap {
+    display: contents;
+  }
+  .graph-node .graph-node-exec {
+    grid-row: 2;
+    height: 22px;
+    border-radius: var(--radius-round);
+  }
+  .graph-node .graph-node-exec .logo {
+    width: 14px;
+    height: 14px;
+  }
+  .graph-node .orch-corner-dot {
+    display: none;
+  }
+  .graph-node-title.ell {
+    grid-column: 1 / -1;
+    font-size: var(--text-body);
+    white-space: normal;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .graph-node-subline .orch-pill {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    font-size: var(--text-caption);
+  }
+  .graph-stage[data-orient="lr"] .graph-edge-pill span {
+    display: none;
+  }
+  .graph-ins-title {
+    font-size: var(--text-body);
+  }
+  .graph-inspector .graph-act-row .btn {
+    font-size: var(--text-control);
+    flex: 1 1 auto;
+  }
   .graph-list-top {
     flex-wrap: wrap;
   }
@@ -1710,6 +1867,11 @@
     bottom: calc(10px + var(--inset-bottom, var(--sab)));
   }
 }
+@media (max-height: 650px) {
+  :root[data-tier="mobile"] .graph-ins-preview {
+    -webkit-line-clamp: 1;
+  }
+}
 
 @media (pointer: coarse) {
   .graph-filter-pill,
@@ -1719,8 +1881,13 @@
     display: inline-flex;
     align-items: center;
   }
-  .graph-sheet-grabber {
-    height: 26px;
+  .graph-inspector .ibtn,
+  .graph-act-row .ibtn,
+  .graph-inspector .graph-act-row .btn,
+  .graph-list .graph-act-row .btn,
+  .graph-ins-sections :is(button, .rm-disc-sum, .input) {
+    min-width: 44px;
+    min-height: 44px;
   }
   .graph-hud-btn {
     width: 36px;
@@ -1737,13 +1904,6 @@
   .graph-edit-pill,
   .graph-edit-seg-btn {
     min-height: 32px;
-  }
-  .graph-rel-chip {
-    min-height: 32px;
-  }
-  .graph-rel-unlink {
-    width: 26px;
-    height: 26px;
   }
 }
 :root[data-pointer="coarse"] {
@@ -1754,8 +1914,13 @@
     display: inline-flex;
     align-items: center;
   }
-  .graph-sheet-grabber {
-    height: 26px;
+  .graph-inspector .ibtn,
+  .graph-act-row .ibtn,
+  .graph-inspector .graph-act-row .btn,
+  .graph-list .graph-act-row .btn,
+  .graph-ins-sections :is(button, .rm-disc-sum, .input) {
+    min-width: 44px;
+    min-height: 44px;
   }
   .graph-hud-btn {
     width: 36px;
@@ -1772,13 +1937,6 @@
   .graph-edit-pill,
   .graph-edit-seg-btn {
     min-height: 32px;
-  }
-  .graph-rel-chip {
-    min-height: 32px;
-  }
-  .graph-rel-unlink {
-    width: 26px;
-    height: 26px;
   }
 }
 
@@ -2248,6 +2406,7 @@
   .graph-edge-pill,
   .graph-edge-unlink-pill,
   .graph-hud-stack,
+  .graph-sheet-grabber .i,
   .graph-inspector.is-sheet {
     transition: none;
   }

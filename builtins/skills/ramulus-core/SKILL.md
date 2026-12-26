@@ -9,6 +9,8 @@ domain: core
 
 Use native tools for local edits, search, tests and single-tree Git. Use the CLI at `"$RAMULUS_CLI_BIN"` for Host-owned resources. The Host enforces access. Skills grant no permissions.
 
+For Workbench preferences and conversation configuration, use ramulus-settings when available. Start with `settings list --search <term>` or `agent config <agentId> --explain`.
+
 ## Start with the missing fact
 
 - **Known target and supported command** — follow the task Skill. Reuse verified IDs and the current session's binding.

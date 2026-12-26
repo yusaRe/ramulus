@@ -16,6 +16,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -34,7 +35,7 @@ import { computerKey } from "../workbench/keys.ts";
 import { CompanionComposer } from "./CompanionComposer.tsx";
 import { CompanionOfflineBanner } from "./CompanionCreateWizard.tsx";
 import { CompanionStream } from "./CompanionStream.tsx";
-import { CompanionTalkCapsule } from "./CompanionTalkCapsule.tsx";
+import { CompanionTalkCapsule, openTalkMenu } from "./CompanionTalkCapsule.tsx";
 import { CompanionWorkAvatar } from "./CompanionWorkAvatar.tsx";
 import { useCompanionBackdrop } from "./companion-backdrop.ts";
 import { deriveStageContextRef } from "./companion-composer-refs.ts";
@@ -42,6 +43,7 @@ import type { CompanionReplyQuote } from "./companion-reply-quote.ts";
 import { findCompanionMessageMatches } from "./companion-transcript.ts";
 import { companionTalkKey, isBorrowedWorkbenchTabKey } from "./keys.ts";
 import { MobileCompanionHeader } from "./MobileCompanionHeader.tsx";
+import { TALK_TAB_MENU, useTalkInTab } from "./talk-tab.ts";
 
 const EMPTY_COMPUTER_SESSIONS: readonly ComputerSession[] = [];
 
@@ -90,6 +92,7 @@ export function CompanionTalkView({ companionRef }: CompanionTalkViewProps) {
   const backToInbox = useContext(MobileCompanionBack);
   const hidden = useTabHidden();
   const mobileHeader = !!backToInbox && !hidden;
+  const talkInTab = useTalkInTab();
   const { allCompanions, primaryCompanion, connectionForHost } = useCompanionsDirectory();
   const summaryState = useCompanionSummary(companionRef);
   const { setView, resumeCompanion, openMatter, configure } = useCompanionActions();
@@ -229,6 +232,25 @@ export function CompanionTalkView({ companionRef }: CompanionTalkViewProps) {
       input.select();
     });
   }, []);
+
+  const showTabMenu = useEffectEvent((anchor: HTMLElement) => {
+    if (!companion) return;
+    return openTalkMenu(api, anchor, companion.companionId, effectivePhase, openSearchBar, "start");
+  });
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || !talkInTab || hidden || !resolvedCompanionId) return;
+    let close: (() => void) | undefined;
+    const open = (event: Event) => {
+      close = showTabMenu((event as CustomEvent<HTMLElement>).detail);
+    };
+    stage.addEventListener(TALK_TAB_MENU, open);
+    return () => {
+      stage.removeEventListener(TALK_TAB_MENU, open);
+      // The tab itself stays mounted when rotation restores the floating capsule.
+      close?.();
+    };
+  }, [talkInTab, hidden, resolvedCompanionId]);
 
   const closeSearchBar = useCallback(() => {
     setSearchOpen(false);
@@ -715,8 +737,8 @@ export function CompanionTalkView({ companionRef }: CompanionTalkViewProps) {
         </search>
       </SidebarCollapse>
 
-      <div className="companion-stream-host">
-        {!backToInbox && !isEmptyChat ? (
+      <div className="companion-stream-host" data-talk-in-tab={talkInTab || undefined}>
+        {!backToInbox && !talkInTab && !isEmptyChat ? (
           <CompanionTalkCapsule
             companion={companion}
             turns={turns}

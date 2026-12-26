@@ -1,7 +1,14 @@
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { type Discovery, discoveryPath, processExists, readJournal, readJson } from "../private-state.ts";
+import {
+  type Discovery,
+  discoveryPath,
+  processExists,
+  readJournal,
+  readJson,
+  requestSupervisor,
+} from "../private-state.ts";
 
 /**
  * Gracefully stops any supervisor (and managed Host) running for `home` across POSIX and Windows.
@@ -19,17 +26,8 @@ export async function stopTestSupervisor(home: string, timeoutMs = 8_000): Promi
   let requestedGracefully = false;
   if (disc?.pid && processExists(disc.pid) && disc.baseUrl && disc.token) {
     try {
-      const response = await fetch(`${disc.baseUrl}/shutdown`, {
-        method: "POST",
-        redirect: "error",
-        signal: AbortSignal.timeout(2_000),
-        headers: {
-          authorization: `Bearer ${disc.token}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ pid: disc.pid }),
-      });
-      requestedGracefully = response.ok;
+      await requestSupervisor(disc, "/shutdown", { pid: disc.pid }, 2_000);
+      requestedGracefully = true;
     } catch {
       requestedGracefully = false;
     }

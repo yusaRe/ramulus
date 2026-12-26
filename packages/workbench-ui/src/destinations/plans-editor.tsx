@@ -24,6 +24,8 @@ import { openAuthWizard } from "../settings/agents/AuthWizard.tsx";
 import { useFormTier, useShell } from "../shell/context.ts";
 import { triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { WorkspaceAvatar } from "../ui/EntityAvatar.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
+import { usePickerCursor } from "../ui/use-picker-cursor.ts";
 import {
   WizardFooter,
   WizardHead,
@@ -144,10 +146,7 @@ function usePopoverListKeys({
   clearQuery: () => void;
   onPick: (index: number) => void;
 }) {
-  const [focusIdx, setFocusIdx] = useState(selectedIndex);
-  useEffect(() => {
-    setFocusIdx(selectedIndex);
-  }, [selectedIndex]);
+  const [focusIdx, setFocusIdx] = usePickerCursor(selectedIndex, -1);
 
   const onPickRef = useRef(onPick);
   onPickRef.current = onPick;
@@ -161,7 +160,7 @@ function usePopoverListKeys({
         if (count === 0) return;
         e.preventDefault();
         const delta = e.key === "ArrowDown" ? 1 : -1;
-        const next = (focusIdx + delta + count) % count;
+        const next = focusIdx < 0 && delta < 0 ? count - 1 : (focusIdx + delta + count) % count;
         setFocusIdx(next);
         listRef.current?.querySelectorAll<HTMLElement>(".plans-pop-row")[next]?.scrollIntoView({ block: "nearest" });
       } else if (e.key === "Enter" && focusIdx >= 0 && focusIdx < count) {
@@ -176,7 +175,7 @@ function usePopoverListKeys({
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [clearQuery, count, focusIdx, listRef, query, rootRef]);
+  }, [clearQuery, count, focusIdx, setFocusIdx, listRef, query, rootRef]);
 
   return { focusIdx, setFocusIdx };
 }
@@ -292,7 +291,9 @@ function WorkspacePickerPopover({
                 aria-checked={checked}
                 data-active={idx === focusIdx ? "true" : undefined}
                 className="mi opt plans-pop-row"
-                onMouseEnter={() => setFocusIdx(idx)}
+                onPointerMove={(e) => {
+                  if (e.pointerType === "mouse" && idx !== focusIdx) setFocusIdx(idx);
+                }}
                 onClick={() => {
                   onSelect(w);
                   close();
@@ -424,7 +425,9 @@ function AgentSelectPopover({
                 aria-checked={checked}
                 data-active={idx === focusIdx ? "true" : undefined}
                 className="mi opt plans-pop-row"
-                onMouseEnter={() => setFocusIdx(idx)}
+                onPointerMove={(e) => {
+                  if (e.pointerType === "mouse" && idx !== focusIdx) setFocusIdx(idx);
+                }}
                 onClick={() => {
                   onSelect(item);
                   close();
@@ -552,7 +555,9 @@ function TimezonePickerPopover({
                 aria-checked={checked}
                 data-active={idx === focusIdx ? "true" : undefined}
                 className="mi opt plans-pop-row is-compact"
-                onMouseEnter={() => setFocusIdx(idx)}
+                onPointerMove={(e) => {
+                  if (e.pointerType === "mouse" && idx !== focusIdx) setFocusIdx(idx);
+                }}
                 onClick={() => {
                   onSelect(item.tz);
                   close();
@@ -1395,7 +1400,11 @@ export function PlanEditor({
                 {!forecastInput.success
                   ? t("plans.invalidTime")
                   : (previewError ??
-                    t(host.client.scheduleForecast ? "plans.forecastLoading" : "plans.forecastUnavailable"))}
+                    (host.client.scheduleForecast ? (
+                      <SurfacePending variant="inline" labelKey="plans.forecastLoading" />
+                    ) : (
+                      t("plans.forecastUnavailable")
+                    )))}
               </span>
               {previewError ? (
                 <button className="btn sm" type="button" onClick={() => retryPreview((count) => count + 1)}>

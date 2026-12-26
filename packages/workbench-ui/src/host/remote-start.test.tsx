@@ -7,7 +7,7 @@ import type {
 } from "@ramulus/core";
 import { createI18n } from "@ramulus/i18n";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient } from "../fixtures/fixture-client.ts";
 import { I18nProvider } from "../i18n.tsx";
 import { broadcastCloudAuthUpdated, setCloudDirectoryHostsSnapshot } from "../model/use-cloud-account.ts";
@@ -133,6 +133,10 @@ function sampleSandboxHost(): CloudSandboxHost & { hostEntry: CloudHostDirectory
     hostEntry,
   };
 }
+
+beforeEach(() => {
+  vi.spyOn(globalThis, "fetch").mockImplementation(async () => new Response(null, { status: 503 }));
+});
 
 afterEach(() => {
   cleanup();
@@ -261,6 +265,7 @@ describe("RemoteStartSurface & CloudSandboxCard", () => {
     const hosts = ["Studio", "Laptop", "Server"].map((name, i) => ({
       ...sampleSandboxHost().hostEntry,
       hostId: `host-${i}`,
+      routes: i === 1 ? [{ kind: "lan" as const, origin: "http://192.168.1.5:14317" }] : [],
       name,
     }));
     try {
@@ -269,6 +274,9 @@ describe("RemoteStartSurface & CloudSandboxCard", () => {
       render(<Workbench store={store} platform={platform} storageKey={null} autoOnboard={false} synthetic />);
 
       const connect = await screen.findByRole("button", { name: /Laptop/ });
+      expect(
+        screen.getByRole("button", { name: createI18n("zh-CN").t("cloudAccount.checkNamed", { name: "Studio" }) }),
+      ).toBeTruthy();
       expect(document.querySelectorAll(".rs-connect > button")).toHaveLength(2);
       expect(document.querySelector(".rs-options > :first-child")?.getAttribute("data-remote-path")).toBe("pair");
       expect(document.querySelectorAll(".rs-options > [data-act$='cloud-connect']")).toHaveLength(3);

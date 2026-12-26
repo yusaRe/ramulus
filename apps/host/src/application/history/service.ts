@@ -33,6 +33,7 @@ import {
   type HistoryTimeBucket,
   type Item,
   matchingTimeBuckets,
+  mayTrustDevice,
   type Project,
   parseHistoryQuery,
   parseSessionIdentifier,
@@ -422,8 +423,20 @@ export class HistoryService {
     };
   }
 
-  async reindex(_opts: { target?: "all" | "ramulus" }, actor: HistoryActor): Promise<HistoryReindexResponse> {
-    if (actor.kind !== "operator") {
+  async reindex(
+    _opts: { target?: "all" | "ramulus" },
+    actor: HistoryActor,
+    authorizeDevice?: () => void,
+  ): Promise<HistoryReindexResponse> {
+    if (
+      actor.kind === "device" &&
+      authorizeDevice &&
+      mayTrustDevice(actor.grant.scope, actor.grant.capabilities) &&
+      actor.grant.management?.domains.includes("history") &&
+      actor.grant.management.expiresAt > Date.now()
+    )
+      authorizeDevice();
+    else if (actor.kind !== "operator") {
       throw new CommandError("forbidden", "Rebuilding the history index requires the local operator");
     }
     await this.indexer.reindexAll();

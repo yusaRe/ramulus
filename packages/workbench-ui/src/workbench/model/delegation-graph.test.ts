@@ -210,6 +210,17 @@ describe("delegation-graph model & layout engine", () => {
     expect(tb.nodesById.get("zh")!.y).toBeLessThan(tb.nodesById.get("scroll")!.y);
     expect(tb.nodesById.get("scroll")!.y).toBeLessThan(tb.nodesById.get("linux")!.y);
 
+    // On phones the two sibling cards fit at reading size. Hidden delegation
+    // arcs neither consume a lane nor change the underlying graph.
+    const phone = layoutDelegationGraph(graph, "tb", { compact: true, hideRedundantDelegations: true });
+    const fit = computeFitTransform(phone, 390, 740, { left: 0, right: 0, bottom: 168 });
+    expect(fit.scale).toBeGreaterThanOrEqual(1);
+    expect(phone.edges.map((e) => e.edge)).toEqual(
+      graph.edges.filter((e) => (e.to !== "scroll" && e.to !== "linux") || e.kind === "depends_on"),
+    );
+    expect(phone.nodesById.get("cite")!.x + phone.cardW).toBeLessThan(phone.nodesById.get("zh")!.x);
+    expect(graph.edges).toHaveLength(6);
+
     // Lineage tracing from `scroll` captures upstream (`zh`, `root`) and downstream (`linux`)
     const lineage = computeNodeLineage(graph, "scroll");
     expect(lineage?.upstreamIds.has("zh")).toBe(true);

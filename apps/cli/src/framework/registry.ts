@@ -528,7 +528,7 @@ export class CommandRegistry {
 
   /** Builds a JSON Schema from explicit inputSchema or declarative flags[]. */
   private schemaForCommand(c: CommandDef): Record<string, unknown> | null {
-    if (c.inputSchema) return c.inputSchema.toJSONSchema() as Record<string, unknown>;
+    if (c.inputSchema) return c.inputSchema.toJSONSchema({ io: "input" }) as Record<string, unknown>;
     if (!c.flags?.length) return null;
     const properties: Record<string, unknown> = {};
     const required: string[] = [];
@@ -616,6 +616,7 @@ export class CommandRegistry {
     parsed: ParsedArgs,
     env: NodeJS.ProcessEnv = process.env,
     rawArgv?: readonly string[],
+    onSelected?: (name: string) => void,
   ): Promise<{ commandName: string; outcome: CommandOutcome | null }> {
     const json = flagBool(parsed, "json");
     const quiet = flagBool(parsed, "quiet");
@@ -745,6 +746,7 @@ export class CommandRegistry {
           outcome: { data: { help: text }, renderText: () => text },
         };
       }
+      onSelected?.(`${fam.name} ${twoWord.subcommand}`);
       const resolved = reparseForCommand(twoWord, 3);
       validateCommandFlags(twoWord, resolved.parsed);
       const res = await twoWord.handler({

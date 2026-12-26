@@ -100,6 +100,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_BRANCH: ${{ github.ref_name }}
         run: node scripts/ci/release.mjs
+      - name: Allow build-only capacity recovery
+        if: ${{ !inputs.upload_testflight && !inputs.attach_to_draft }}
+        run: echo "This request does not upload to TestFlight or update a Draft."
       - name: Resolve unified mobile version
         id: version
         env:

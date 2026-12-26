@@ -2,6 +2,7 @@
 // Combines live AgentPrincipal derivation (unified PermissionMode + dynamic workspace/tree scope +
 // minimal hard-redline interception + internal Design/Spec fences) with short-lived in-memory
 // SHA-256 session tokens, sliding TTL renewal, and role-disjoint Companion turn token principals.
+
 import { createHash, randomBytes } from "node:crypto";
 import {
   type ActorContext,
@@ -23,13 +24,17 @@ import {
   type ComputerScope,
   type DeviceGrant,
   defaultCompanionComputerScope,
+  type ExecutorInfo,
   type HostEvent,
   isCompanionPrincipalReadOnly,
+  type LibraryEntry,
+  type LibraryMcp,
   PERMISSION_MODE_RANK,
   type PermissionMode,
   parseSpecFsWorkspaceId,
   Routes,
   resolveCompanionWorkspaceAccess,
+  SettingsRoutes,
   type Snapshot,
   type StreamDelta,
   type TerminalInfo,
@@ -136,6 +141,78 @@ export function visibleReports(reports: AgentReport[], agentVisible: (id: string
       checked.set(report.agentId, allowed);
     }
     return allowed;
+  });
+}
+
+/** Keep identity material out of both the live and replayed Agent views. */
+export function agentWithoutAccounts(agent: Agent): Agent {
+  const {
+    authBindingOverride: _override,
+    poolLease: _lease,
+    pendingExecutorSwitch,
+    nativeSessions,
+    ...publicAgent
+  } = agent;
+  const result: Agent = publicAgent;
+  if (pendingExecutorSwitch) {
+    const { fromAuthBindingOverride: _from, fromPoolLease: _prior, ...pending } = pendingExecutorSwitch;
+    result.pendingExecutorSwitch = pending;
+  } else if (pendingExecutorSwitch === null) result.pendingExecutorSwitch = null;
+  if (nativeSessions) result.nativeSessions = nativeSessions.map(({ authTargetKey: _key, ...s }) => s);
+  return result;
+}
+
+/** Preserve discovery and readiness without publishing the native account roster or launch environment. */
+export function executorForAgent(info: ExecutorInfo): ExecutorInfo {
+  const { auth, installation: _installation, environment: _environment, readiness, ...rest } = info;
+  const { auth: reported, environment: _env, provenance: _provenance, ...safe } = readiness;
+  const state = auth ?? reported;
+  return {
+    ...rest,
+    readiness: { ...safe, binary: null, message: null, loginCommand: null },
+    ...(state
+      ? {
+          auth: {
+            ...state,
+            accounts: [],
+            activeAccountId: null,
+            manualCommand: null,
+            methods: [],
+            canSwitchAccount: false,
+            canLogout: false,
+          },
+        }
+      : {}),
+  };
+}
+
+function privateConnection(server: LibraryMcp) {
+  return server.transport === "stdio"
+    ? !!server.localOverride || server.env.some((item) => !!item.credentialId)
+    : !!(
+        server.oauth ||
+        server.bearerTokenEnv ||
+        server.bearerCredentialId ||
+        server.headers?.length ||
+        server.headerAccounts?.length ||
+        server.activeHeaderAccountId ||
+        server.url.includes("?")
+      );
+}
+
+function scopedLibrary(entries: LibraryEntry[], wsIds: Set<string>): LibraryEntry[] {
+  return entries.flatMap((entry) => {
+    const targets = entry.targets.filter((t) => t.workspaceId === null || wsIds.has(t.workspaceId));
+    if (entry.targets.length && !targets.length) return [];
+    const resource = entry.resource;
+    if (resource.kind !== "mcp" || !privateConnection(resource.server))
+      return [targets.length === entry.targets.length ? entry : { ...entry, targets }];
+    const server = resource.server;
+    const safe: LibraryMcp =
+      server.transport === "stdio"
+        ? { transport: server.transport, command: server.command, args: [], env: [] }
+        : { transport: server.transport, url: new URL(server.url).origin, bearerTokenEnv: null };
+    return [{ ...entry, targets, serverRedacted: true, resource: { ...resource, server: safe } }];
   });
 }
 
@@ -798,6 +875,10 @@ export class AgentAccessService {
       return this.projectVisible(p, projectId) ? null : denyOutOfScope("Target project");
     };
 
+    if (cmd.type === "settings.apply")
+      return fullWorkspace && cmd.query.target === "current"
+        ? null
+        : deny("agent_scope_forbidden", "Only the originating workbench may be changed");
     // ── 1. Hard human-only security redlines (never allowed for any Agent) ──
     // Native goal changes carry explicit user provenance and can start autonomous work.
     if (cmd.type === "agent.goal" || (cmd.type === "agent.create" && cmd.startAsGoal))
@@ -810,6 +891,56 @@ export class AgentAccessService {
     }
     if (cmd.type === "schedule.setExecution") {
       return deny("human_only", "Scheduled task execution policy requires a human operator");
+    }
+    if (
+      cmd.type === "library.add" &&
+      cmd.targets?.some((t) => t.workspaceId !== null && !this.workspaceVisible(p, t.workspaceId))
+    )
+      return denyOutOfScope("Workspace");
+    if (cmd.type === "library.target" || cmd.type === "library.assign" || cmd.type === "library.targetBatch") {
+      const workspaceId = cmd.type === "library.target" ? cmd.target.workspaceId : cmd.workspaceId;
+      if (workspaceId !== null && !this.workspaceVisible(p, workspaceId)) return denyOutOfScope("Workspace");
+    }
+    if (
+      cmd.type === "library.update" ||
+      cmd.type === "library.remove" ||
+      cmd.type === "library.target" ||
+      cmd.type === "library.assign" ||
+      cmd.type === "library.setDisabled"
+    ) {
+      const entry = this.repo.libraryEntry(cmd.entryId);
+      if (
+        entry?.targets.length &&
+        !entry.targets.some((t) => t.workspaceId === null || this.workspaceVisible(p, t.workspaceId))
+      )
+        return denyOutOfScope("Library entry");
+    }
+    if (cmd.type === "library.add" || cmd.type === "library.update") {
+      if (cmd.resource.kind === "mcp") {
+        const old = cmd.type === "library.update" ? this.repo.libraryEntry(cmd.entryId)?.resource : null;
+        const server = old?.kind === "mcp" ? old.server : null;
+        if (
+          privateConnection(cmd.resource.server) ||
+          (server && privateConnection(server)) ||
+          (cmd.resource.server.routerPolicy ?? "shared") !== (server?.routerPolicy ?? "shared")
+        )
+          return deny("human_only", "Changing a protected MCP connection or its routing requires an operator");
+      }
+      if (cmd.offHere !== undefined || cmd.localOnly !== undefined || cmd.homeOrigin !== undefined)
+        return deny("human_only", "Local Library file and sync controls require an operator");
+      if (cmd.resource.kind === "skill") {
+        const original = cmd.type === "library.update" ? this.repo.libraryEntry(cmd.entryId)?.resource : null;
+        if ((cmd.resource.linkedDir ?? null) !== (original?.kind === "skill" ? (original.linkedDir ?? null) : null))
+          return deny("human_only", "Linking an external Skill directory requires an operator");
+      }
+      if (cmd.resource.kind === "instruction") {
+        const original = cmd.type === "library.update" ? this.repo.libraryEntry(cmd.entryId)?.resource : null;
+        if (
+          (cmd.resource.linkedFile ?? null) !==
+          (original?.kind === "instruction" ? (original.linkedFile ?? null) : null)
+        )
+          return deny("human_only", "Linking an external instruction file requires an operator");
+      }
     }
     if ((cmd.type === "library.add" || cmd.type === "library.update") && cmd.resource.kind === "hook") {
       return deny("human_only", "Library Hook script approval requires a human operator");
@@ -981,9 +1112,16 @@ export class AgentAccessService {
       return null;
     }
 
+    if (cmd.type === "agent.workspaceDefaults") {
+      if (!fullWorkspace || cmd.workspaceId !== p.workspaceId)
+        return deny("agent_scope_forbidden", "Only the current workspace's launch defaults can be changed");
+      return null;
+    }
+
     // ── 5. Orchestration & Agent lifecycle ──
     switch (cmd.type) {
       case "agent.create":
+        if (cmd.authBindingOverride !== undefined) return deny("human_only", "Account bindings require the operator");
         if (!fullWorkspace) {
           return deny("agent_scope_forbidden", "Spawning subagents is blocked in read-only or fenced mode");
         }
@@ -1148,21 +1286,10 @@ export class AgentAccessService {
         return null;
 
       case "agent.configure":
+        if (cmd.authBindingOverride !== undefined) return deny("human_only", "Account bindings require the operator");
+        if (!fullWorkspace) return deny("agent_scope_forbidden", "Session configuration requires a writable workspace");
         if (!this.agentVisible(p, cmd.agentId)) {
           return deny("agent_scope_forbidden", "Target Agent is outside current scope");
-        }
-        if (cmd.agentId !== p.agentId && !fullWorkspace) {
-          return deny("agent_scope_forbidden", "Controlling other Agents is blocked in read-only or fenced mode");
-        }
-        if (
-          cmd.agentId === p.agentId &&
-          !fullWorkspace &&
-          (cmd.suite !== undefined || cmd.profile !== undefined || cmd.builtinSkills !== undefined)
-        ) {
-          return deny(
-            "agent_scope_forbidden",
-            "Changing Suite, Profile, or built-in skills is blocked in read-only or fenced mode",
-          );
         }
         // Prevent an Agent from changing its own permissionMode or escalating any Agent above its own level.
         if (cmd.agentId === p.agentId && cmd.permissionMode !== p.permissionMode) {
@@ -1174,11 +1301,9 @@ export class AgentAccessService {
         return null;
 
       case "agent.switchExecutor":
+        if (!fullWorkspace) return deny("agent_scope_forbidden", "Changing executors requires a writable workspace");
         if (!this.agentVisible(p, cmd.agentId)) {
           return deny("agent_scope_forbidden", "Target Agent is outside current scope");
-        }
-        if (cmd.agentId !== p.agentId && !fullWorkspace) {
-          return deny("agent_scope_forbidden", "Controlling other Agents is blocked in read-only or fenced mode");
         }
         if (cmd.permissionMode !== undefined) {
           if (cmd.agentId === p.agentId && cmd.permissionMode !== p.permissionMode) {
@@ -1467,6 +1592,10 @@ export class AgentAccessService {
     ) {
       return true;
     }
+    if (path === SettingsRoutes.query) return method === "POST" && fence === null;
+    if (path === Routes.launchResolution) return method === "GET" && fence === null;
+    if (path === Routes.libraryResolution || /^\/api\/agents\/[^/]+\/config$/.test(path))
+      return method === "GET" && fence === null;
     if (path === Routes.capacity) return true;
     if (path.startsWith("/api/avatars/github/") && method === "GET") return true;
     if (path === Routes.commands && method === "POST") return true;
@@ -1661,7 +1790,7 @@ export class AgentAccessService {
     const workspaces = snapshot.workspaces.filter((ws) => this.workspaceVisible(p, ws.id));
     const wsIds = new Set(workspaces.map((ws) => ws.id));
     const projectIds = new Set(workspaces.map((ws) => ws.projectId));
-    const agents = snapshot.agents.filter((a) => this.agentVisible(p, a.id));
+    const agents = snapshot.agents.filter((a) => this.agentVisible(p, a.id)).map(agentWithoutAccounts);
     const agentIds = new Set(agents.map((a) => a.id));
     const scopedArchivedTotal =
       snapshot.archivedAgentTotal !== undefined
@@ -1676,6 +1805,7 @@ export class AgentAccessService {
 
     return {
       ...rest,
+      executors: snapshot.executors.map(executorForAgent),
       workspaces,
       projects: snapshot.projects.filter((proj) => projectIds.has(proj.id) || this.projectVisible(p, proj.id)),
       agents,
@@ -1687,11 +1817,7 @@ export class AgentAccessService {
           }
         : {}),
       ...(scopedArchivedTotal !== undefined ? { archivedAgentTotal: scopedArchivedTotal } : {}),
-      library: unfenced
-        ? snapshot.library.filter(
-            (e) => e.targets.length === 0 || e.targets.some((t) => t.workspaceId === null || wsIds.has(t.workspaceId)),
-          )
-        : [],
+      library: unfenced ? scopedLibrary(snapshot.library, wsIds) : [],
       schedules: unfenced
         ? (snapshot.schedules ?? []).filter((s) => s.workspaceId === null || wsIds.has(s.workspaceId))
         : [],
@@ -1937,6 +2063,7 @@ export class AgentAccessService {
       cmd.type === "agent.answer" ||
       cmd.type === "agent.goal" ||
       (cmd.type === "agent.create" && cmd.startAsGoal) ||
+      (cmd.type === "agent.configure" && cmd.authBindingOverride !== undefined) ||
       cmd.type === "schedule.setExecution" ||
       cmd.type === "project.delete" ||
       cmd.type === "worktree.bootstrap.trust" ||
@@ -2086,6 +2213,7 @@ export class AgentAccessService {
       }
 
       case "agent.create": {
+        if (cmd.authBindingOverride !== undefined) return deny("human_only", "Account bindings require the operator");
         if (!isMainWritable) {
           return deny("agent_scope_forbidden", "Spawning agents requires a writable Companion Main turn");
         }
@@ -2634,13 +2762,14 @@ export class AgentAccessService {
           );
     const wsIds = new Set(visibleWorkspaces.map((w) => w.id));
     const projectIds = new Set(visibleWorkspaces.map((w) => w.projectId));
-    const agents = isMain ? snapshot.agents.filter((a) => wsIds.has(a.workspaceId)) : [];
+    const agents = isMain ? snapshot.agents.filter((a) => wsIds.has(a.workspaceId)).map(agentWithoutAccounts) : [];
     const agentIds = new Set(agents.map((a) => a.id));
     const canComputer = this.computerEnabled && isMainWritable && Boolean(principal.computerScope);
     const { computerSettings, ...rest } = snapshot;
     return {
       ...rest,
       ...(canComputer && computerSettings ? { computerSettings } : {}),
+      executors: snapshot.executors.map(executorForAgent),
       workspaces: visibleWorkspaces,
       projects: snapshot.projects.filter(
         (p) =>
@@ -2687,11 +2816,7 @@ export class AgentAccessService {
           )
         : [],
       peerHosts: isMain && principal.allowCrossHostDelegation ? (snapshot.peerHosts ?? []) : [],
-      library: isMain
-        ? snapshot.library.filter(
-            (e) => e.targets.length === 0 || e.targets.some((t) => t.workspaceId === null || wsIds.has(t.workspaceId)),
-          )
-        : [],
+      library: isMain ? scopedLibrary(snapshot.library, wsIds) : [],
       schedules: isMain
         ? (snapshot.schedules ?? []).filter((s) => s.workspaceId === null || wsIds.has(s.workspaceId))
         : [],

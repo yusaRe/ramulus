@@ -10,6 +10,9 @@ import {
   deviceProofPayload,
   HostAccessRoutes,
   type HostInvitation,
+  type HostProof,
+  type HostRoute,
+  lanRoutesPayload,
   type Receipt,
   type RedeemInvite,
   type Snapshot,
@@ -39,8 +42,8 @@ function config(): HostConfig {
   };
 }
 
-async function start(config: HostConfig) {
-  const host = createHost(config, { adapters: [], routes: [{ kind: "lan", origin: "https://host.invalid" }] });
+async function start(config: HostConfig, routes: HostRoute[] = [{ kind: "lan", origin: "https://host.invalid" }]) {
+  const host = createHost(config, { adapters: [], routes });
   const server = createServer(getRequestListener(createApp(host).fetch, { overrideGlobalObjects: false }));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -409,6 +412,54 @@ it("invitation claim/preview/redeem allow remote Web CORS preflight while invita
   expect(createPreflight.status).toBe(204);
   expect(createPreflight.headers.get("access-control-allow-origin")).toBeNull();
 });
+it("signs current LAN addresses only for authorized devices and distinguishes withdrawal from listener startup", async () => {
+  const a = await start(config(), [{ kind: "tailscale", origin: "https://studio.example.ts.net" }]);
+  const pair = async () => {
+    const invite = (await (
+      await a.post(HostAccessRoutes.invitations, {
+        scope: "all_workspaces",
+        workspaceIds: [],
+        capabilities: ["read"],
+      })
+    ).json()) as HostInvitation;
+    const device = await prepare(invite, "Tablet");
+    const grant = (await (await a.post(HostAccessRoutes.redeem, device)).json()) as DeviceGrant;
+    return { grant, auth: { authorization: `Ramulus-Device ${device.deviceToken}` } };
+  };
+  const old = await pair();
+  expect(old.grant.paths).toEqual(["tailscale"]);
+  const origin = "http://192.168.1.42:4317";
+  await a.host.remoteAccess.update({ lanOrigin: origin });
+  const { grant, auth } = await pair();
+  expect(grant.paths).toContain("lan");
+  const path = `${HostAccessRoutes.proof}?nonce=${"n".repeat(43)}`;
+  const proof = async (headers: Record<string, string>) =>
+    (await (await a.get(`${path}&routes=1`, headers)).json()) as HostProof;
+  expect(await (await a.get(path, auth)).json()).not.toHaveProperty("lan");
+  for (const headers of [{}, old.auth, { ...auth, "x-ramulus-epoch": "wrong" }]) {
+    expect(await proof(headers)).not.toHaveProperty("lan");
+  }
+  const result = await proof(auth);
+  expect(result.lan?.origins).toEqual([origin]);
+  const key = await crypto.subtle.importKey("spki", Buffer.from(result.publicKey, "base64url"), "Ed25519", false, [
+    "verify",
+  ]);
+  expect(
+    await crypto.subtle.verify(
+      "Ed25519",
+      key,
+      Buffer.from(result.lan!.signature, "base64url"),
+      lanRoutesPayload(result, result.nonce, grant.id, [origin]),
+    ),
+  ).toBe(true);
+  await a.host.remoteAccess.update({ lanEnabled: true, lanOrigin: null });
+  expect(await proof(auth)).not.toHaveProperty("lan");
+  await a.host.remoteAccess.update({ lanEnabled: false });
+  expect((await proof(auth)).lan?.origins).toBeNull();
+  a.host.devices.revoke(grant.id);
+  expect(await proof(auth)).not.toHaveProperty("lan");
+});
+
 it("lets an operator add Tailscale to a live invitation without issuing a new credential", async () => {
   const cfg = config();
   const a = await start(cfg);

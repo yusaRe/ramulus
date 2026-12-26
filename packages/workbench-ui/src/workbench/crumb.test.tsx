@@ -1,5 +1,5 @@
 import { createHostStore, type HostSourceSummary, type HostStore } from "@ramulus/client";
-import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient } from "../fixtures/index.ts";
 import { runCommand } from "../host.tsx";
@@ -170,7 +170,7 @@ describe("Workbench topbar breadcrumb", () => {
       const connTag = container.querySelector<HTMLButtonElement>(".topbar > .host-chip.conn-tag");
       expect(connTag).not.toBeNull();
       expect(connTag?.dataset.remote).toBe("true");
-      expect(connTag?.textContent).toContain("This Mac");
+      expect(connTag?.querySelector(".host-chip-name")?.textContent).toBe("Mac");
       expect(connTag?.querySelector(".host-chip-route")).toBeNull();
       expect(connTag?.querySelector(".host-chip-rtt")).toBeNull();
       fireEvent.click(connTag as HTMLButtonElement);
@@ -187,6 +187,94 @@ describe("Workbench topbar breadcrumb", () => {
       client.dispose();
     }
   }, 15_000);
+
+  it("keeps a draft, sidebar and connection on the same Personal Host after switching and editing an alias", async () => {
+    const client = createFixtureClient({ script: false, latencyMs: 0 });
+    const baseStore = createHostStore(client);
+    const makeSource = (key: string, name: string): HostSourceSummary => ({
+      key,
+      name,
+      host: { id: key, name, kind: "remote", status: "online", version: "1.0.0" },
+      reference: null,
+      local: false,
+      enabled: true,
+      path: "relay",
+      observations: [],
+      observedAt: null,
+      capabilities: ["read", "operate"],
+      authorization: null,
+      paths: ["relay"],
+      mode: "auto",
+      connection: "live",
+      error: null,
+    });
+    const linux = makeSource("linux", "Pad Linux");
+    const mac = makeSource("mac", "Ramulus Nightly · This Mac");
+    const sources = [linux, mac];
+    const base = withDirectory(baseStore, sources, (id) => (id.endsWith("-mac") ? mac : linux));
+    const setAlias = vi.fn(async () => {});
+    const projects = sources.map(({ key }, i) => ({ id: `p-${key}`, name: "Personal", personal: true, createdAt: i }));
+    const workspaces = sources.map(({ key }, i) => ({
+      id: `w-home-${key}`,
+      projectId: `p-${key}`,
+      hostId: key,
+      name: "Personal Space",
+      path: "/home/demo/Personal",
+      role: "home" as const,
+      primary: false,
+      branch: null,
+      worktree: false,
+      archived: false,
+      unavailable: null,
+      createdAt: i,
+    }));
+    let last: ReturnType<typeof base.getState> | undefined;
+    let projected: ReturnType<typeof base.getState>;
+    const store: HostStore = {
+      ...base,
+      directory: { ...base.directory!, sourceForProject: (id) => (id === "p-mac" ? mac : linux), setAlias },
+      getState: () => {
+        const state = base.getState();
+        if (last !== state) {
+          last = state;
+          projected = { ...state, projects, workspaces, agents: [] };
+        }
+        return projected;
+      },
+    };
+    try {
+      const { container } = render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
+      const check = (key: string, label: string) => {
+        expect(container.querySelector(".new-target-seg.is-project .nt-name")?.textContent).toBe(label);
+        expect(container.querySelector(".crumb [data-personal-host] .crumb-label")?.textContent).toBe(label);
+        expect(container.querySelector(".conn-tag .host-chip-name")?.textContent).toBe(label);
+        expect(container.querySelector('.row.ws[aria-current="true"]')?.getAttribute("data-node")).toBe(
+          `w:w-home-${key}`,
+        );
+        expect(container.querySelector(`.row[data-node="p:p-${key}"]`)?.textContent).toContain(label);
+      };
+      await waitFor(() => check("linux", "Pad Linux"));
+      fireEvent.click(container.querySelector(".new-target-seg.is-project")!);
+      fireEvent.click(document.querySelector('.tpk-row[data-project-id="p-mac"]')!);
+      await waitFor(() => check("mac", "Mac"));
+      const row = container.querySelector<HTMLElement>('.row[data-node="p:p-mac"]')!;
+      fireEvent.contextMenu(row);
+      const action = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>('.mi [data-ic="server"]')?.closest(".mi");
+        expect(el).toBeTruthy();
+        return el!;
+      });
+      fireEvent.click(action);
+      const input = await within(document.body).findByRole("textbox", { name: /Local alias|本地别名/ });
+      fireEvent.change(input, { target: { value: "  Desk Mac  " } });
+      fireEvent.submit(input.closest("form")!);
+      await waitFor(() => expect(setAlias).toHaveBeenCalledWith("mac", "Desk Mac"));
+      expect(projects.map((p) => p.name)).toEqual(["Personal", "Personal"]);
+    } finally {
+      baseStore.stop();
+      client.dispose();
+    }
+  });
 
   it("updates the single topbar ConnectionTag across workspace switches and isolates sibling failures to the popover", async () => {
     const prevW = window.innerWidth;

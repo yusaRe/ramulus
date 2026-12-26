@@ -36,6 +36,19 @@ export function talkMenuItems(api: ShellApi, companionId: string, onSearch: () =
   ];
 }
 
+export function openTalkMenu(
+  api: ShellApi,
+  anchor: HTMLElement,
+  companionId: string,
+  phase: CompanionStreamPhase | null,
+  onSearch: () => void,
+  align: "center" | "start" = "center",
+) {
+  const items = talkMenuItems(api, companionId, onSearch);
+  if (phase) items.unshift(...turnActivityItems(api, phase), { sep: true });
+  return api.overlays.menu(anchor, items, { align, side: "bottom", toggle: true });
+}
+
 /** Scope the portrait, live activity and menu to this Talk pane, including split views. */
 export function CompanionTalkCapsule({
   companion,
@@ -56,11 +69,7 @@ export function CompanionTalkCapsule({
       className="companion-talk-capsule"
       aria-haspopup="menu"
       aria-label={`${name} · ${api.t("common.more")}`}
-      onClick={(event) => {
-        const items = talkMenuItems(api, companionId, onSearch);
-        if (phase) items.unshift(...turnActivityItems(api, phase), { sep: true });
-        api.overlays.menu(event.currentTarget, items, { align: "center", side: "bottom" });
-      }}
+      onClick={(event) => openTalkMenu(api, event.currentTarget, companionId, phase, onSearch)}
     >
       <CompanionAvatar companionId={companionId} appearance={appearance} followWork state={pose} size={32} />
       <CompanionActivityLabel name={name} status={status} phase={phase} />

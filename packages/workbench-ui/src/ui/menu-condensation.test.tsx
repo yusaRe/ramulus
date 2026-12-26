@@ -291,6 +291,8 @@ describe("Menu normalization and scenario-based condensation", () => {
     // Non-personal project exposes enabled Delete project regardless of workspace count; personal project omits it.
     const regularProject: Project = { id: "p-1", name: "Repo", personal: false, createdAt: 1 };
     const projItems = projectMenuItems(apiLocal, regularProject);
+    expect(projItems.some((it) => it.label === apiLocal.t("wt.disc.menu"))).toBe(false);
+    expect(projItems.some((it) => it.label === apiLocal.t("project.addWorkspace"))).toBe(true);
     const deleteItem = projItems.find((it) => it.label === apiLocal.t("project.delete"));
     expect(deleteItem).toBeTruthy();
     expect(deleteItem?.danger).toBe(true);

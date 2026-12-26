@@ -114,7 +114,7 @@
   background: var(--status-error);
 }
 .orch-corner-dot.is-pulse {
-  animation: orch-pulse var(--motion-activity) ease-in-out infinite;
+  animation: orch-pulse var(--motion-activity) ease-in-out 2;
 }
 
 .orch-head-copy {
@@ -240,7 +240,7 @@
 }
 .orch-progress-seg.is-run {
   background: var(--brand-accent);
-  animation: orch-seg-pulse 1.8s ease-in-out infinite;
+  animation: orch-seg-pulse 1.8s ease-in-out 2;
 }
 .orch-progress-seg.is-att {
   background: var(--status-attention);

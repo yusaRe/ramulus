@@ -73,6 +73,17 @@ export const AuthSessionView = z.object({
 });
 export type AuthSessionView = z.infer<typeof AuthSessionView>;
 
+/** Safe to return when the response that started the sign-in was lost. */
+export const PendingSignIn = AuthSessionView.pick({
+  id: true,
+  executor: true,
+  methodId: true,
+  channel: true,
+  state: true,
+  updatedAt: true,
+});
+export type PendingSignIn = z.infer<typeof PendingSignIn>;
+
 export const AuthSessionEvent = z.discriminatedUnion("type", [
   z.object({ type: z.literal("auth.state"), session: AuthSessionView }),
   z.object({ type: z.literal("auth.pty.data"), data: z.string() }),
@@ -87,6 +98,7 @@ export type AuthCallbackRelayRequest = z.infer<typeof AuthCallbackRelayRequest>;
 
 export const AuthSessionRoutes = {
   create: "/api/auth-sessions",
+  pending: "/api/auth-sessions/pending",
   get: (id: string) => `/api/auth-sessions/${encodeURIComponent(id)}`,
   events: (id: string) => `/api/auth-sessions/${encodeURIComponent(id)}/events`,
   input: (id: string) => `/api/auth-sessions/${encodeURIComponent(id)}/input`,

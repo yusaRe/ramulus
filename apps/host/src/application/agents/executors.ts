@@ -185,6 +185,11 @@ function buildInfo(
   };
 }
 
+interface PendingRecovery {
+  observed: ExecutorInfo;
+  scope: string | undefined;
+}
+
 export class Executors {
   private readonly adapters: Map<string, AgentAdapter>;
   private readonly infos = new Map<string, ExecutorInfo>();
@@ -205,10 +210,12 @@ export class Executors {
   private readonly singleRefreshes = new Map<AgentAdapter, Promise<void>>();
   private readonly probes = new Map<
     AgentAdapter,
-    { controller: AbortController; result: Promise<boolean>; background: boolean }
+    { controller: AbortController; result: Promise<boolean>; background: boolean; scope: string | undefined }
   >();
   private readonly locateBinary: ExecutorsOptions["locateBinary"];
-  private readonly recoveries = new Map<AgentAdapter, ReturnType<typeof setTimeout>>();
+  private readonly recoveryTimers = new Map<AgentAdapter, ReturnType<typeof setTimeout>>();
+  private readonly loginQueue = new Map<AgentAdapter, PendingRecovery>();
+  private readonly catalogQueue = new Map<AgentAdapter, PendingRecovery>();
   private readonly automaticAfter = new Map<AgentAdapter, number>();
   private readonly loginCheckAfter = new Map<AgentAdapter, number>();
   private inventory: Promise<void> | null = null;
@@ -431,8 +438,7 @@ export class Executors {
     if (this.closed) return Promise.resolve();
     if (!options.startup) {
       this.retries.clear();
-      for (const timer of this.recoveries.values()) clearTimeout(timer);
-      this.recoveries.clear();
+      this.clearCatalogRecoveries();
       if (this.retryTimer) clearTimeout(this.retryTimer);
       this.retryTimer = null;
       this.forcePublish = true;
@@ -458,9 +464,17 @@ export class Executors {
     return this.refresh();
   }
 
+  private clearCatalogRecoveries() {
+    for (const timer of this.recoveryTimers.values()) clearTimeout(timer);
+    this.recoveryTimers.clear();
+    this.catalogQueue.clear();
+  }
+
   private cancelRetry(adapter: AgentAdapter) {
-    clearTimeout(this.recoveries.get(adapter));
-    this.recoveries.delete(adapter);
+    clearTimeout(this.recoveryTimers.get(adapter));
+    this.recoveryTimers.delete(adapter);
+    this.catalogQueue.delete(adapter);
+    this.loginQueue.delete(adapter);
     if (this.retries.delete(adapter) && !this.retries.size && this.retryTimer) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -529,10 +543,12 @@ export class Executors {
     if (this.closed || this.adapters.get(adapter.id) !== adapter) return Promise.resolve(false);
     const controller = new AbortController();
     const probe = (background && adapter.probeBackground) || adapter.probe;
-    const result = this.runProbe(adapter, controller, probe).finally(() => {
+    const scope = this.cacheScope(adapter.id);
+    const result = this.runProbe(adapter, controller, probe, scope).finally(() => {
       if (this.probes.get(adapter)?.controller === controller) this.probes.delete(adapter);
+      this.drainRecoveries();
     });
-    this.probes.set(adapter, { controller, result, background: probe !== adapter.probe });
+    this.probes.set(adapter, { controller, result, background: probe !== adapter.probe, scope });
     return result;
   }
 
@@ -540,9 +556,9 @@ export class Executors {
     adapter: AgentAdapter,
     controller: AbortController,
     probe: AgentAdapter["probe"],
+    scope: string | undefined,
   ): Promise<boolean> {
     const { signal } = controller;
-    const scope = this.cacheScope(adapter.id);
     const stopped = new Promise<null>((resolve) => {
       signal.addEventListener("abort", () => resolve(null), { once: true });
     });
@@ -718,21 +734,39 @@ export class Executors {
     if (this.closed || adapter.probeBackground || !executorCatalogNeedsRefresh(observed, this.now())) return;
     if (observed.readiness.status === "probing" || observed.readiness.catalogFallback?.reason === "reduced") return;
     // One short follow-up after activation or selection. No recursive retry or fleet scan.
+    const scope = this.cacheScope(adapter.id);
     const timer = setTimeout(() => {
-      this.recoveries.delete(adapter);
-      if (
-        this.closed ||
-        this.hasInteractiveWork() ||
-        this.infos.get(adapter.id) !== observed ||
-        this.adapters.get(adapter.id) !== adapter
-      )
-        return;
-      void withDiscoveryPriority(() => this.refreshOne(adapter.id)).catch((error: unknown) =>
-        console.error("[executors] catalog recovery failed:", error),
-      );
+      this.recoveryTimers.delete(adapter);
+      this.catalogQueue.set(adapter, { observed, scope });
+      this.drainRecoveries();
     }, 5_000);
     timer.unref();
-    this.recoveries.set(adapter, timer);
+    this.recoveryTimers.set(adapter, timer);
+  }
+
+  // A deadline or a released probe slot wakes the queues. Start the native timeout
+  // only on dispatch. A failed turn gets the next free slot before optional work.
+  private drainRecoveries() {
+    if (this.closed || (!this.loginQueue.size && !this.catalogQueue.size)) return;
+    const busy = this.hasInteractiveWork();
+    if (busy) this.catalogQueue.clear();
+    const capacity = busy ? 1 : probeCapacity();
+    for (const queue of [this.loginQueue, this.catalogQueue]) {
+      for (const [adapter, pending] of queue) {
+        if (this.probes.size >= capacity) return;
+        queue.delete(adapter);
+        const { id } = adapter;
+        if (
+          this.adapters.get(id) !== adapter ||
+          this.infos.get(id) !== pending.observed ||
+          this.cacheScope(id) !== pending.scope
+        )
+          continue;
+        void withDiscoveryPriority(() => this.refreshOne(id)).catch((error: unknown) =>
+          console.error("[executors] recovery failed:", error),
+        );
+      }
+    }
   }
 
   /** A targeted refresh never waits for unrelated adapters in the background sweep. */
@@ -772,10 +806,20 @@ export class Executors {
 
   /** Immediately marks an executor as `needs-login` on live 401/auth_required and schedules a fresh probe. */
   markNeedsLoginAndRefresh(id: ExecutorId, message?: string | null): void {
-    if (this.closed) return;
-    this.cancelProbe(id);
+    const adapter = this.adapters.get(id);
     const prev = this.infos.get(id);
-    if (prev && prev.readiness.status !== "needs-login") {
+    if (this.closed || !adapter || !prev) return;
+    const scope = this.cacheScope(id);
+    if (prev.readiness.status === "needs-login") {
+      // Parallel turns can all fail with the same expired default credential.
+      const pending = this.loginQueue.get(adapter);
+      const probe = this.probes.get(adapter);
+      if (pending?.observed === prev && pending.scope === scope) return;
+      if (probe && !probe.background && probe.scope === scope) return;
+    }
+    this.cancelProbe(id);
+    let observed = prev;
+    if (prev.readiness.status !== "needs-login") {
       const nextReadiness: Readiness = {
         ...prev.readiness,
         status: "needs-login",
@@ -786,17 +830,19 @@ export class Executors {
       delete nextReadiness.probeFailure;
       delete nextReadiness.modelRevision;
       delete nextReadiness.catalogFallback;
-      this.infos.set(id, {
+      observed = {
         ...prev,
         readiness: nextReadiness,
         ...(prev.auth ? { auth: { ...prev.auth, state: "unauthenticated", accounts: [], activeAccountId: null } } : {}),
-      });
+      };
+      this.infos.set(id, observed);
       this.publish();
     }
     this.abortPrewarm(id);
     this.evictEffortOptions(id);
     void this.cache.flush();
-    void this.refreshOne(id).catch(() => {});
+    this.loginQueue.set(adapter, { observed, scope });
+    this.drainRecoveries();
   }
 
   /** A probe already in flight may have opened the previous binary. */
@@ -821,8 +867,8 @@ export class Executors {
     this.startGap?.release();
     for (const { controller } of this.probes.values()) controller.abort();
     this.probes.clear();
-    for (const timer of this.recoveries.values()) clearTimeout(timer);
-    this.recoveries.clear();
+    this.clearCatalogRecoveries();
+    this.loginQueue.clear();
     this.automaticAfter.clear();
     this.loginCheckAfter.clear();
     this.retries.clear();
@@ -1194,7 +1240,9 @@ export class Executors {
         startup &&
         !this.forcePublish &&
         !adapter.probeBackground &&
-        !this.recoveries.has(adapter) &&
+        !this.recoveryTimers.has(adapter) &&
+        !this.catalogQueue.has(adapter) &&
+        !this.loginQueue.has(adapter) &&
         !this.singleRefreshes.has(adapter) &&
         result?.readiness.probeFailure &&
         !result.readiness.models.length

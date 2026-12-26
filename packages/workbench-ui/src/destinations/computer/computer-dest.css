@@ -1048,6 +1048,30 @@
 }
 
 /* ── Sidebar Host Tree & Rail Dot ───────────────────────────────────────── */
+.row.comp-sb-session .lbl {
+  align-items: center;
+}
+
+.row.comp-sb-session .lbl .t {
+  flex-shrink: 0;
+}
+
+/* Owner names only use space left over after the session title. */
+.row.comp-sb-session .lbl .s {
+  container: comp-owner / inline-size;
+  flex: 1 1 0;
+  max-width: min(36%, 14em);
+  margin-inline-start: auto;
+  text-align: end;
+  font-family: var(--font-sans);
+}
+
+@container comp-owner (width < 4em) {
+  .comp-sb-owner {
+    display: none;
+  }
+}
+
 .comp-sb-host {
   display: flex;
   flex-direction: column;

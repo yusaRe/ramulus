@@ -1,7 +1,6 @@
 // Polished Project & Worktree Management detail view (`project:<projectId>` tab).
 // Supports single-Host and linked multi-Host CompositeProjects (Host filter pills, per-Host
 // offline cached notices, cross-Host linking, clickable avatars, GitHub linkage, and nested worktree trees).
-import type { HostSourceSummary } from "@ramulus/client";
 import {
   type Project,
   requiredDeviceManagementCapability,
@@ -10,7 +9,7 @@ import {
   type Workspace,
 } from "@ramulus/core";
 import { type CSSProperties, useId, useMemo, useState } from "react";
-import { sourceDisplayName } from "../host/use-connection-state.ts";
+import { useHostLabels } from "../host/display-names.ts";
 import { runCommand, useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
@@ -26,6 +25,7 @@ import {
   confirmAndDeleteProject,
   deleteWorktreeImmediately,
   deviceCapabilityReason,
+  hostAliasEditor,
   workspaceMenuItems,
 } from "./actions.tsx";
 import { HostChip } from "./HostChip.tsx";
@@ -35,8 +35,6 @@ import { sidebarAgentWorktrees } from "./model/agent-ownership.ts";
 import { ProjectWorktreeDiscoveryCard } from "./WorktreeDiscoveryDialog.tsx";
 import { openWorktreeWizard } from "./WorktreeWizard.tsx";
 
-const EMPTY_SOURCES: readonly HostSourceSummary[] = [];
-
 export function ProjectDetail({ projectId }: { projectId: string }) {
   const api = useShell();
   const t = useT();
@@ -45,7 +43,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
   const agents = useHostTree((s) => s.agents);
   const displayWorktrees = useMemo(() => sidebarAgentWorktrees(agents, workspaces), [agents, workspaces]);
   const host = useHostTree((s) => s.host);
-  const hostSources = useHostTree((s) => s.hostSources ?? EMPTY_SOURCES);
+  const labels = useHostLabels();
   const project = useMemo(() => projects.find((p) => p.id === projectId), [projects, projectId]);
   const source = api.host.directory?.sourceForProject(projectId);
   const renameReasonId = useId();
@@ -61,19 +59,18 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     return projects.filter((p) => !p.personal && p.groupKey?.trim() === gk);
   }, [project, projects]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recompute memberSections when hostSources updates directory.sourceForProject results
   const memberSections = useMemo(() => {
     const sections = memberProjects.map((mp) => {
       const src = api.host.directory?.sourceForProject(mp.id);
       const key = src?.key ?? mp.id;
-      const label = sourceDisplayName(src) || host?.name || t("host.localService");
+      const label = labels.name(src) || host?.name || t("host.localService");
       const raw = workspaces.filter((w) => w.projectId === mp.id && !w.archived);
       const forest = buildWorktreeForest(raw);
       return { project: mp, source: src, hostKey: key, hostLabel: label, local: src ? src.local : true, forest };
     });
     sections.sort((a, b) => Number(b.local) - Number(a.local) || a.hostLabel.localeCompare(b.hostLabel));
     return sections;
-  }, [api.host.directory, host?.name, hostSources, memberProjects, t, workspaces]);
+  }, [api.host.directory, host?.name, labels, memberProjects, t, workspaces]);
 
   const isMultiHostComposite = memberSections.length > 1;
   const visibleSections = useMemo(
@@ -91,6 +88,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
     );
   }
 
+  const personalName = labels.personal(project, source);
   const detectedGitHub = project.personal
     ? null
     : (memberProjects.map((mp) => resolveProjectGitHub(mp, workspaces)).find(Boolean) ?? null);
@@ -109,8 +107,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       .find(Boolean) || false;
   const registerReason = deviceCapabilityReason(t, source, requiredDeviceManagementCapability("workspace.add"));
   const avatarReason = !source?.capabilities?.includes("operate") && renameReason;
-  const canLinkHosts =
-    !project.personal && (Boolean(project.groupKey) || hostSources.filter((s) => s.enabled).length > 1);
+  const canLinkHosts = !project.personal && (Boolean(project.groupKey) || labels.multiple);
 
   const retryHost = (hostKey: string) => {
     if (!api.host.directory || retryingHost) return;
@@ -121,6 +118,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
       .finally(() => setRetryingHost((cur) => (cur === hostKey ? null : cur)));
   };
 
+  const editAlias = project.personal && hostAliasEditor(api, source);
   const renameProject = () => {
     formDialog(api.overlays, {
       title: t("project.renameTitle"),
@@ -171,7 +169,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
           type="button"
           className="proj-ws-av-btn"
           data-tip={t("avatar.customize")}
-          aria-label={`${ws.name} · ${t("avatar.customize")}`}
+          aria-label={`${labels.workspace(ws)} · ${t("avatar.customize")}`}
           onClick={() => openWorkspaceIdentityDialog(api, ws)}
         >
           <WorkspaceAvatar workspace={ws} size={isFamilyChild ? "md" : "lg"} worktreeBadge={!isFamilyChild} />
@@ -182,7 +180,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
 
         <div className="proj-ws-main">
           <div className="proj-ws-top">
-            <b className="ell">{ws.name}</b>
+            <b className="ell">{labels.workspace(ws)}</b>
             {ws.primary ? <span className="tag">{t("ws.primary")}</span> : null}
             {ws.worktree && !inFamilyCard ? <span className="tag">{t("ws.worktree")}</span> : null}
             {ws.git?.repoSubpath ? <span className="tag mono">{ws.git.repoSubpath}</span> : null}
@@ -204,9 +202,9 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             <span className="mono ell" title={ws.path}>
               {formatWorkspacePath(ws.path)}
             </span>
-            {!isMultiHostComposite && !inFamilyCard ? (
+            {!isMultiHostComposite && !inFamilyCard && !(personalName && wsSource?.connection === "live") ? (
               remote ? (
-                <HostChip source={wsSource} fallbackName={ws.hostId} />
+                <HostChip source={wsSource} displayName={labels.name(wsSource)} fallbackName={ws.hostId} />
               ) : host?.name ? (
                 <span className="dim">{host.name}</span>
               ) : null
@@ -438,7 +436,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                 </span>
               ) : null}
             </div>
-            <h1>{project.name}</h1>
+            <h1>{personalName ?? project.name}</h1>
           </div>
         </div>
 
@@ -475,8 +473,14 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
             }}
           >
             <Icon name="edit" cls="sm" />
-            <span>{t("project.rename")}</span>
+            <span>{t(project.personal ? "project.renameTitle" : "project.rename")}</span>
           </button>
+          {editAlias ? (
+            <button type="button" className="btn sm ghost" onClick={editAlias}>
+              <Icon name="server" cls="sm" />
+              <span>{t("host.detail.editAlias")}</span>
+            </button>
+          ) : null}
           {canLinkHosts ? (
             <button
               type="button"
@@ -578,7 +582,7 @@ export function ProjectDetail({ projectId }: { projectId: string }) {
                   <div className="proj-host-section-h">
                     <HostChip
                       source={sec.source}
-                      fallbackName={sec.hostLabel}
+                      displayName={sec.hostLabel}
                       showLocal
                       retrying={retryingHost === sec.hostKey}
                       onRetry={offline && api.host.directory ? () => retryHost(sec.hostKey) : undefined}

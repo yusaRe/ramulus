@@ -50,10 +50,11 @@ import {
   computeScopedEntitySignature,
   EMPTY_ENTITY_INDEX,
   extractRamulusEntityCandidates,
-  PROSE_RAMULUS_TOKEN_RE,
+  proseTokenMatches,
   type RamulusEntityIndex,
   resolveInlineRamulusIdentifier,
   resolveRamulusUriTarget,
+  trimEntityPunctuation,
   useScopedRamulusEntityIndex,
 } from "./model/ramulus-entities.ts";
 import { openRamulusUri } from "./model/ramulus-navigation.ts";
@@ -759,18 +760,21 @@ function stabilizeInlineSegment(segment: string): string {
  */
 export function hasClosingFence(rawBlock: string): boolean {
   if (!rawBlock) return false;
-  const lines = rawBlock.replace(/\r\n?/g, "\n").split("\n");
-  const first = (lines[0] ?? "").replace(/^[ \t]{0,3}/, "");
-  const open = /^(`{3,}|~{3,})/.exec(first);
+  const open = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(rawBlock);
   if (!open?.[1]) return true;
-  const ch = open[1][0] as "`" | "~";
-  const len = open[1].length;
-  const closeRe = ch === "`" ? /^(`{3,})[ \t]*$/ : /^(~{3,})[ \t]*$/;
-  for (let idx = lines.length - 1; idx >= 1; idx--) {
-    const line = lines[idx] ?? "";
-    if (!line.trim()) continue;
-    const m = closeRe.exec(line.replace(/^[ \t]{0,3}/, ""));
-    return Boolean(m?.[1] && m[1].length >= len);
+  // Only the last nonblank line can close the block. Avoid allocating a
+  // string per line for the entire body just to compare the two delimiters.
+  let end = rawBlock.length;
+  while (end > 0) {
+    let start = end;
+    while (start > 0 && rawBlock[start - 1] !== "\n" && rawBlock[start - 1] !== "\r") start--;
+    if (start === 0) return false;
+    const line = rawBlock.slice(start, end);
+    if (line.trim()) {
+      const close = /^[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      return !!close?.[1] && close[1].startsWith(open[1]);
+    }
+    end = start - 1;
   }
   return false;
 }
@@ -1592,27 +1596,21 @@ function enhanceProseTextSegment(text: string, entityIndex: RamulusEntityIndex):
   if (!text.includes("-") && !text.includes(":") && !text.includes("_") && !text.includes("~") && !text.includes("@")) {
     return text;
   }
-  PROSE_RAMULUS_TOKEN_RE.lastIndex = 0;
-  return text.replace(PROSE_RAMULUS_TOKEN_RE, (rawMatch, offset: number, full: string) => {
-    if (!isProseBoundaryBefore(full, offset)) return rawMatch;
+  let out = "";
+  let cursor = 0;
+  for (const match of proseTokenMatches(text)) {
+    const offset = match.index;
+    if (!isProseBoundaryBefore(text, offset)) continue;
     // Strip trailing sentence punctuation cleanly so `See a-123.` links `a-123` and preserves `.`.
-    let candidate = rawMatch;
-    let suffix = "";
-    while (
-      candidate.length > 0 &&
-      /[.,;:!?)\]'"。，；：！？）】》」』、]/.test(candidate[candidate.length - 1] ?? "")
-    ) {
-      suffix = candidate[candidate.length - 1] + suffix;
-      candidate = candidate.slice(0, -1);
-    }
-    if (!candidate) return rawMatch;
-    const afterCh = suffix ? suffix[0] : full[offset + rawMatch.length];
-    if (!suffix && !isProseBoundaryAfter(afterCh)) return rawMatch;
-
+    const candidate = trimEntityPunctuation(match[0]);
+    const stop = offset + candidate.length;
+    if (!candidate || (candidate === match[0] && !isProseBoundaryAfter(text[stop]))) continue;
     const resolved = resolveInlineRamulusIdentifier(decodeBasicHtmlEntities(candidate), entityIndex);
-    if (!resolved) return rawMatch;
-    return `${buildEntityChipHtml(resolved, renderInlineTokenSvgHtml(resolved.icon))}${suffix}`;
-  });
+    if (!resolved) continue;
+    out += text.slice(cursor, offset) + buildEntityChipHtml(resolved, renderInlineTokenSvgHtml(resolved.icon));
+    cursor = stop;
+  }
+  return cursor ? out + text.slice(cursor) : text;
 }
 
 function enhanceProseOutsideTags(html: string, entityIndex: RamulusEntityIndex): string {
@@ -3237,22 +3235,23 @@ const MarkdownBody = memo(function MarkdownBody({
   // Enforce MAX_GENUI_PER_MESSAGE ceiling cleanly so overly noisy replies stay bounded.
   const boundedBlocks = useMemo(() => {
     let genuiCount = 0;
-    let trimmed = false;
-    const out: MarkdownBlockToken[] = [];
-    for (const b of blocks) {
+    let out: MarkdownBlockToken[] | undefined;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (!b) continue;
       const isGenuiBlock =
         b.token.type === "genuiDirective" ||
         (b.token.type === "code" && isGenuiFenceLang(((b.token as Tokens.Code).lang ?? "").trim()));
       if (isGenuiBlock) {
         genuiCount++;
         if (genuiCount > MAX_GENUI_PER_MESSAGE) {
-          trimmed = true;
+          out ??= blocks.slice(0, i);
           continue;
         }
       }
-      out.push(b);
+      out?.push(b);
     }
-    return trimmed ? out : blocks;
+    return out ?? blocks;
   }, [blocks]);
 
   const renderBlock = useCallback(
@@ -3274,7 +3273,13 @@ const MarkdownBody = memo(function MarkdownBody({
     },
     [effectiveStreaming, links, linksKey, options],
   );
-  const settledElements = useMemo(() => settled.map((b, i) => renderBlock(b, i, false, false)), [renderBlock, settled]);
+  // Media placement walks the whole message and may split a settled paragraph.
+  // Don't prepend the streaming prefix again when that message completes.
+  const placeMedia = !!media && !effectiveStreaming;
+  const settledElements = useMemo(
+    () => (placeMedia ? [] : settled.map((b, i) => renderBlock(b, i, false, false))),
+    [placeMedia, renderBlock, settled],
+  );
 
   if (envelopeSplit) {
     let genuiCount = 0;
@@ -3370,7 +3375,7 @@ const MarkdownBody = memo(function MarkdownBody({
   // Keep a flat keyed list when a tail settles so selection and rich-card state survive the boundary.
   const settledCap = boundedBlocks === blocks ? Math.max(0, boundedBlocks.length - 1) : 0;
   const children: ReactNode[] = settledElements.slice(0, settledCap);
-  if (media && !effectiveStreaming) {
+  if (placeMedia) {
     for (const [i, item] of placeMarkdownMedia(boundedBlocks, media).entries()) {
       children.push("ids" in item ? media.render(item.ids) : renderBlock(item, i, false, false));
     }

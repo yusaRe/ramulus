@@ -1,3 +1,5 @@
+import { useDeviceAccess } from "../../device-management/access.ts";
+import { openManagement } from "../../device-management/DevicePanel.tsx";
 // History destination left sidebar: active search capsule with syntax hints & recent searches,
 // 4-dimension live facet buckets (Time / Project / Workspace / Executor), and Host Sources.
 import "./history.css";
@@ -312,6 +314,9 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
   const workspaceById = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
   const executorById = useMemo(() => new Map(executors.map((e) => [e.id, e])), [executors]);
 
+  const chooseHost = hostId === "all" && (hostSources?.filter((s) => s.enabled).length ?? 0) > 1;
+  const selectedHost = hostId === "all" ? hostSources?.find((s) => s.enabled)?.key : hostId;
+  const management = useDeviceAccess(selectedHost);
   const runReindex = useCallback(async () => {
     const api = host.client.history;
     if (!api || useHistoryUi.getState().reindexing) return;
@@ -350,15 +355,32 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
             ]
           : []),
         {
-          label: reindexing ? t("history.reindexing") : t("history.reindex"),
+          label: chooseHost ? t("management.selectHost") : reindexing ? t("history.reindexing") : t("history.reindex"),
           icon: "sparkles",
-          disabled: reindexing,
-          run: () => void runReindex(),
+          disabled: reindexing || chooseHost,
+          run: () =>
+            management.remote
+              ? openManagement(api, { hostId: selectedHost, task: { kind: "history" }, saved: bumpRefresh })
+              : void runReindex(),
         },
       ];
       overlays.menu(anchor, items, { align: "end" });
     },
-    [api, onSelectMobileFilter, overlays, projectId, reindexing, runReindex, t, workspaceId, workspaces],
+    [
+      api,
+      chooseHost,
+      management.remote,
+      selectedHost,
+      bumpRefresh,
+      onSelectMobileFilter,
+      overlays,
+      projectId,
+      reindexing,
+      runReindex,
+      t,
+      workspaceId,
+      workspaces,
+    ],
   );
 
   // Merge real Host sources with facet counts & HostStates
@@ -405,7 +427,8 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
   }, [facets?.byHost, facets?.total, hostSources, hostStates, localHost]);
 
   const totalCount = facets?.byTime.all ?? facets?.total;
-  const formatCount = (n: number | undefined): string => (n !== undefined ? String(n) : "…");
+  const countMeta = (count: number | undefined) =>
+    count === undefined ? {} : { meta: String(count), metaMuted: count === 0 };
 
   const projectFacets = facets?.byProject ?? [];
   const workspaceFacets = facets?.byWorkspace ?? [];
@@ -424,8 +447,7 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
                 key={b}
                 icon={ic}
                 title={t(HISTORY_BUCKET_LABELS[b])}
-                meta={formatCount(count)}
-                metaMuted={count === 0}
+                {...countMeta(count)}
                 current={bucket === b}
                 onOpen={() => {
                   setBucket(b);
@@ -439,8 +461,7 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
             <StaticRow
               icon="tree"
               title={t("history.allProjects")}
-              meta={formatCount(totalCount)}
-              metaMuted={totalCount === 0}
+              {...countMeta(totalCount)}
               current={projectId === null}
               onOpen={() => {
                 setProjectId(null);
@@ -481,8 +502,7 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
             <StaticRow
               icon="folder"
               title={t("history.allWorkspaces")}
-              meta={formatCount(totalCount)}
-              metaMuted={totalCount === 0}
+              {...countMeta(totalCount)}
               current={workspaceId === null}
               onOpen={() => {
                 setWorkspaceId(null);
@@ -528,8 +548,7 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
             <StaticRow
               icon="agent"
               title={t("history.allAgents")}
-              meta={formatCount(totalCount)}
-              metaMuted={totalCount === 0}
+              {...countMeta(totalCount)}
               current={executor === null}
               onOpen={() => {
                 setExecutor(null);
@@ -596,8 +615,7 @@ export function HistoryBody({ onSelectMobileFilter }: { onSelectMobileFilter?: (
         <StaticRow
           icon="server"
           title={t("history.allHosts")}
-          meta={formatCount(totalCount)}
-          metaMuted={totalCount === 0}
+          {...countMeta(totalCount)}
           cls="sb-source-row"
           current={hostId === "all"}
           onOpen={() => {

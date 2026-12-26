@@ -1,4 +1,5 @@
 // Library entry revision history, inline diff vs current, raw content toggle, restore, and per-workspace revision pinning.
+
 import { newCommandId } from "@ramulus/client";
 import type { LibraryEntry, LibraryResource, LibraryRevisionItem } from "@ramulus/core";
 import { useEffect, useMemo, useState } from "react";
@@ -6,6 +7,7 @@ import { useHostStore } from "../../host.tsx";
 import { useLocale, useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import { useShell } from "../../shell/context.ts";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { diffLineArrays } from "../../workbench/preview/diff.ts";
 import { LibrarySegmentedTabs } from "./shared.tsx";
 
@@ -263,8 +265,7 @@ export function RevisionHistoryModal({
       <div className="library-editor-body lib-rev-body">
         {loading ? (
           <div className="lib-rev-loading">
-            <span className="spin" />
-            <span>{t("library.loading")}</span>
+            <SurfacePending variant="lines" labelKey="library.loading" />
           </div>
         ) : (
           <div className="lib-rev-modal">

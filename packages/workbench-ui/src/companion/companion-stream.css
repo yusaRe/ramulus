@@ -198,7 +198,9 @@
   display: none;
 }
 
-.companion-stream-wrap[data-scroll-top="true"] > .companion-stream-scroll {
+.companion-stream-host:not([data-talk-in-tab])
+  .companion-stream-wrap[data-scroll-top="true"]
+  > .companion-stream-scroll {
   --companion-top-fade: rgb(0 0 0 / 0.28) 4px, rgb(0 0 0 / 0.72) 9px, #000 14px;
 }
 
@@ -434,14 +436,6 @@
   background: linear-gradient(270deg, transparent, var(--hairline));
 }
 
-.companion-stream-pager[data-state="loading"] .companion-stream-pager-rail::before {
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--brand-accent) 26%, var(--hairline)));
-}
-
-.companion-stream-pager[data-state="loading"] .companion-stream-pager-rail::after {
-  background: linear-gradient(270deg, transparent, color-mix(in oklab, var(--brand-accent) 26%, var(--hairline)));
-}
-
 .companion-stream-pager-pill {
   display: inline-flex;
   align-items: center;
@@ -500,9 +494,15 @@
 }
 
 .companion-stream-pager[data-state="loading"] .companion-stream-pager-pill {
-  background: color-mix(in oklab, var(--brand-accent) 6%, var(--raised));
-  border-color: color-mix(in oklab, var(--brand-accent) 20%, var(--hairline));
-  color: var(--secondary);
+  position: relative;
+  background: transparent;
+  border-color: transparent;
+  > :not(.companion-stream-dots) {
+    visibility: hidden;
+  }
+  > .companion-stream-dots {
+    position: absolute;
+  }
 }
 
 .companion-talk-capsule {
@@ -638,57 +638,8 @@
 }
 
 .companion-reply-status .companion-stream-dots {
+  --loading-dot-size: 6px;
   color: color-mix(in oklab, var(--brand-accent) 60%, var(--text));
-  flex: none;
-  gap: 4px;
-  height: 18px;
-}
-
-.companion-reply-status .companion-stream-dots > span {
-  width: 6px;
-  height: 6px;
-  background: currentColor;
-}
-
-.companion-stream-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 12px;
-  padding-inline: 1px;
-}
-
-.companion-stream-dots > span {
-  width: 4px;
-  height: 4px;
-  border-radius: var(--radius-round);
-  background: color-mix(in oklab, var(--brand-accent) 72%, var(--secondary));
-  animation: companion-stream-dot var(--motion-activity) var(--ease-standard) infinite;
-}
-
-.companion-stream-dots > span:nth-child(2) {
-  animation-delay: 160ms;
-}
-
-.companion-stream-dots > span:nth-child(3) {
-  animation-delay: 320ms;
-}
-
-:root[data-page-hidden="true"] .companion-stream-dots > span {
-  animation-play-state: paused;
-}
-
-@keyframes companion-stream-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.3;
-    transform: scale(0.84);
-  }
-  40% {
-    opacity: 1;
-    transform: translateY(-2px) scale(1);
-  }
 }
 
 .app:not([data-tier="mobile"]) .companion-talk-stage:not([data-empty="true"]) .jump-dock {
@@ -3863,13 +3814,8 @@ div.companion-worker-card .companion-worker-name {
   .companion-computer-live-dot,
   .companion-computer-live-dot::after,
   .companion-empty-chat,
-  .companion-empty-aura,
-  .companion-stream-dots > span {
+  .companion-empty-aura {
     animation: none;
-  }
-  .companion-stream-dots > span {
-    opacity: 0.65;
-    transform: none;
   }
   .companion-choice-pill,
   .companion-artifact-thumb,

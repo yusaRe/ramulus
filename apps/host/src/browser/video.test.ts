@@ -2,9 +2,27 @@ import { spawnSync } from "node:child_process";
 import { BROWSER_FRAME_LIMIT } from "@ramulus/core";
 import { describe, expect, it, vi } from "vitest";
 import { RTCPeerConnection, useVP8 } from "werift";
-import { BrowserVideo, browserVideoOffer, browserVideoRoute, IvfReader } from "./video.ts";
+import { BrowserVideo, BrowserVideoQueue, browserVideoOffer, browserVideoRoute, IvfReader } from "./video.ts";
 
 describe("Browser video transport", () => {
+  it("adapts from 60 to 120 Hz, ignores invalid hints, and bounds outstanding encoder work", () => {
+    const queue = new BrowserVideoQueue();
+    const counts: [number, number] = [0, 0];
+    for (let i = 0; i < 240; i++) {
+      if (i === 60) queue.setRefresh(600);
+      if (i === 120) queue.setRefresh(120);
+      const now = Math.round((i * 1000) / 120);
+      if (queue.admit(now)) {
+        counts[i < 120 ? 0 : 1]++;
+        expect(queue.complete()).toBe(now);
+      }
+    }
+    expect(counts).toEqual([60, 120]);
+    expect([3000, 3010, 3020, 3030].map((now) => queue.admit(now))).toEqual([true, true, true, false]);
+    expect(queue.complete()).toBe(3000);
+    expect(queue.admit(5000)).toBe(true);
+    expect(queue.complete()).toBe(3010);
+  });
   const vp8 = spawnSync("ffmpeg", ["-hide_banner", "-encoders"], { encoding: "utf8", timeout: 5000 }).stdout?.includes(
     "libvpx ",
   );

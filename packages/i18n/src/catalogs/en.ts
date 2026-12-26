@@ -1,7 +1,9 @@
+import { deviceMessages } from "./device-messages.ts";
 // en catalog. Same keys as zh-CN (typechecked); ICU message syntax.
 import type { zhCN } from "./zh-CN.ts";
 
 export const en: Record<keyof typeof zhCN, string> = {
+  ...deviceMessages,
   "window.new": "New Window",
   "window.close": "Close Window",
   "window.reopen": "Reopen Closed Window",
@@ -832,6 +834,7 @@ export const en: Record<keyof typeof zhCN, string> = {
 
   "ws.primary": "Main checkout",
   "ws.worktree": "Worktree",
+  "ws.personalSpace": "Personal Space",
   "ws.companionSpace": "Companion space",
   "ws.actions": "Workspace actions",
   "ws.newAgentIn": "New Agent in “{name}”",
@@ -1738,6 +1741,7 @@ export const en: Record<keyof typeof zhCN, string> = {
   "composer.mentionBadgeGit": "Changed",
   "composer.attach.tip": "Add files, references or commands",
   "composer.attach.label": "Add",
+  "composer.attach.tools": "Tools & commands",
   "composer.attach.image": "Add image…",
   "composer.attach.imageUnsupported": "This executor does not support image input",
   "composer.attach.missing":
@@ -5644,6 +5648,7 @@ export const en: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Details",
   "graph.inspector.close": "Collapse details",
   "graph.inspector.objective": "Objective",
+  "graph.inspector.taskDetails": "Task details",
   "graph.inspector.criteria": "Acceptance criteria",
   "graph.inspector.constraints": "Constraints",
   "graph.inspector.refs": "References",
@@ -6763,6 +6768,13 @@ export const en: Record<keyof typeof zhCN, string> = {
 
   "set.editor": "Code & tools",
   "set.rootSub.editor": "Code editor, diff view, terminal and built-in browser",
+  "set.control.section": "CLI and Agent access to settings",
+  "set.control.allow": "Allow {host} to adjust this window?",
+  "set.control.review":
+    "This Host can read appearance and editing preferences. Confirm remote changes here. Reopening the window ends remote access. Sync settings stay unchanged.",
+  "set.control.active": "Connected · Window {id}",
+  "set.control.waiting": "Waiting for connection",
+  "set.control.off": "Access off",
   "set.sync.section": "Cross-device sync",
   "set.sync.shareBothWays":
     "Share portable settings with {host} in both directions? Other clients using this Host will receive your changes.",
@@ -7461,6 +7473,8 @@ export const en: Record<keyof typeof zhCN, string> = {
   "host.workspaceCount": "{n, plural, =0 {No workspaces} one {# workspace} other {# workspaces}}",
   "host.detail.open": "Inspect {name}",
   "host.detail.identitySection": "Identity & Alias",
+  "host.detail.editAlias": "Edit Host alias",
+  "host.detail.aliasResetHint": "Leave blank to restore the default Host name.",
   "host.detail.aliasLabel": "Local alias",
   "host.detail.aliasPlaceholder": "e.g. Studio Mac, Office Linux",
   "host.detail.aliasSaved": "Alias saved",
@@ -7477,6 +7491,13 @@ export const en: Record<keyof typeof zhCN, string> = {
   "host.detail.routeStatusRejected": "Rejected",
   "host.detail.routeStatusUntested": "Not tested yet",
   "host.detail.routeMissing": "No address yet",
+  "host.detail.lanNotGranted": "Not authorized",
+  "host.detail.lanOff": "Off on Host",
+  "host.detail.lanPair": "Enable LAN connections on the Host, then use a new invitation to re-pair this device.",
+  "host.detail.lanRefresh":
+    "Check that the Host allows LAN connections, then select Test all routes to refresh its address.",
+  "host.detail.lanUnreachable":
+    "Check that both devices are on the same network and can reach each other. Then test the routes again.",
   "host.detail.addTailscale":
     "Connect both devices to the same tailnet. On the Host, enable Tailscale HTTPS and check this device’s permissions under Authorized devices. Then test the routes again.",
   "host.detail.allowTailscale": "Share this Host’s Tailscale HTTPS address with this device without pairing again.",
@@ -7832,8 +7853,9 @@ export const en: Record<keyof typeof zhCN, string> = {
   "hostAccess.cap.projectsDesc": "Allow creating, renaming and organizing projects on this Host.",
   "hostAccess.cap.worktrees": "Manage Git Worktrees",
   "hostAccess.cap.worktreesDesc": "Allow creating, comparing, merging and removing Git worktrees remotely.",
-  "host.invite.presetPhoneFull": "My Device · Full",
-  "host.invite.presetPhoneFullDesc": "Full access: everyday work, remote screen, cross-Host dispatch and Host admin",
+  "host.invite.presetPhoneFull": "My device",
+  "host.invite.presetPhoneFullDesc":
+    "Everyday work, screen control and dispatch within the selected scope. Trust and maintenance are separate.",
 
   "pair.qr.title": "Browser & LAN QR pairing",
   "pair.qr.sub": "Generate a one-time pairing link and scan it from a phone or browser on your network.",
@@ -11666,7 +11688,8 @@ export const en: Record<keyof typeof zhCN, string> = {
   "cloudAccount.entitlementsGrace": "Offline grace period active",
   "cloudAccount.syncNow": "Sync",
   "cloudAccount.yourHosts": "Your Hosts",
-  "cloudAccount.noHosts": "No Hosts bound to this account yet. Bind your computer in Settings › Host & connections.",
+  "cloudAccount.noHosts":
+    "No Hosts yet. On the computer you want to connect to, open Settings → Ramulus Account and sign in with this account.",
   "cloudAccount.directoryUpdated": "Directory updated {time}",
   "cloudAccount.heartbeat.sign_in": "Sign in again to resume Host updates. Paired devices keep their access.",
   "cloudAccount.heartbeat.network": "Can’t reach the directory. The Host will retry automatically.",
@@ -11674,18 +11697,33 @@ export const en: Record<keyof typeof zhCN, string> = {
   "cloudAccount.directoryFailed": "Directory refresh failed. Showing the last available details.",
   "cloudAccount.hostOnline": "Online",
   "cloudAccount.hostOffline": "Offline",
+  "cloudAccount.setupNeeded": "Setup needed",
+  "cloudAccount.setupOther":
+    "On that computer, open Settings → Ramulus Account and allow access across networks. Then check again here.",
+  "cloudAccount.setupLinux": "For portable Linux, run this in the install folder and choose My Ramulus account.",
+  "cloudAccount.wakeOther": "Start Ramulus on that computer, then check again.",
+  "cloudAccount.checkHost": "Check again",
+  "cloudAccount.checkingHost": "Checking…",
+  "cloudAccount.checkNamed": "Check {name}",
+  "cloudAccount.readyToConnect": "{name} is ready to connect.",
+  "cloudAccount.routePending":
+    "Access is configured. The account hasn’t confirmed the connection yet. Check again in a moment.",
+  "cloudAccount.deviceReview": "Only approve a code you requested on another computer. Check that both codes match.",
+  "cloudAccount.deviceSignIn": "Sign in here to review the request from your other computer.",
+  "cloudAccount.deviceDenied": "Device sign-in denied.",
+  "cloudAccount.deviceRetry": "Couldn’t check approval. Retrying…",
   "cloudAccount.hostConnected": "Connected",
   "cloudAccount.hostConnect": "Connect",
   "cloudAccount.hostConnecting": "Connecting…",
   "cloudAccount.hostRemove": "Remove",
-  "cloudAccount.deviceCodeToggle": "Link CLI or headless Host with device code",
-  "cloudAccount.deviceApproveToggle": "Approve a Host or CLI sign-in code",
+  "cloudAccount.deviceCodeToggle": "Use another device to sign in here",
+  "cloudAccount.deviceApproveToggle": "Approve sign-in on another computer",
   "cloudAccount.deviceStart": "Generate sign-in code",
   "cloudAccount.deviceWaiting": "Waiting for approval…",
   "cloudAccount.deviceCodePlaceholder": "ABCD-1234",
   "cloudAccount.deviceApprove": "Approve",
   "cloudAccount.deviceDeny": "Deny",
-  "cloudAccount.deviceApproved": "Device sign-in approved",
+  "cloudAccount.deviceApproved": "Sign-in approved. Keep Ramulus running on the other computer while the list updates.",
   "cloudAccount.signOut": "Sign out",
   "cloudAccount.deleteAccount": "Delete account",
   "cloudAccount.deleteTitle": "Permanently delete Ramulus Account?",
@@ -11941,7 +11979,7 @@ export const en: Record<keyof typeof zhCN, string> = {
   "cloudAccount.perkZeroQr": "1-click connect to your Macs & servers — no QR codes or manual IPs",
   "cloudAccount.perkE2eeSync": "Zero-knowledge E2EE sync for preferences, Skills and profiles",
   "cloudAccount.perkPushShare": "Cross-device approval push notifications & encrypted #k= share links",
-  "cloudAccount.pickHostSub": "Pick any online Host from your account to connect with one click.",
+  "cloudAccount.pickHostSub": "Choose a computer. If it needs setup, enable remote access on that computer first.",
   "cloudAccount.signedInToast": "Signed in as {name}",
   "cloudAccount.connectedHostToast": "Connected to {name}",
   "cloudAccount.providerLinkedToast": "Linked {provider} to your Ramulus Account",
@@ -11977,11 +12015,11 @@ export const en: Record<keyof typeof zhCN, string> = {
   "cloudAccount.fleetSignedOutSub":
     "Sign in with an optional Ramulus Account to discover and connect your computers in one click.",
   "cloudAccount.connectAllOnline": "Connect all online ({count})",
-  "cloudAccount.noRoutesBannerTitle": "This Host has no remote channel enabled yet",
+  "cloudAccount.noRoutesBannerTitle": "Connect a phone or tablet to this computer",
   "cloudAccount.noRoutesBannerSub":
-    "Your phone or web workbench can see this Host in your account, but needs Relay, LAN, or Tailscale enabled to connect.",
+    "Other devices can see this computer. Allow access across networks to use the official encrypted relay with a free allowance.",
   "cloudAccount.enableRelayQuickCta": "Allow access across networks",
-  "cloudAccount.availableToConnect": "From your account",
+  "cloudAccount.availableToConnect": "Other computers in your account",
   "cloudAccount.pairSignInTitle": "Already have a Ramulus Account?",
   "cloudAccount.pairSignInSub":
     "Sign in to connect your online computers in 1 click — or continue below with QR code, LAN, or invite.",
@@ -12249,6 +12287,8 @@ export const en: Record<keyof typeof zhCN, string> = {
   "builtin.skill.ramulus-workspace-ops.desc": "File change inspection, directory dispatch & Host-managed terminals",
   "builtin.skill.ramulus-history.title": "History search",
   "builtin.skill.ramulus-history.desc": "Read-only full-text search across past conversations in authorized workspaces",
+  "builtin.skill.ramulus-settings.title": "Workbench settings",
+  "builtin.skill.ramulus-settings.desc": "Check and adjust appearance, editor preferences and conversation settings",
   "builtin.skill.ramulus-library.title": "Library packages",
   "builtin.skill.ramulus-library.desc": "Inspect, validate, export & import Skills, Profiles and Suites",
   "builtin.skill.ramulus-core.title": "Core CLI & links",
@@ -12708,8 +12748,7 @@ export const en: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.testGuideAnnotation": "Look here — click-through guide works!",
   "computer.liveBar.testGuideSent": "Guide ring shown on screen for 3 seconds",
   "computer.liveTask.placeholder": "Ask about this window…",
-  "computer.liveTask.saved":
-    "Each request saves a protected image in this chat. Later requests may resend earlier images.",
+  "computer.liveTask.saved": "Each request saves a protected image in chat and may resend earlier images.",
   "computer.liveTask.pick": "Choose an Agent",
   "computer.liveTask.unsupported": "This Agent cannot receive images. Choose another Agent.",
   "computer.liveTask.update": "Update the Host to send Live instructions.",
@@ -12755,6 +12794,11 @@ export const en: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.tierRealtime": "Realtime",
   "computer.liveBar.state.idle": "Ready",
   "computer.liveBar.state.connecting": "Connecting",
+  "computer.liveBar.sharedControl": "Shared control",
+  "computer.liveBar.yourInput": "You’re active",
+  "computer.liveBar.resumeControl": "Resume sharing control",
+  "computer.liveBar.onlyMe": "Only me",
+  "computer.liveBar.sharedHint": "Click, scroll or type. Pause to let the Agent continue.",
   "computer.liveBar.state.sharing": "Sharing",
   "computer.liveBar.state.listening": "Listening",
   "computer.liveBar.state.speaking": "Speaking",

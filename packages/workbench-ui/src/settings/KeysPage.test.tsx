@@ -96,8 +96,15 @@ describe("Settings › Keyboard shortcuts", () => {
       expect(
         within(menu).getByRole("menuitem", { name: new RegExp(`浏览器.*${cmdO.replace(/[+]/g, "\\+")}`) }),
       ).toBeTruthy();
-      // 打开文件夹 was cleared when ⌘O moved to 浏览器
-      expect(within(menu).getByRole("menuitem", { name: "打开文件夹" }).textContent).toBe("打开文件夹");
+      expect(within(menu).queryByRole("menuitem", { name: /打开文件夹/ })).toBeNull();
+      fireEvent.keyDown(document, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+
+      // The sidebar's folder action lost its binding when the browser took it.
+      const projects = within(app.container.querySelector<HTMLElement>(".sb-proj-head")!);
+      fireEvent.click(projects.getByRole("button", { name: "新建" }));
+      const sidebarMenu = await screen.findByRole("menu");
+      expect(within(sidebarMenu).getByRole("menuitem", { name: "打开文件夹" }).textContent).toBe("打开文件夹");
       fireEvent.keyDown(document, { key: "Escape" });
       await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
 

@@ -19,6 +19,7 @@
 - [分层](architecture/layering.md) — 各层职责与依赖方向
 - [源码组织](architecture/source-organization.md) — 所有应用和包
 - [客户端](architecture/clients.md) — 基于同一契约的 Desktop、Mobile、Web/H5 和 CLI
+- [远程设备权限与受信设备模式](architecture/remote-device-access.md) — 设备权限设置、操作预览、通行密钥与撤销
 - [本机草稿与恢复](architecture/retire-draft-sync.md) — 本机编辑、离线投递与升级
 - [Host 稳定性、升级与恢复设计](architecture/host-continuity.md) — 减少失联、引导恢复、多 Host 连接切换与数据库安全迁移提案
 - [Host 执行层与进程连续性架构](architecture/host-execution-layer.md) — 原子 IPC 端点所有权、独立 PTY Execution Holder、多 Host/远端/多系统边界及后续路线图

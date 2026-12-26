@@ -852,7 +852,7 @@
   .tab .x::after {
     content: "";
     position: absolute;
-    inset: -10px -6px;
+    inset: -10px var(--tab-close-inset-x, -6px);
   }
 
   /* Switch: preserve crisp 34×20 visual knob (::after) while expanding hit area via ::before */
@@ -1319,7 +1319,7 @@
   .tab .x::after {
     content: "";
     position: absolute;
-    inset: -10px -6px;
+    inset: -10px var(--tab-close-inset-x, -6px);
   }
   .switch {
     position: relative;
@@ -2114,6 +2114,8 @@
   padding-bottom: 12px;
 }
 
+/* A direct footer sits outside the padded body. Keep the action buttons inside the sheet. */
+:root[data-corner-fit="off"] .dlg.is-mobile-sheet > .dlg-f,
 .dlg.is-mobile-sheet > .dlg-f {
   margin-inline: 0;
 }

@@ -5,6 +5,7 @@
 // - Workspace @file:line inline code peeks
 // - Composer collapsed paste & file selection snippet peeks
 // - Right Sidebar Changes mini-diff & Commits detail peeks
+
 import type { ChangeArea, FileDiff, ItemOf, WorkspaceCommit, WorkspaceCommitDetail } from "@ramulus/core";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatUserError } from "../errors.ts";
@@ -14,6 +15,7 @@ import { FileIcon, Icon } from "../icons.tsx";
 import { Markdown } from "../markdown.tsx";
 import { useHostResource } from "../model/use-host-resource.ts";
 import { HoverCardCopyBtn, type HoverCardRenderContext, HoverCardSection, HoverCardShell } from "../ui/HoverCard.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { writeClipboardText } from "./actions.tsx";
 import { InlineDiff } from "./InlineDiff.tsx";
 import { formatCompactDuration, formatHumanDuration, verbKey } from "./labels.ts";
@@ -34,6 +36,7 @@ import { formatImageBytes } from "./rich/image-format.ts";
 import type { SnippetDraftMaterial } from "./SnippetPopover.tsx";
 import type { ThreadActions } from "./Thread.tsx";
 import { ThreadIcon } from "./ThreadIcons.tsx";
+import { ToolOutputButton } from "./ToolOutputButton.tsx";
 import { useItemDetailHydration } from "./use-item-detail-hydration.ts";
 
 const SPILL_CHUNK_BYTES = 65_536;
@@ -553,19 +556,9 @@ function ToolPeekBody({ item: initialItem, actions, onExpandInline, ctx }: ToolP
           {showLoadMore ? (
             <div className="tool-out-more" style={{ padding: "6px 8px" }}>
               {outError ? <span className="inline-err">{outError}</span> : null}
-              <button
-                type="button"
-                className="btn xs ghost"
-                disabled={Boolean(fullOut?.loading)}
-                onClick={() => void loadFullOutput()}
-              >
-                {fullOut?.loading ? <span className="spin" /> : null}
-                {fullOut?.loading
-                  ? t("thread.loadingOutput")
-                  : t("thread.loadMoreOutput", {
-                      bytes: outputSize,
-                    })}
-              </button>
+              <ToolOutputButton pending={fullOut?.loading} onClick={() => void loadFullOutput()}>
+                {t("thread.loadMoreOutput", { bytes: outputSize })}
+              </ToolOutputButton>
             </div>
           ) : null}
         </HoverCardSection>
@@ -885,9 +878,8 @@ export const ChangeFileHoverPeek = memo(function ChangeFileHoverPeek({
       }
     >
       {resource.loading && !resource.data ? (
-        <div className="hcard-loading" role="status">
-          <span className="spin" />
-          <span>{t("changes.loading")}</span>
+        <div className="hcard-loading">
+          <SurfacePending variant="lines" labelKey="changes.loading" />
         </div>
       ) : fileDiff ? (
         <div className="hcard-sec">
@@ -961,9 +953,8 @@ export const CommitHoverPeek = memo(function CommitHoverPeek({
         </div>
       ) : null}
       {detail.loading && !detail.data ? (
-        <div className="hcard-loading" role="status">
-          <span className="spin" />
-          <span>{t("changes.loading")}</span>
+        <div className="hcard-loading">
+          <SurfacePending variant="lines" labelKey="changes.loading" />
         </div>
       ) : detail.data?.files.length ? (
         <HoverCardSection

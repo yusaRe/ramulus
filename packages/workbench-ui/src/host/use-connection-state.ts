@@ -25,6 +25,7 @@ import { activeKey as groupActiveKey } from "../state/layout.ts";
 import { useOutboxTotalCount } from "../state/outbox-store.ts";
 import { useUi } from "../state/ui-store.ts";
 import { usePageHidden, useWindowInactive } from "../workbench/use-now.ts";
+import { useHostLabels } from "./display-names.ts";
 import { type LocalHostControlView, useLocalHostControl } from "./use-local-host.ts";
 
 export const ACTIVE_RETRY_WINDOW_MS = 15_000;
@@ -306,10 +307,7 @@ export interface HostFleetSummary {
   unauthorized: number;
 }
 
-export function sourceDisplayName(source: HostSourceSummary | undefined): string {
-  if (!source) return "";
-  return source.alias?.trim() || source.name || "";
-}
+export { sourceDisplayName } from "./display-names.ts";
 
 export function computeHostFleetSummary(
   hostSources: readonly HostSourceSummary[] | undefined,
@@ -334,6 +332,17 @@ export function computeHostFleetSummary(
     degraded: fallbackConnection !== "live" && fallbackConnection !== "unauthorized" ? 1 : 0,
     paused: 0,
     unauthorized: fallbackConnection === "unauthorized" ? 1 : 0,
+  };
+}
+
+export function missingLanRoute(source: HostSourceSummary, t: T) {
+  if (source.local || source.paths.includes("lan") || source.path === "lan") return null;
+  if (source.lanAccess === "not_granted") {
+    return { status: t("host.detail.lanNotGranted"), hint: t("host.detail.lanPair") };
+  }
+  return {
+    status: t(source.lanAccess === "disabled" ? "host.detail.lanOff" : "host.detail.routeMissing"),
+    hint: t("host.detail.lanRefresh"),
   };
 }
 
@@ -444,12 +453,14 @@ export function classifyConnectionPhase(input: ClassifyConnectionInput): Connect
     return "unauthorized";
   }
 
-  if (!online && (isRemoteDisplay || !isLoopbackHost)) {
-    return "device_offline";
-  }
-
+  // A WebView can report no internet while this Host's LAN or VPN stream is live.
+  // Use only the active source, just like its row in the connection popover.
   if (displayConn === "live") {
     return "live";
+  }
+
+  if (!online && (isRemoteDisplay || !isLoopbackHost)) {
+    return "device_offline";
   }
 
   if (displayConn === "offline") {
@@ -619,9 +630,11 @@ function useActiveHostSource(): {
   const connectionError = useHostTree((s) => s.connectionError);
   const hostName = useHostTree((s) => s.host?.name ?? "");
   const hostSources = useHostTree((s) => s.hostSources);
+  // Changing a draft target updates only the UI store. The tab key and Host tree stay unchanged.
+  const draftWorkspace = useUi((s) => (key?.startsWith("new:") ? s.comp[key]?.workspaceId : undefined));
   const activeWsId = useHostTree((s) => {
     const dest = api.dests[destId];
-    return (key && dest.tabs?.wsOf?.(key, s, api.ui.getState())) || ws;
+    return draftWorkspace || (key && dest.tabs?.wsOf?.(key, s, api.ui.getState())) || ws;
   });
   const compSession = useHostTree((s) =>
     compSessionId ? (s.computerSessions?.find((x) => x.id === compSessionId) ?? null) : null,
@@ -698,6 +711,7 @@ export function useConnectionOverview(): ConnectionOverview {
   const t = useT();
   const locale = useLocale();
   const online = useOnlineStatus();
+  const labels = useHostLabels();
   const { activeSource, hostSources, connection, connectionError, hostName } = useActiveHostSource();
   const storeSyncWarnings = useHostTree((s) => s.syncWarnings);
   const hasCachedContent = useHostTree((s) => s.workspaces.length > 0 || s.agents.length > 0);
@@ -705,8 +719,7 @@ export function useConnectionOverview(): ConnectionOverview {
   const pendingOutboxCount = useOutboxTotalCount();
   const isRemoteOnly = isRemoteOnlyPlatform(api.platform);
 
-  const enabledHostCount = useMemo(() => hostSources?.filter((s) => s.enabled).length ?? 0, [hostSources]);
-  const isMultiHost = enabledHostCount > 1;
+  const isMultiHost = labels.multiple;
   const isRemoteActive = !!activeSource && !activeSource.local;
   // A sibling outage belongs to that machine's row, never to the active workspace.
   const displaySource = activeSource;
@@ -827,7 +840,7 @@ export function useConnectionOverview(): ConnectionOverview {
   const displayName =
     phase === "no_host"
       ? t("conn.noHost")
-      : sourceDisplayName(displaySource) ||
+      : labels.name(displaySource) ||
         (displaySource?.local === false ? displaySource.key : hostName || t("host.localService"));
 
   const fleetSummary = useMemo(() => computeHostFleetSummary(hostSources, connection), [connection, hostSources]);

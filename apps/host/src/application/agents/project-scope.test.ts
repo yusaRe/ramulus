@@ -8,6 +8,7 @@ import {
   type ComputerSession,
   type HostEvent,
   Routes,
+  SettingsRoutes,
   type Snapshot,
 } from "@ramulus/core";
 import { afterEach, describe, expect, it } from "vitest";
@@ -410,6 +411,31 @@ describe("Agent & Companion project scope convergence (Option B)", () => {
       host.repo.saveAgent({ ...fencedAgent, scopeFence: { kind: "spec", specId: "sp-test", allowCodeWrite: false } }),
     );
     const fencedPrincipal = host.agentAccess.principalForAgent(fencedId)!;
+    for (const [method, route] of [
+      ["POST", SettingsRoutes.query],
+      ["GET", Routes.launchResolution],
+      ["GET", Routes.libraryResolution],
+      ["GET", Routes.agentConfig(fencedId)],
+    ] as const) {
+      expect(host.agentAccess.allowsRoute(fencedPrincipal, method, route)).toBe(false);
+    }
+    for (const command of [
+      {
+        type: "settings.apply",
+        query: {
+          action: "set",
+          items: [{ key: "appearance.mode", value: "dark" }],
+          target: "current",
+          version: "test",
+        },
+      },
+      { type: "agent.configure", agentId: fencedId, model: null, effort: null, permissionMode: "auto" },
+      { type: "agent.switchExecutor", agentId: fencedId, executor: "claude" },
+    ])
+      expect(
+        host.agentAccess.checkCommand(fencedPrincipal, Command.parse({ ...command, commandId: "fenced-settings" }))
+          ?.code,
+      ).toBe("agent_scope_forbidden");
     expect(host.agentAccess.projectVisible(fencedPrincipal, project2Id)).toBe(false);
     expect(host.agentAccess.workspaceVisible(fencedPrincipal, ws2Id)).toBe(false);
     expect(
@@ -652,6 +678,24 @@ describe("Agent & Companion project scope convergence (Option B)", () => {
       role: "main",
       workspaceGrants: [],
     });
+
+    expect(host.agentAccess.allowsCompanionRoute(roDefaultPrincipal, "POST", SettingsRoutes.query)).toBe(false);
+    expect(host.agentAccess.allowsCompanionRoute(roDefaultPrincipal, "GET", SettingsRoutes.list)).toBe(false);
+    expect(
+      host.agentAccess.checkCompanionCommand(
+        roDefaultPrincipal,
+        Command.parse({
+          type: "settings.apply",
+          commandId: "companion-settings",
+          query: {
+            target: "current",
+            action: "set",
+            version: "old",
+            items: [{ key: "appearance.mode", value: "dark" }],
+          },
+        }),
+      ),
+    ).not.toBeNull();
 
     // Under default readonly_all, project.create / rename / workspace.add are denied
     expect(

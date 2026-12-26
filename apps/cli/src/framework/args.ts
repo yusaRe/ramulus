@@ -1,5 +1,6 @@
 // Deterministic CLI argument parser, duration parser, and file/stdin payload reader.
 import { readFileSync } from "node:fs";
+import { cliText } from "../i18n.ts";
 import { CliError, EXIT_USAGE } from "./envelope.ts";
 
 export interface ParsedArgs {
@@ -8,6 +9,34 @@ export interface ParsedArgs {
 }
 
 const VALUE_FLAGS = new Set([
+  "graph-launch",
+  "builtins",
+  "account-input",
+  "if-version",
+  "member",
+  "pool",
+  "surface",
+  "memory",
+  "learn",
+  "forget-workspace",
+  "domain",
+  "search",
+  "if-revision",
+  "action",
+  "hash",
+  "account",
+  "pin",
+  "compare-agent",
+  "flow-id",
+  "from-agent",
+  "mirror",
+  "method",
+  "resume",
+  "email",
+  "region",
+  "base-url",
+  "account-id",
+  "workspace-account",
   "output-version",
   "host",
   "hosts",
@@ -377,6 +406,9 @@ export function parseArgv(argv: readonly string[], options?: ParseArgvOptions): 
   };
   const takesValue = (key: string): boolean => {
     if (options?.booleanFlags?.has(key)) return false;
+    // Keep --fast as a switch for creation. Configuration needs explicit on/off.
+    if (key === "fast" && positionals[0] === "agent" && ["configure", "defaults"].includes(positionals[1] ?? ""))
+      return true;
     return Boolean(options?.valueFlags?.has(key) || VALUE_FLAGS.has(key));
   };
   const isKnownFlagToken = (tok: string): boolean => {
@@ -525,11 +557,11 @@ export function readJsonInput(parsed: ParsedArgs, flagNames: readonly string[] =
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
     try {
       return JSON.parse(trimmed);
-    } catch (err) {
+    } catch {
       throw new CliError({
         exitCode: EXIT_USAGE,
         code: "invalid_json_input",
-        message: `Invalid inline JSON in --input: ${err instanceof Error ? err.message : String(err)}`,
+        message: cliText("Invalid inline JSON in --input", "--input 中的 JSON 格式无效"),
       });
     }
   }
@@ -554,11 +586,11 @@ export function readJsonInput(parsed: ParsedArgs, flagNames: readonly string[] =
   }
   try {
     return JSON.parse(raw);
-  } catch (err) {
+  } catch {
     throw new CliError({
       exitCode: EXIT_USAGE,
       code: "invalid_json_input",
-      message: `Invalid JSON in --input ${inputVal}: ${err instanceof Error ? err.message : String(err)}`,
+      message: cliText("Invalid JSON in --input", "--input 中的 JSON 格式无效"),
     });
   }
 }

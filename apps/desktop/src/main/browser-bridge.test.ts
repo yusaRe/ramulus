@@ -12,6 +12,7 @@ interface FakeWindowRecord {
   width: number;
   height: number;
   destroyCalls: number;
+  paintWhenInitiallyHidden: boolean;
   initialBackgroundThrottling: boolean | undefined;
   backgroundThrottling: boolean;
   throttlingHistory: boolean[];
@@ -26,6 +27,7 @@ const mockState = vi.hoisted(() => {
   let hangDebuggerBeforeNav = true;
   let hangDebuggerAlways = false;
   let blockLoadUrl: ((url: string) => Promise<void>) | null = null;
+  let repaint: (() => Promise<void>) | null = null;
   const webRequestCounters = {
     onBeforeRequest: 0,
     onSendHeaders: 0,
@@ -170,12 +172,13 @@ const mockState = vi.hoisted(() => {
       this.rec.insertedTexts.push(text);
     }
 
-    async capturePage(): Promise<{
+    async capturePage(rect?: { width: number; height: number }): Promise<{
       getSize: () => { width: number; height: number };
       resize: (opts: { width?: number; height?: number }) => unknown;
       toJPEG: () => Buffer;
       toPNG: () => Buffer;
     }> {
+      this.rec.events.push(rect ? `readback:${rect.width}x${rect.height}` : "capturePage");
       const makeImg = (w: number, h: number) => ({
         getSize: () => ({ width: w, height: h }),
         resize: (opts: { width?: number; height?: number }) => {
@@ -191,6 +194,10 @@ const mockState = vi.hoisted(() => {
     async executeJavaScriptInIsolatedWorld(_worldId: number, scripts: Array<{ code: string }>): Promise<unknown> {
       const code = scripts[0]?.code ?? "";
       this.rec.events.push("executeJavaScriptInIsolatedWorld");
+      if (code.includes("requestAnimationFrame")) {
+        this.rec.events.push("repaint");
+        await repaint?.();
+      }
       const m = /colorScheme = "([^"]*)"/.exec(code);
       if (m) this.rec.colorSchemeFallback = m[1] ?? "";
       return null;
@@ -201,7 +208,14 @@ const mockState = vi.hoisted(() => {
     readonly webContents: FakeWebContents;
     private readonly rec: FakeWindowRecord;
 
-    constructor(opts: { width?: number; height?: number; webPreferences?: { backgroundThrottling?: boolean } } = {}) {
+    constructor(
+      opts: {
+        width?: number;
+        height?: number;
+        paintWhenInitiallyHidden?: boolean;
+        webPreferences?: { backgroundThrottling?: boolean };
+      } = {},
+    ) {
       super();
       const initialThrottling = opts.webPreferences?.backgroundThrottling;
       const rec: FakeWindowRecord = {
@@ -216,6 +230,7 @@ const mockState = vi.hoisted(() => {
         width: opts.width ?? 1280,
         height: opts.height ?? 800,
         destroyCalls: 0,
+        paintWhenInitiallyHidden: opts.paintWhenInitiallyHidden ?? true,
         initialBackgroundThrottling: initialThrottling,
         backgroundThrottling: initialThrottling ?? true,
         throttlingHistory: [],
@@ -256,8 +271,12 @@ const mockState = vi.hoisted(() => {
       hangDebuggerBeforeNav = true;
       hangDebuggerAlways = false;
       blockLoadUrl = null;
+      repaint = null;
       webRequestCounters.onBeforeRequest = 0;
       webRequestCounters.onSendHeaders = 0;
+    },
+    onRepaint(callback: () => Promise<void>) {
+      repaint = callback;
     },
     setHangDebuggerAlways(v: boolean) {
       hangDebuggerAlways = v;
@@ -341,6 +360,7 @@ describe("Desktop Browser Live Bridge", () => {
     expect(blankIdx).toBeGreaterThanOrEqual(0);
     expect(emuIdx).toBeGreaterThan(blankIdx);
     expect(targetIdx).toBeGreaterThan(emuIdx);
+    expect(rec!.events.some((event) => event.startsWith("readback:"))).toBe(false);
     // Re-applied after target navigation settles to survive cross-process renderer swaps.
     expect(rec!.events.lastIndexOf("debugger.sendCommand:Emulation.setEmulatedMedia")).toBeGreaterThan(targetIdx);
     expect(rec!.emulatedFeatures).toEqual([{ name: "prefers-color-scheme", value: "light" }]);
@@ -491,6 +511,7 @@ describe("Desktop Browser Live Bridge", () => {
     });
     expect(res.status).toBe(200);
     const rec = mockState.windows[0]!;
+    expect(rec.paintWhenInitiallyHidden).toBe(false);
     expect(rec.initialBackgroundThrottling).toBe(true);
     // Unthrottled while /session/ensure ran.
     expect(rec.throttlingHistory[0]).toBe(false);
@@ -508,6 +529,44 @@ describe("Desktop Browser Live Bridge", () => {
     expect(rec.throttlingHistory.filter((v) => v === false).length).toBeGreaterThanOrEqual(2);
     await new Promise((r) => setTimeout(r, 60));
     expect(rec.backgroundThrottling).toBe(true);
+  });
+
+  it("shares the first repaint on wake and falls back to native capture across navigation", async () => {
+    activeBridge = await startDesktopBrowserBridge({ getBoundGuest: () => null, offscreenActiveCooldownMs: 100 });
+    const body = { sessionId: "br-resume", url: "http://127.0.0.1:54262/app" };
+    await postBridge(activeBridge, "/session/ensure", body);
+    const rec = mockState.windows[0]!;
+    await vi.waitFor(() => expect(rec.backgroundThrottling).toBe(true));
+
+    let paint!: () => void;
+    const frame = new Promise<void>((resolve) => {
+      paint = resolve;
+    });
+    mockState.onRepaint(() => frame);
+    const shot = postBridge(activeBridge, "/session/screenshot", body);
+    await vi.waitFor(() => expect(rec.events).toContain("repaint"));
+    const nextShot = postBridge(activeBridge, "/session/screenshot", body);
+    await vi.waitFor(() => expect(rec.throttlingHistory.slice(-2)).toEqual([false, false]));
+    expect(rec.backgroundThrottling).toBe(false);
+    expect(rec.events.filter((event) => event.startsWith("readback:"))).toEqual(["readback:1x1"]);
+    expect(rec.events).not.toContain("capturePage");
+    paint();
+    expect((await shot).status).toBe(200);
+    expect((await nextShot).status).toBe(200);
+    expect(rec.events.filter((e) => e === "repaint" || e === "capturePage")).toEqual([
+      "repaint",
+      "capturePage",
+      "capturePage",
+    ]);
+
+    await vi.waitFor(() => expect(rec.backgroundThrottling).toBe(true));
+    mockState.onRepaint(async () => {
+      throw new Error("Execution context destroyed");
+    });
+    const snapshot = await postBridge(activeBridge, "/session/snapshot", { ...body, screenshot: "jpeg" });
+    expect(snapshot.status).toBe(200);
+    expect(rec.events.filter((event) => event === "repaint")).toHaveLength(2);
+    expect(rec.events.at(-1)).toBe("capturePage");
   });
 
   it("uses non-blocking onSendHeaders (never blocking onBeforeRequest), supports native /session/input, and downscales + hashes /session/screenshot", async () => {

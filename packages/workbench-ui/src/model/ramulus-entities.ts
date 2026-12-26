@@ -36,11 +36,11 @@ import {
   type WorktreeOperation,
 } from "@ramulus/core";
 import { resolveLocalePreference, translateLoaded } from "@ramulus/i18n/runtime";
-import { useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { use, useCallback, useContext, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { agentLogo } from "../assets.ts";
 import { useHistoryUi } from "../destinations/history/store.ts";
 import { HostContext } from "../host.tsx";
-import { useTabHidden } from "../shell/context.ts";
+import { TabVisibilityContext, useTabHidden } from "../shell/context.ts";
 import type { InlineTokenIconKind } from "../workbench/inline-token-icons.tsx";
 import { fileLocationSuffix } from "./file-reference.ts";
 import {
@@ -194,14 +194,12 @@ export const DRAFT_URI_RE = new RegExp(
   "gi",
 );
 
-/** Shared prose regex matching Ramulus URIs, explicit session keys, prefixed entity IDs, and native session IDs. */
-export const PROSE_RAMULUS_TOKEN_RE = new RegExp(
+const PROSE_TOKEN_RE = new RegExp(
   [
     `ramulus:\\/\\/${URI_TAIL}`,
     `artifact:${URI_TAIL}`,
     "(?:native|ramulus):[A-Za-z0-9._~:%\\/-]+",
     `(?:custom:[A-Za-z0-9._-]+|(?:${KNOWN_EXEC_PATTERN})):[A-Za-z0-9._:\\/-]+`,
-    "@?[A-Za-z0-9_%-]+~[A-Za-z0-9._%-]+",
     `@?(?:${DASH_ENTITY_PREFIXES})-[A-Za-z0-9._-]+`,
     `@?(?:${UNDERSCORE_ENTITY_PREFIXES})_[A-Za-z0-9._-]+`,
     "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
@@ -210,10 +208,51 @@ export const PROSE_RAMULUS_TOKEN_RE = new RegExp(
   "gi",
 );
 
+// Scan each possible Host prefix as one run. An optional suffix lets us
+// skip a long word without trying to match it again from every character.
+export function* proseTokenMatches(text: string): Generator<RegExpExecArray> {
+  if (!text.includes("~")) {
+    yield* text.matchAll(PROSE_TOKEN_RE);
+    return;
+  }
+  const plain = new RegExp(PROSE_TOKEN_RE);
+  const scopes = /@?[A-Za-z0-9_%-]+(~[A-Za-z0-9._%-]+)?/g;
+  function nextScope() {
+    let match = scopes.exec(text);
+    while (match && !match[1]) match = scopes.exec(text);
+    return match;
+  }
+
+  // Prefer a scoped ID over a bare ID at the same position. A URI may
+  // itself contain a scope, so resume overlapping scans at the token end.
+  let token = plain.exec(text);
+  let scoped = nextScope();
+  while (token || scoped) {
+    const match = scoped && (!token || scoped.index <= token.index) ? scoped : token;
+    if (!match) break;
+    yield match;
+    const end = match.index + match[0].length;
+    if (token && token.index < end) {
+      plain.lastIndex = end;
+      token = plain.exec(text);
+    }
+    if (scoped && scoped.index < end) {
+      scopes.lastIndex = end;
+      scoped = nextScope();
+    }
+  }
+}
+
 const INLINE_BACKTICK_TOKEN_RE = /`[ \t]*([^`\r\n\t\s]{3,320})[ \t]*`/g;
 const INLINE_HTML_CODE_TOKEN_RE = /<code>[ \t]*([^<\r\n\t\s]{3,320})[ \t]*<\/code>/gi;
 const EMPTY_CANDIDATES: readonly string[] = Object.freeze([]);
-const TRAILING_PUNCT_RE = /[.,;:!?)\]'"。，；：！？）】》」』、]+$/;
+
+/** Keep sentence punctuation outside the link in both discovery and rendering. */
+export function trimEntityPunctuation(value: string): string {
+  let end = value.length;
+  while (end > 0 && /[.,;:!?)\]'"。，；：！？）】》」』、]/.test(value.charAt(end - 1))) end--;
+  return value.slice(0, end);
+}
 
 function decodeSimpleEntities(raw: string): string {
   if (!raw.includes("&")) return raw;
@@ -253,16 +292,13 @@ export function extractRamulusEntityCandidates(raw: string | null | undefined): 
 
   const seen = new Set<string>();
   const add = (value: string) => {
-    const cleaned = decodeSimpleEntities(value).trim().replace(TRAILING_PUNCT_RE, "");
+    const cleaned = trimEntityPunctuation(decodeSimpleEntities(value).trim());
     if (cleaned.length >= 3 && cleaned.length <= 320 && !/[\r\n\t\s]/.test(cleaned)) {
       seen.add(cleaned);
     }
   };
 
-  PROSE_RAMULUS_TOKEN_RE.lastIndex = 0;
-  for (let m = PROSE_RAMULUS_TOKEN_RE.exec(raw); m !== null; m = PROSE_RAMULUS_TOKEN_RE.exec(raw)) {
-    add(m[0]);
-  }
+  for (const match of proseTokenMatches(raw)) add(match[0]);
   if (raw.includes("`")) {
     INLINE_BACKTICK_TOKEN_RE.lastIndex = 0;
     for (let m = INLINE_BACKTICK_TOKEN_RE.exec(raw); m !== null; m = INLINE_BACKTICK_TOKEN_RE.exec(raw)) {
@@ -755,6 +791,39 @@ export function useOptionalRamulusEntityIndex(): RamulusEntityIndex {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 
+// No candidate crosses a line break. Retain completed lines and replace
+// the unfinished line on every append so partial IDs never accumulate.
+export function createEntityCandidateScanner() {
+  let source = "";
+  let offset = 0;
+  let settled: readonly string[] = EMPTY_CANDIDATES;
+  let tail: readonly string[] = EMPTY_CANDIDATES;
+  let result: readonly string[] = EMPTY_CANDIDATES;
+  return (text: string) => {
+    if (source === text) return result;
+    const previous = settled;
+    if (!text.startsWith(source)) {
+      offset = 0;
+      settled = EMPTY_CANDIDATES;
+    }
+    source = text;
+    const boundary = text.lastIndexOf("\n") + 1;
+    if (boundary > offset) {
+      const added = extractRamulusEntityCandidates(text.slice(offset, boundary));
+      if (added.length) settled = settled.length ? [...new Set([...settled, ...added])] : added;
+      offset = boundary;
+    }
+    const next = extractRamulusEntityCandidates(text.slice(offset));
+    if (next.length === 0) {
+      result = settled;
+    } else if (previous !== settled || next.length !== tail.length || next.some((id, i) => id !== tail[i])) {
+      result = settled.length ? [...new Set([...settled, ...next])] : next;
+    }
+    tail = next;
+    return result;
+  };
+}
+
 /**
  * Scoped entity-index hook for Markdown / Document renderers.
  * - Subscribes to ZERO stores when `explicitEntityIndex` is supplied or the text has zero entity/URI candidates.
@@ -765,53 +834,24 @@ export function useScopedRamulusEntityIndex(
   textOrCandidates: string | readonly string[] | null | undefined,
   explicitEntityIndex?: RamulusEntityIndex | null,
 ): RamulusEntityIndex {
-  const store = useContext(HostContext);
-  const hidden = useTabHidden();
-  const incrementalScanRef = useRef<{
-    source: string;
-    candidates: readonly string[];
-    seen: Set<string>;
-  } | null>(null);
+  const scan = useRef<ReturnType<typeof createEntityCandidateScanner> | null>(null);
   const candidates = useMemo(() => {
     if (explicitEntityIndex !== undefined) {
-      incrementalScanRef.current = null;
+      scan.current = null;
       return EMPTY_CANDIDATES;
     }
     if (typeof textOrCandidates !== "string") {
-      incrementalScanRef.current = null;
+      scan.current = null;
       return textOrCandidates ?? EMPTY_CANDIDATES;
     }
-    const prev = incrementalScanRef.current;
-    // Incremental O(1)-per-frame candidate scan during streaming appends: only scan the new tail
-    // plus a 360-char overlap (> 320-char max candidate length) and keep the array reference stable
-    // when no new entity candidates appear.
-    if (prev && textOrCandidates.length >= prev.source.length && textOrCandidates.startsWith(prev.source)) {
-      if (textOrCandidates.length === prev.source.length) return prev.candidates;
-      const overlapStart = Math.max(0, prev.source.length - 360);
-      const tailCandidates = extractRamulusEntityCandidates(textOrCandidates.slice(overlapStart));
-      let added = false;
-      for (let i = 0; i < tailCandidates.length; i++) {
-        const c = tailCandidates[i] as string;
-        if (!prev.seen.has(c)) {
-          prev.seen.add(c);
-          added = true;
-        }
-      }
-      prev.source = textOrCandidates;
-      if (added) {
-        prev.candidates = [...prev.seen];
-      }
-      return prev.candidates;
-    }
-    const fresh = extractRamulusEntityCandidates(textOrCandidates);
-    incrementalScanRef.current = {
-      source: textOrCandidates,
-      candidates: fresh,
-      seen: new Set(fresh),
-    };
-    return fresh;
+    scan.current ??= createEntityCandidateScanner();
+    return scan.current(textOrCandidates);
   }, [explicitEntityIndex, textOrCandidates]);
-  const active = explicitEntityIndex === undefined && candidates.length > 0;
+  const active = candidates.length > 0;
+  // A plain message has no entity subscriptions to pause. Reading the
+  // context unconditionally would still render it on every tab switch.
+  const store = active ? use(HostContext) : null;
+  const hidden = active && use(TabVisibilityContext);
   const needsDeferredSlice = useMemo(() => {
     if (!active) return false;
     for (let i = 0; i < candidates.length; i++) {
@@ -831,7 +871,8 @@ export function useScopedRamulusEntityIndex(
   const cacheRef = useRef<{
     store: typeof store;
     candidates: readonly string[];
-    fullIndex: RamulusEntityIndex | null;
+    // An unresolved code span should not keep a retired Host index alive.
+    fullIndex: WeakRef<RamulusEntityIndex>;
     scopedSig: string;
     result: RamulusEntityIndex;
   } | null>(null);
@@ -864,11 +905,9 @@ export function useScopedRamulusEntityIndex(
   );
 
   const getSnapshot = useCallback(() => {
-    if (explicitEntityIndex !== undefined) {
+    if (explicitEntityIndex !== undefined || candidates.length === 0) {
+      cacheRef.current = null;
       return explicitEntityIndex ?? EMPTY_ENTITY_INDEX;
-    }
-    if (candidates.length === 0) {
-      return EMPTY_ENTITY_INDEX;
     }
     const prev = cacheRef.current;
     if (hidden && prev && prev.store === store && prev.candidates === candidates) {
@@ -877,20 +916,26 @@ export function useScopedRamulusEntityIndex(
     const hostState = store && typeof store.getState === "function" ? store.getState() : null;
     const knownSessions = useHistoryUi.getState().knownSessions;
     const fullIndex = getCachedIndexForHostState(hostState, knownSessions);
-    if (prev && prev.store === store && prev.candidates === candidates && prev.fullIndex === fullIndex) {
+    if (prev && prev.store === store && prev.candidates === candidates && prev.fullIndex.deref() === fullIndex) {
       return prev.result;
     }
     const scopedSig = computeScopedEntitySignature(candidates, fullIndex);
     if (!scopedSig) {
-      cacheRef.current = { store, candidates, fullIndex, scopedSig: "", result: EMPTY_ENTITY_INDEX };
+      cacheRef.current = {
+        store,
+        candidates,
+        fullIndex: new WeakRef(fullIndex),
+        scopedSig: "",
+        result: EMPTY_ENTITY_INDEX,
+      };
       return EMPTY_ENTITY_INDEX;
     }
     if (prev && prev.store === store && prev.candidates === candidates && prev.scopedSig === scopedSig) {
-      prev.fullIndex = fullIndex;
+      prev.fullIndex = new WeakRef(fullIndex);
       return prev.result;
     }
     const result: RamulusEntityIndex = { ...fullIndex, tag: scopedSig };
-    cacheRef.current = { store, candidates, fullIndex, scopedSig, result };
+    cacheRef.current = { store, candidates, fullIndex: new WeakRef(fullIndex), scopedSig, result };
     return result;
   }, [candidates, explicitEntityIndex, hidden, store]);
 

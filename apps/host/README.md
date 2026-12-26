@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+[Trusted device management](../../docs/en/architecture/remote-device-access.md) — The Host checks the active device grant and target again before committing a trusted operation. The vault holds public credentials and bounded audit records. Restart with `RAMULUS_DEVICE_MANAGEMENT=0` to disable trusted management while preserving pairings.
+
 On authenticated, unmetered Relay sessions with traversal enabled, a suffix GET for an eligible attachment or workspace preview can request `Want-Repr-Digest: sha-256=10`. The Host returns the complete file's [RFC 9530 representation digest](https://www.rfc-editor.org/rfc/rfc9530#section-3). Attachments use their stored hash. Workspace previews read the authorized file handle in 64 KiB chunks on demand and recheck its metadata and the grant before sending the response. Ordinary reads incur no extra file scan.
 
 A Node Host can advertise smaller upload credit batches in its authenticated WebSocket identity reply. For each file stream that requests them, the Host samples Relay metering when opening the request body. Metered links, unavailable policy and older clients retain ordinary credits. File size limits, authorization, revocation and storage validation still apply.
@@ -134,6 +136,8 @@ For a login shared with Desktop, the Host serializes session renewal and keeps t
 
 Once Tailscale HTTPS is configured, connected account devices learn the address on their next authenticated route check. For an older invitation that omitted Tailscale, open **Device pairing › Authorized devices › Edit permissions**, enable **Use Tailscale HTTPS** and save. This updates the existing grant without changing its credential, expiry or workspace scope. It does not start Serve. Both ends must support address updates.
 
+Devices with LAN permission can refresh addresses over an existing Tailscale or Relay session. The Host signs the current LAN addresses on authenticated route checks. While an enabled listener is waiting for an address, the Host omits the update. Disabling LAN with no configured origin sends a signed withdrawal. If an older invitation omitted LAN, enable **Allow LAN connections**, create a fresh invitation with a LAN address and use **Re-pair / Update routes** on the device.
+
 A new Host starts with Relay off. When the user confirms cross-network access during phone pairing or account setup, the Host can register with the official Relay. It checks the stored choice before registration and again before saving credentials. Explicit opt-outs, prior settings without a choice marker, self-hosted endpoints and environment overrides prevent automatic enrollment. To change a saved choice, use Remote access.
 
 To offer Relay, either point the Host at a stateless auto-provisioning [Relay service](../relay/README.md) (`POST /api/host/remote-access/relay/provision` or Settings › Host / `ramulus host relay --provision`), or provision static credentials via `RAMULUS_RELAY_URL`, `RAMULUS_RELAY_REGISTRATION_TOKEN` and `RAMULUS_RELAY_ACCESS_TOKEN`. A self-hosted regional pilot can add comma-separated Relay origins through `RAMULUS_RELAY_ADDITIONAL_URLS` when those Relay instances share the same credentials. A Relay-enabled invitation includes the public Noise identity and the access token for each route; when the Relay also serves `@ramulus/web`, the invitation can be shared as a universal `https://<relay>/invite#<payload>` QR link for zero-install phone browsers and the Mobile App alike. The registration token stays on the Host. Keep each token private and distinct.
@@ -191,6 +195,8 @@ New Companion avatar uploads without explicit framing use subject isolation. The
 Browser status refreshes executable detection after a local installation or removal. New sessions retry a previous miss. Active sessions keep their running browser. The [standalone Linux launcher](../../scripts/npm/host/README.md) shares this discovery code for its setup check. Inside its virtual desktop, Chromium installed through Snap uses the systemd user bus to register the browser process when the bus is available. Other desktop applications keep their private session bus.
 
 The [Browser video sender](src/browser/video.ts) can upgrade motion on a private direct connection to WebRTC. It uses the Host's `ffmpeg` executable with `libvpx` when available on `PATH`. The ticketed socket owns the video lifetime, viewport and input. Unsupported configurations continue receiving JPEG. No additional signaling endpoint or public ICE server is required.
+
+The Host forwards each Browser viewer’s refresh rate to its own Desktop stream. The private Browser encoder starts at up to 60 FPS. A receiver can report 60, 90 or 120 Hz in `rtc_playing`. The sender limits outstanding JPEGs to three, including writes already accepted by the operating system. RTP timestamps follow input times so fluctuations in encoding time do not change playback timing.
 
 The Host accepts `tasks.updated` only from the current native session. Active task IDs survive the end of a turn and prevent idle session eviction. Closing or replacing the session, forking the Agent or recovering the Host clears this projection without asserting the outcome of an external process.
 
@@ -332,7 +338,9 @@ Computer media validates the current device grant and session before consuming a
 
 The Host registers versioned Agent and Computer extensions in its composition root. Across macOS, Windows and Linux, the built-in Ramulus Computer extension (`id: "computer"`) connects to Desktop's embedded `ramulus-computer` daemon socket (`RAMULUS_COMPUTER_SOCKET`) or resolves `RAMULUS_COMPUTER_BIN` / the workspace-built `native/computer` binary / the matching command on PATH (`ramulus-computer-nightly` for Nightly, `ramulus-computer` for Stable and Beta), serving the Window Viewer to authenticated local operators. See [Host extensions](../../docs/en/architecture/host-extensions.md) and [Ramulus Computer Control](../../docs/en/architecture/computer-control.md).
 
-Raw Computer input is accepted only from the actor holding the current lease for that session. Human controllers pass the lease ID from their explicit request to take control. Authorized Agent input without a lease ID acquires one through the existing Host policy.
+Raw Computer input is accepted only from the actor holding the current lease for that session. Human controllers pass the lease ID returned by the Host. Authorized Agent input without a lease ID acquires one through the existing Host policy.
+
+In Live Act, a human Viewer can request temporary input with `POST /api/computer/sessions/:id/lease?liveGesture=1`. This takes priority over Agent input and ends on release, disconnect or expiry. Viewers cannot renew a temporary lease into an explicit takeover. A pending handoff, approval, pause or existing human lease blocks the request. Physical preemption carrying a lease ID applies only to the matching controller. Global stop notifications remain global.
 
 Computer sessions bind to existing targets. The Host never allocates a screen, moves a window on session open, or restores an unavailable target onto another display. See [target selection and upgrades](../../docs/en/architecture/computer-control.md#target-selection-and-upgrades).
 
@@ -441,6 +449,8 @@ Opening a draft, returning to the app or opening Agent selection can request `PO
 
 A visible selection can request `POST /api/executors/:id/refresh?auto=1`. The Host checks current readiness and prioritizes a missing, failed, provisional or expired catalog. The first selection can bypass a negative startup or registration result. Repeated automatic attempts share a one-minute cooldown. Registration, software changes, default account changes and selection allow one additional check after five seconds if the catalog is still empty or failed and the Host is idle. A manual refresh bypasses the cooldown.
 
+Concurrent authentication failures for the same default account mark the executor as needing sign-in immediately and share one pending or active check. These checks and the five-second catalog follow-ups use the same adaptive probe budget as discovery. A pending sign-in check takes the next free slot ahead of optional catalog work. Waiting for a slot does not consume the native probe timeout. The Host skips optional catalog follow-ups during interactive turns and discards queued checks when the installation, account or observed state changes. A targeted manual refresh can still start immediately.
+
 For the default Antigravity account on macOS, startup and installation checks defer native model discovery until selection or manual refresh. The Host skips automatic retries and effort prewarming for this account. Passive usage reads reuse existing quota data. An explicit usage refresh can request fresh limits.
 
 The catalog endpoint accepts `?executor=<id>` and shares the snapshot cache budget. A digest of the complete options invalidates compact snapshots and catalog responses even when the count is unchanged. A targeted refresh returns the Host event sequence with its result.
@@ -471,3 +481,27 @@ The Host execution layer (`src/workspace/pty-holder-daemon.ts`, `src/agents/agen
 - Workspace dependencies: `@ramulus/core`, `@ramulus/client`, `@ramulus/agents`, `@ramulus/profile`, `@ramulus/spec`, `@ramulus/extensions`, `@ramulus/host-service`, `@ramulus/i18n`, `@ramulus/mcp-client`, `@ramulus/companion`, `@ramulus/relay-transport`
 
 [Source organization](../../docs/en/architecture/source-organization.md) · [Layering](../../docs/en/architecture/layering.md)
+
+## Workbench configuration
+
+The Workbench checks the live grant again after confirmation for history deletion, preference transfer, reset and manual sync. Even when a full browser history retains the same number of records, a new visit invalidates the previous review. A browser that refuses an installation prompt returns the manual installation entry.
+
+An exhausted account pool stops native launches and discovery, including requests outside a conversation. A pending probe cannot apply a previous member's health to a replacement or clear a newer access failure.
+
+HTTP MCP probes, routing and the local proxy share the selected OAuth login. An explicit 401 permits one renewal and retry. A revoked grant or a second 401 requires sign-in. If renewal is temporarily unavailable and the request cannot proceed, the proxy returns 503 and retains the login. Composio keeps the selected OAuth identity during an outage or revocation, even when a stored API key exists. An explicit API key rejection during app linking stops further requests.
+
+The Host advertises `settings-v1` to compatible clients. Each window registers an ephemeral authenticated channel. Only the local operator can list targets. A workspace Agent can request allowed settings from the window that sent its active turn. Disconnecting invalidates the target. The Host reserves the command ID before delivering a change. Local images are held briefly in memory for a single authorized transfer and remain outside preference documents.
+
+A paired window must present a live `operate` grant. The Host identifies remote streams from the authenticated device, filters catalog reads, and checks the grant again during confirmation. An Agent request additionally requires its original turn and session. A revoked stream cannot retrieve staged images. A disconnect during delivery can leave the outcome unknown. Check the original receipt and read back the target before deciding whether another edit is appropriate.
+
+Use the scoped Library resolution route to compare assignment metadata with session adoption. It never opens linked instruction files. The full preview, credentials and preference documents retain their existing access boundaries. Conditional session edits compare the configuration version at the transaction boundary. Workspace role defaults use a separate, revision-checked command.
+
+The operator can inspect session identity and recorded Library consumers without launching a session. A conditional account switch rechecks the binding, member and availability. An old lease cannot authorize profile additions after the member changes accounts. MCP sign-in status is scoped to the entry and flow. Refreshes are shared per account and recheck the stored account before saving. Credentials stay bound to the original server. Agent and Companion views omit account bindings and pool leases from snapshots, conversation reads and streamed Agent updates. A protected MCP connection carries `serverRedacted`. An Agent can still manage ordinary assignments, but only an operator may change connection details that use credentials or machine-local overrides.
+
+Plugin changes check bundle contents, working files and target revisions. Managed files and the registry are staged while the repository transaction runs. A failed write restores the prior files. Review local changes explicitly before replacement and renew approvals for changed Hook logic. Backup preview validates the encrypted archive. A reviewed restore checks the destination again and rolls back staged Skill files if the database write fails.
+
+Operator binding reviews compare the selected scope, configuration revisions and affected sessions before a synchronous repository write. The scoped executor view omits account rosters and launch environment details. Pending connector authorization leaves the previous Library entry and Companion bindings intact. The MCP router retires cached connections on account or Vault changes. Protected tool lists are kept out of its disk cache. A window may queue up to 16 scalar reads. A preview or write requires exclusive use of the channel.
+
+Connector authorization rechecks the workspace, pinned revision and Companion before publication. A rejected database write restores the previous encrypted secrets. An explicit authorization failure clears cached app availability. Recheck the provider after recovery. Native identity probes can report an unknown result. Refresh the probe after an external switch. Launching a pinned native identity requires a matching probe and never switches the shared store automatically.
+
+The operator endpoint `POST /api/library/skills/:id/file/review` previews a change or checks the current file hash before applying it. A mismatch returns HTTP 409. Identical bytes leave the revision unchanged. If saving the Library revision fails, the Host restores the previous file. The entry point rejects symlinks and deletion of `SKILL.md`.

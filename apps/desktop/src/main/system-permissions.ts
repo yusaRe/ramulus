@@ -1137,6 +1137,8 @@ export function createSystemPermissionsController(deps: SystemPermissionsDeps): 
     return persisted;
   }
 
+  // Remember a dispatched request for this session only. It does not establish LAN access.
+  let localNetworkPromptSent = false;
   let automationLastResult: "system_events_ok" | "system_events_denied" | null = null;
   let initialFdaStatus: SystemPermissionStatus | null = null;
   let signaturePromise: Promise<RawAppCodeSignature | null> | null = null;
@@ -1349,6 +1351,7 @@ export function createSystemPermissionsController(deps: SystemPermissionsDeps): 
       {
         id: "local_network",
         status: "managed_by_os",
+        ...(localNetworkPromptSent ? { detail: "probe_sent" } : {}),
         canRequest: true,
         canOpenSettings: true,
       },
@@ -1682,6 +1685,7 @@ export function createSystemPermissionsController(deps: SystemPermissionsDeps): 
 
       case "local_network": {
         const res = await triggerLanPrompt();
+        localNetworkPromptSent = res.ok;
         return {
           id,
           action: "request",

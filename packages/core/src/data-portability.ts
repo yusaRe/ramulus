@@ -116,7 +116,36 @@ export const BackupScheduleRunResult = z.object({
 });
 export type BackupScheduleRunResult = z.infer<typeof BackupScheduleRunResult>;
 
+export const ChatImportReview = z.object({
+  source: ChatImportSource,
+  workspaceId: Id,
+  conversations: z.number().int(),
+  messages: z.number().int(),
+  skipped: z.number().int(),
+  warnings: z.number().int(),
+});
+export type ChatImportReview = z.infer<typeof ChatImportReview>;
+export const BackupReview = z.object({
+  verified: z.literal(true),
+  version: z.string().length(64),
+  mergeMode: z.enum(["merge", "overwrite_settings"]),
+  formatVersion: z.number().int(),
+  sameHost: z.boolean(),
+  preferences: z.boolean(),
+  budget: z.boolean(),
+  librarySettings: z.boolean(),
+  created: z.number().int(),
+  replaced: z.number().int(),
+  skipped: z.number().int(),
+  untargetedHooks: z.number().int(),
+  skillDirectories: z.number().int(),
+});
+export type BackupReview = z.infer<typeof BackupReview>;
+
 export const DataPortabilityRoutes = {
+  previewChats: "/api/data/import/preview",
+  previewBackup: "/api/data/backup/preview",
+  restoreReviewed: "/api/data/backup/restore-reviewed",
   importChats: "/api/data/import",
   exportBackup: "/api/data/backup/export",
   restoreBackup: "/api/data/backup/restore",

@@ -2693,6 +2693,42 @@ describe("ComputerLiveRunnerManager & Coordinator Integration", () => {
     voice.close();
   });
 
+  it("lets the operator briefly interrupt Act without pinning input or overriding an explicit pause", async () => {
+    const { coordinator, ipc, open } = liveHarness();
+    const { id } = await open();
+    const gesture = () => coordinator.takeControl(id, HUMAN_ACTOR, { liveGesture: true });
+    expect(gesture).toThrow(/Shared input/);
+    await coordinator.transferMode(id, { mode: "live", liveSubMode: "act" }, HUMAN_ACTOR);
+    await coordinator.startLiveLoop(id, {}, HUMAN_ACTOR);
+    await vi.waitFor(() => expect(coordinator.liveRunner.getLatestFrame(id)).toBeTruthy());
+    const click = () => coordinator.liveRunner.executeAction(id, "computer_act", { kind: "click", nx: 0.4, ny: 0.3 });
+    await click();
+    const first = coordinator.getSession(id).controller.leaseId;
+    const lease = gesture();
+    expect(coordinator.getSession(id).controller).toMatchObject({ leaseId: lease.id, liveGesture: true });
+    expect(() => coordinator.renewLease(id, lease.id, HUMAN_ACTOR)).toThrow(/cannot be pinned/);
+    await expect(click()).rejects.toMatchObject({ code: "control_busy" });
+    coordinator.releaseControl(id, lease.id, HUMAN_ACTOR);
+    await click();
+    const agent = coordinator.getSession(id).controller;
+    expect(agent.kind).toBe("agent");
+    expect(agent.liveGesture).toBeUndefined();
+    expect(agent.leaseId).not.toBe(first);
+    const pause = vi.spyOn(coordinator, "triggerBargeIn");
+    ipc.emit("physical.preempt", { kind: "physical_preempt", leaseId: first });
+    expect(pause).not.toHaveBeenCalled();
+    ipc.emit("physical.preempt", { kind: "physical_preempt", leaseId: agent.leaseId });
+    await vi.waitFor(() => expect(coordinator.getSession(id).preempted).toBe(true));
+    expect(gesture).toThrow(/Shared input/);
+    const pinned = coordinator.takeControl(id, HUMAN_ACTOR);
+    coordinator.resumeSession(id, HUMAN_ACTOR);
+    expect(coordinator.getSession(id).controller.leaseId).toBe(pinned.id);
+    expect(gesture).toThrow(/Shared input/);
+    coordinator.releaseControl(id, pinned.id, HUMAN_ACTOR);
+    ipc.emit("physical.preempt", { kind: "emergency_stop" });
+    await vi.waitFor(() => expect(coordinator.getSession(id).preempted).toBe(true));
+  });
+
   it("enforces operator consent, protects secure fields and cancels approvals on Live revocation", async () => {
     const { coordinator, ipc, enable, open } = liveHarness();
     const { id } = await open();

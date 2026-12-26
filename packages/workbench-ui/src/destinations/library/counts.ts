@@ -269,8 +269,8 @@ export function useLibrarySectionCounts(): LibrarySectionCounts {
   );
 
   return useMemo(
-    () =>
-      computeLibrarySectionCounts({
+    () => ({
+      ...computeLibrarySectionCounts({
         entries,
         workspaceId: scopeWorkspaceId ? rawLibraryId(scopeWorkspaceId) : null,
         assets: settings.nativeAssets,
@@ -282,6 +282,9 @@ export function useLibrarySectionCounts(): LibrarySectionCounts {
         managedPlugins: pluginsRes.data,
         composioStatus: composioRes.data,
       }),
+      ...(!pluginsRes.data && { plugins: null }),
+      ...(!composioRes.data && { connectors: null }),
+    }),
     [
       entries,
       scopeWorkspaceId,

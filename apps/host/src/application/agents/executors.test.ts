@@ -25,6 +25,14 @@ function makeTempDir() {
   return dir;
 }
 
+function pendingReadiness() {
+  let resolve!: (value: Readiness) => void;
+  const promise = new Promise<Readiness>((finish) => {
+    resolve = finish;
+  });
+  return { promise, resolve };
+}
+
 function makeStore() {
   const events: Extract<HostEvent, { type: "executors.updated" }>[] = [];
   let seq = 0;
@@ -228,6 +236,186 @@ describe("Executors discovery and warm cache", () => {
       expect(probe).toHaveBeenCalledTimes(5);
       expect(peer).not.toHaveBeenCalled();
     } finally {
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shares concurrent login failures, but cancels pre-failure probes and respects account changes", async () => {
+    const { repo, events } = makeStore();
+    let scope = "first";
+    const signals: AbortSignal[] = [];
+    const gate = pendingReadiness();
+    const probe = vi.fn(async (signal?: AbortSignal) => {
+      if (signal) signals.push(signal);
+      return gate.promise;
+    });
+    probe.mockResolvedValueOnce(ready());
+    const host = new Executors([makeAdapter("codex", probe)], repo, { cacheScope: () => scope });
+    try {
+      await host.refreshOne("codex");
+      const stale = host.refreshOne("codex");
+      for (let i = 0; i < 64; i++) {
+        host.markNeedsLoginAndRefresh("codex");
+        if (i % 8 === 7) await Promise.resolve();
+      }
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, false]);
+      expect(host.info("codex")?.readiness).toMatchObject({ status: "needs-login", models: [] });
+      expect(events).toHaveLength(2);
+      scope = "second";
+      host.markNeedsLoginAndRefresh("codex");
+      await stale;
+      host.markNeedsLoginAndRefresh("codex");
+      expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false]);
+      probe.mockResolvedValueOnce(ready(null, "new"));
+      await host.refreshOne("codex", { invalidate: true });
+      expect(signals[2]?.aborted).toBe(true);
+      gate.resolve(ready(null, "stale"));
+      expect(host.info("codex")?.readiness.version).toBe("new");
+      host.markNeedsLoginAndRefresh("codex");
+      await host.refreshOne("codex");
+      expect(probe).toHaveBeenCalledTimes(6);
+    } finally {
+      gate.resolve(ready());
+      await host.close();
+    }
+  });
+
+  it("marks all failed logins immediately and bounds rechecks across executors during a turn", async () => {
+    vi.useFakeTimers();
+    const starts: string[] = [];
+    const adapters = Array.from({ length: 12 }, (_, index) => {
+      const id = `agent-${index}`;
+      return makeAdapter(id, async () => {
+        starts.push(id);
+        await new Promise((resolve) => setTimeout(resolve, 40));
+        return ready();
+      });
+    });
+    const host = new Executors(adapters, makeStore().repo, { hasInteractiveWork: () => true });
+    try {
+      for (let round = 0; round < 3; round++) {
+        for (const { id } of adapters) host.markNeedsLoginAndRefresh(id);
+      }
+      expect(host.list().every((info) => info.readiness.status === "needs-login")).toBe(true);
+      expect(starts).toEqual(["agent-0"]);
+      host.unregisterAdapter("agent-1");
+      await vi.advanceTimersByTimeAsync(41);
+      expect(starts).toEqual(["agent-0", "agent-2"]);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(starts).toHaveLength(11);
+      expect(host.list().every((info) => info.readiness.status === "ready")).toBe(true);
+    } finally {
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("bounds simultaneous catalog recoveries and lets a selected executor jump the queue once", async () => {
+    vi.useFakeTimers();
+    let active = 0;
+    let peak = 0;
+    const starts: string[] = [];
+    const host = new Executors([], makeStore().repo);
+    try {
+      for (let index = 0; index < 21; index++) {
+        const id = `agent-${index}`;
+        const probe = vi.fn(async () => {
+          starts.push(id);
+          if (index !== 20) {
+            peak = Math.max(peak, ++active);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            active--;
+          }
+          return ready();
+        });
+        probe.mockResolvedValueOnce({ ...ready(), models: [] });
+        await host.registerAdapter(makeAdapter(id, probe));
+      }
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(starts).toEqual(["agent-0", "agent-1"]);
+      await host.refreshForUse("agent-20");
+      expect(starts.at(-1)).toBe("agent-20");
+      expect(active).toBe(2);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(peak).toBe(2);
+      expect(starts).toHaveLength(21);
+      expect(host.list().every((info) => info.readiness.models.length === 1)).toBe(true);
+    } finally {
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("gives a queued sign-in check the next slot and starts its timeout only on dispatch", async () => {
+    vi.useFakeTimers();
+    const starts: string[] = [];
+    const host = new Executors([], makeStore().repo);
+    try {
+      for (const id of ["slow", "other", "optional", "login"]) {
+        const probe = vi.fn(async () => {
+          starts.push(id);
+          await new Promise((resolve) => setTimeout(resolve, id === "login" ? 10_000 : 40_000));
+          return ready();
+        });
+        probe.mockResolvedValueOnce({ ...ready(), models: id === "login" ? ready().models : [] });
+        await host.registerAdapter(makeAdapter(id, probe));
+      }
+      await vi.advanceTimersByTimeAsync(5_001);
+      host.markNeedsLoginAndRefresh("login");
+      host.markNeedsLoginAndRefresh("login");
+      expect(starts).toEqual(["slow", "other"]);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(starts).toEqual(["slow", "other", "login", "optional"]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(host.info("login")?.readiness.status).toBe("ready");
+    } finally {
+      await host.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("counts other probes and discards superseded, busy and closed catalog recoveries", async () => {
+    vi.useFakeTimers();
+    let busy = false;
+    let scope = "first";
+    const gate = pendingReadiness();
+    const stuck = makeAdapter("slow", () => gate.promise);
+    const fresh = vi.fn(async () => ready());
+    const host = new Executors([stuck], makeStore().repo, {
+      hasInteractiveWork: () => busy,
+      cacheScope: (id) => (id === "switch" ? scope : undefined),
+    });
+    const starts: string[] = [];
+    try {
+      for (const id of ["first", "switch", "removed", "replaced", "next", "last"]) {
+        const probe = vi.fn(async () => {
+          starts.push(id);
+          return gate.promise;
+        });
+        probe.mockResolvedValueOnce({ ...ready(), models: [] });
+        await host.registerAdapter(makeAdapter(id, probe));
+      }
+      const slow = host.refreshOne("slow");
+      await vi.advanceTimersByTimeAsync(5_001);
+      expect(starts).toEqual(["first"]);
+      scope = "second";
+      host.unregisterAdapter("removed");
+      await host.registerAdapter(makeAdapter("replaced", fresh), { probe: false });
+      host.unregisterAdapter("first");
+      await vi.advanceTimersByTimeAsync(1);
+      expect(starts).toEqual(["first", "next"]);
+      busy = true;
+      gate.resolve(ready());
+      await slow;
+      await vi.advanceTimersByTimeAsync(1);
+      busy = false;
+      await host.close();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(starts).toEqual(["first", "next"]);
+      expect(fresh).not.toHaveBeenCalled();
+    } finally {
+      gate.resolve(ready());
       await host.close();
       vi.useRealTimers();
     }

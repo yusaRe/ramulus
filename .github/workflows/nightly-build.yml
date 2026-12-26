@@ -73,6 +73,7 @@ jobs:
         run: node scripts/ci/nightly-qualify.mjs
       - name: Select internal rehearsal or an approved destination
         id: mode
+        if: steps.check.outputs.eligible == 'true'
         env:
           ENABLED: ${{ vars.NIGHTLY_DISTRIBUTION == 'enabled' }}
           REQUESTED: ${{ github.event_name == 'workflow_run' || inputs.distribute }}
@@ -283,7 +284,9 @@ jobs:
     needs: [qualify, distribute, public-check]
     if: >-
       !cancelled() && !failure() && github.event_name == 'workflow_run' &&
-      needs.qualify.outputs.publish == 'true' && vars.NIGHTLY_DISTRIBUTION == 'enabled'
+      needs.qualify.outputs.eligible == 'true' && needs.qualify.outputs.publish == 'true' &&
+      needs.distribute.result == 'success' && needs.public-check.result == 'success' &&
+      vars.NIGHTLY_DISTRIBUTION == 'enabled'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: nightly-distribution

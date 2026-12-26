@@ -1,7 +1,7 @@
 import { parseArgs } from "node:util";
 import { HostRequestError } from "@ramulus/client/errors";
 import type { HostClient } from "@ramulus/client/host-client";
-import { type AuthSessionView, ExecutorId, HostCredentialKind } from "@ramulus/core";
+import { type AccountReadback, type AuthSessionView, ExecutorId, HostCredentialKind } from "@ramulus/core";
 import { cliList, cliText } from "./i18n.ts";
 import { terminalText } from "./terminal-text.ts";
 
@@ -91,6 +91,7 @@ export async function runAgentsLoginCommand(args: string[], client: HostClient, 
     allowPositionals: true,
     options: {
       method: { type: "string" },
+      resume: { type: "string" },
       profile: { type: "string" },
       provider: { type: "string" },
       email: { type: "string" },
@@ -105,8 +106,8 @@ export async function runAgentsLoginCommand(args: string[], client: HostClient, 
   if (!rawExecutor || positionals.length > 1) {
     throw new Error(
       cliText(
-        "Usage: ramulus agents login <executor> [--method <id>] [--profile <id>] [--provider <p>] [--email <e>] [--host <h>] [--region <r>] [--base-url <url>] [--secret-stdin]",
-        "用法：ramulus agents login <executor> [--method <id>] [--profile <id>] [--provider <p>] [--email <e>] [--host <h>] [--region <r>] [--base-url <url>] [--secret-stdin]",
+        "Usage: ramulus agents login <executor> [--resume <sessionId> | --method <id>] [--profile <id>] [--provider <p>] [--email <e>] [--host <h>] [--region <r>] [--base-url <url>] [--secret-stdin]",
+        "用法：ramulus agents login <executor> [--resume <sessionId> | --method <id>] [--profile <id>] [--provider <p>] [--email <e>] [--host <h>] [--region <r>] [--base-url <url>] [--secret-stdin]",
       ),
     );
   }
@@ -122,6 +123,14 @@ export async function runAgentsLoginCommand(args: string[], client: HostClient, 
     );
   }
 
+  if (values.resume !== undefined) {
+    if (!values.resume || Object.keys(values).some((key) => key !== "resume"))
+      throw new Error(cliText("Resume with only an executor and a session ID.", "继续登录时只能提供执行器与会话 ID。"));
+    const previous = await client.agentAuth.get(values.resume, AbortSignal.timeout(15000));
+    if (previous.executor !== executor || previous.id !== values.resume)
+      throw new Error(cliText("This sign-in belongs to another executor.", "该登录请求属于其他执行器。"));
+    return followLogin(executor, previous, client.agentAuth, io);
+  }
   const snap = await client.snapshot(AbortSignal.timeout(20_000));
   const execInfo = snap.executors.find((e) => e.id === executor);
   const methods = execInfo?.auth?.methods ?? [];
@@ -173,7 +182,18 @@ export async function runAgentsLoginCommand(args: string[], client: HostClient, 
     clientContext: { platform: "desktop", remoteHost: remote },
   });
 
+  await followLogin(executor, session, client.agentAuth, io);
+}
+
+async function followLogin(
+  executor: string,
+  session: AuthSessionView,
+  auth: NonNullable<HostClient["agentAuth"]>,
+  io: CliIo,
+) {
+  const terminal = (s: AuthSessionView) => ["succeeded", "failed", "cancelled", "expired"].includes(s.state);
   const printState = (s: AuthSessionView, printed: Set<string>) => {
+    if (terminal(s)) return;
     if (s.browserUrl && !printed.has(`url:${s.browserUrl}`)) {
       printed.add(`url:${s.browserUrl}`);
       io.log(
@@ -208,31 +228,57 @@ export async function runAgentsLoginCommand(args: string[], client: HostClient, 
 
   const printed = new Set<string>();
   printState(session, printed);
-  if (["succeeded", "failed", "cancelled", "expired"].includes(session.state)) {
+  if (terminal(session)) {
     finishLoginReport(executor, session, io);
     return;
   }
 
+  io.log(
+    terminalText(
+      cliText(
+        `Sign-in session ${session.id}. Check with executors login-status or cancel with executors login-cancel.`,
+        `登录会话 ${session.id}。使用 executors login-status 查询，或用 executors login-cancel 取消。`,
+      ),
+    ),
+  );
   const controller = new AbortController();
   const onSigint = () => {
-    void client.agentAuth?.cancel(session.id).catch(() => {});
+    void auth.cancel(session.id).catch(() => {});
     controller.abort();
   };
   process.once("SIGINT", onSigint);
   let finalSession = session;
   try {
-    for await (const ev of client.agentAuth.events(session.id, controller.signal)) {
+    for await (const ev of auth.events(session.id, controller.signal)) {
       if (ev.type === "auth.state") {
         finalSession = ev.session;
         printState(ev.session, printed);
-        if (["succeeded", "failed", "cancelled", "expired"].includes(ev.session.state)) break;
+        if (terminal(ev.session)) break;
       } else if (ev.type === "auth.pty.data" && ev.data) {
         const line = terminalText(ev.data).trim();
         if (line) io.log(line);
       }
     }
+  } catch {
+    // An interrupted observer does not determine the outcome of the native login.
   } finally {
     process.off("SIGINT", onSigint);
+  }
+  if (!terminal(finalSession)) {
+    const latest = await auth.get(session.id, AbortSignal.timeout(10000)).catch(() => null);
+    if (!latest || !terminal(latest)) {
+      io.error(
+        terminalText(
+          cliText(
+            `Sign-in outcome unconfirmed. Check executors login-status ${session.id} or continue with executors login ${executor} --resume ${session.id}.`,
+            `登录结果尚未确认。请用 executors login-status ${session.id} 核对，或用 executors login ${executor} --resume ${session.id} 继续。`,
+          ),
+        ),
+      );
+      io.setExitCode(1);
+      return;
+    }
+    finalSession = latest;
   }
   finishLoginReport(executor, finalSession, io);
 }
@@ -290,6 +336,33 @@ function finishLoginReport(executor: string, session: AuthSessionView, io: CliIo
   io.setExitCode(1);
 }
 
+function reportAccountAction(
+  io: CliIo,
+  json: boolean,
+  res: { ok: boolean; readback?: AccountReadback },
+  observed: string,
+) {
+  const readback = res.readback ?? "unknown";
+  const mismatch = !res.ok || readback === "mismatch";
+  if (json) io.log(JSON.stringify({ ...res, readback }, null, 2));
+  else if (mismatch)
+    io.error(
+      cliText(
+        "The native account does not match the requested change. Check the active account.",
+        "原生账号与请求结果不符，请核对当前账号。",
+      ),
+    );
+  else if (readback === "observed") io.log(terminalText(observed));
+  else
+    io.log(
+      cliText(
+        "The executor accepted the request. Verify the account in the native client before retrying.",
+        "执行器已接收请求，结果尚未确认。请先在原生客户端核对账号再重试。",
+      ),
+    );
+  if (mismatch) io.setExitCode(1);
+}
+
 export async function runAgentsLogoutCommand(args: string[], client: HostClient, io: CliIo): Promise<void> {
   const { values, positionals } = parseArgs({
     args,
@@ -325,16 +398,13 @@ export async function runAgentsLogoutCommand(args: string[], client: HostClient,
   const accountId = values["account-id"] ?? null;
   const profileId = values.profile ?? null;
   const res = await client.agentAuth.logout(execParsed.data, provider, accountId, profileId);
-  if (values.json) {
-    io.log(JSON.stringify(res, null, 2));
-    return;
-  }
-  io.log(
-    terminalText(
-      cliText(
-        `Signed out of ${execParsed.data}${profileId ? ` (profile ${profileId})` : ""}`,
-        `已断开 ${execParsed.data}${profileId ? `（档案 ${profileId}）` : ""}`,
-      ),
+  reportAccountAction(
+    io,
+    !!values.json,
+    res,
+    cliText(
+      `Signed out of ${execParsed.data}${profileId ? ` (profile ${profileId})` : ""}`,
+      `已断开 ${execParsed.data}${profileId ? `（档案 ${profileId}）` : ""}`,
     ),
   );
 }
@@ -376,16 +446,13 @@ export async function runAgentsSwitchAccountCommand(args: string[], client: Host
     ...(values["workspace-account"] ? { workspaceAccountId: values["workspace-account"] } : {}),
     ...(values.profile ? { profileId: values.profile } : {}),
   });
-  if (values.json) {
-    io.log(JSON.stringify(res, null, 2));
-    return;
-  }
-  io.log(
-    terminalText(
-      cliText(
-        `✓ Switched ${execParsed.data} to account ${accountId.trim()}`,
-        `✓ 已将 ${execParsed.data} 切换至账号 ${accountId.trim()}`,
-      ),
+  reportAccountAction(
+    io,
+    !!values.json,
+    res,
+    cliText(
+      `✓ Switched ${execParsed.data} to account ${accountId.trim()}`,
+      `✓ 已将 ${execParsed.data} 切换至账号 ${accountId.trim()}`,
     ),
   );
 }
@@ -583,7 +650,7 @@ export async function runAgentsProfilesCommand(args: string[], client: HostClien
   }
 }
 
-export async function runVaultCommand(args: string[], client: HostClient, io: CliIo): Promise<void> {
+export async function runVaultCommand(args: string[], client: HostClient, io: CliIo): Promise<unknown> {
   const vault = client.vault;
   if (!vault) {
     throw new Error(
@@ -595,10 +662,11 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
   }
   const [action, ...rest] = args;
   if (!action || action === "list") {
+    if (rest.length) throw new Error(cliText("Expected vault list", "请使用 vault list"));
     const list = await vault.list();
     if (!list.length) {
       io.log(cliText("No credentials stored in Vault", "凭据保险库中暂无凭据"));
-      return;
+      return list;
     }
     for (const c of list) {
       io.log(
@@ -607,9 +675,10 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
         ),
       );
     }
-    return;
+    return list;
   }
   if (action === "status") {
+    if (rest.length) throw new Error(cliText("Expected vault status", "请使用 vault status"));
     const st = await vault.status();
     io.log(
       cliText(
@@ -620,7 +689,7 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
     for (const svc of st.localServices) {
       io.log(terminalText(`  ${cliText("Local service: ", "本机服务：")}${svc.name} · ${svc.baseUrl} · ${svc.detail}`));
     }
-    return;
+    return st;
   }
   if (action === "add") {
     if (
@@ -675,9 +744,9 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
         `${cliText("✓ Saved credential ", "✓ 已保存凭据 ")}${created.id} · ${created.label} · ${created.provider} · ${created.hint}`,
       ),
     );
-    return;
+    return created;
   }
-  if (action === "verify" && rest[0]) {
+  if (action === "verify" && rest.length === 1 && rest[0]) {
     const res = await vault.verify(rest[0]);
     const modelSuffix = res.models.length
       ? cliText(
@@ -687,7 +756,7 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
       : "";
     io.log(terminalText(`${res.ok ? "✓" : "✗"} ${res.message}${modelSuffix}`));
     if (!res.ok) io.setExitCode(1);
-    return;
+    return { ok: res.ok, modelCount: res.models.length };
   }
   if (action === "remove" && rest[0]) {
     const { values, positionals } = parseArgs({
@@ -696,13 +765,14 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
       options: { force: { type: "boolean" } },
     });
     const id = positionals[0];
-    if (!id)
+    if (!id || positionals.length !== 1)
       throw new Error(
         cliText("Usage: ramulus vault remove <id> [--force]", "用法：ramulus vault remove <id> [--force]"),
       );
     try {
       await vault.remove(id, values.force ? { force: true } : undefined);
       io.log(terminalText(`${cliText("Deleted credential ", "已删除凭据 ")}${id}`));
+      return { id, deleted: true };
     } catch (err) {
       if (err instanceof HostRequestError && err.code === "credential_in_use") {
         const refs = cliList(err.usedBy?.map((r) => r.label) ?? []) || cliText("existing bindings", "已有绑定");
@@ -719,7 +789,6 @@ export async function runVaultCommand(args: string[], client: HostClient, io: Cl
       }
       throw err;
     }
-    return;
   }
   io.error(
     cliText(

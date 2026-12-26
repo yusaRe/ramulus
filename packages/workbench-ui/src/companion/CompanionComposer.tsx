@@ -47,7 +47,11 @@ import { resolveShortcutEvent } from "../state/shortcuts.ts";
 import { newId, useShortcutChord, useUi } from "../state/ui-store.ts";
 import { type AgentPickerOptions, ExecChip, openAgentPicker } from "../workbench/AgentPicker.tsx";
 import { ChristmasTrim } from "../workbench/ChristmasTrim.tsx";
-import { type AttachMenuAction, openComposerAttachMenu } from "../workbench/ComposerAttachMenu.tsx";
+import {
+  type AttachMenuAction,
+  composerControlVisible,
+  openComposerAttachMenu,
+} from "../workbench/ComposerAttachMenu.tsx";
 import { ComposerEditor, type ComposerEditorHandle, type ComposerTrigger } from "../workbench/ComposerEditor.tsx";
 import { ComposerModeBar, useExpandedSurfaceMotion } from "../workbench/ComposerModeBar.tsx";
 import { ComposerTriggerPop } from "../workbench/ComposerTriggerPop.tsx";
@@ -1178,6 +1182,7 @@ export const CompanionComposer = memo(function CompanionComposer({
         id: "mention",
         label: t("companion.composer.mentionShort"),
         icon: "at",
+        shortcutOnly: composerControlVisible(anchor, "[data-composer-mention]"),
         ...(isVirtualKb ? {} : { kbd: "@" }),
         run: () => {
           dismissedTriggerRef.current = null;
@@ -1186,30 +1191,28 @@ export const CompanionComposer = memo(function CompanionComposer({
       },
     ];
 
-    // These shortcuts also work in a narrow split or during a follow-up.
-    const settings: AttachMenuAction[] = [];
-    if (isCompactSurface && execPicker) {
-      settings.push({
+    if (isCompactSurface && execPicker && !composerControlVisible(anchor, ".companion-exec-chip")) {
+      insert.push({
         id: "executor",
         label: t("composer.exec.pick"),
-        detail: activeExec?.name ?? activeExecId ?? t("composer.exec.none"),
+        value: activeExec?.name ?? activeExecId ?? t("composer.exec.none"),
         icon: "agent",
         hasPopup: "menu",
         run: () => openAgentPicker(api.overlays, anchor, execPicker, { align: "start" }),
       });
     }
-    if (isCompactSurface && modelPicker) {
-      settings.push({
+    if (isCompactSurface && modelPicker && !composerControlVisible(anchor, ".companion-model-chip")) {
+      insert.push({
         id: "model",
         label: t("model.label"),
-        detail: modelName,
+        value: modelName,
         icon: "spark",
         hasPopup: "dialog",
         run: () => modelChipRef.current?.open({ anchor, align: "start" }),
       });
     }
 
-    openComposerAttachMenu(api.overlays, anchor, { attachments: [...files, ...capture], insert, settings });
+    openComposerAttachMenu(api.overlays, anchor, { attachments: [...files, ...capture], insert });
   };
 
   const imageAttachments = attachments.filter((a) => a.kind === "image" && a.localUrl);

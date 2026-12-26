@@ -47,6 +47,8 @@ import {
 } from "../state/ui-store.ts";
 import { openVideoStudio } from "../studio/entry.ts";
 import { resolveThemeSelection, transitionThemePrefs } from "../theme-transition.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
+import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import type { WindowList } from "../windows.ts";
 import { canSwitchAgentExecutor, triggerSwitchAgentForConversation } from "../workbench/AgentPicker.tsx";
 import { agentKey, graphKey } from "../workbench/keys.ts";
@@ -139,6 +141,7 @@ export function Palette({ mode }: { mode: NonNullable<UiState["palette"]> }) {
     hits: [],
   });
   const [historyLoading, setHistoryLoading] = useState(false);
+  const showHistoryProgress = useDelayedPending(historyLoading);
 
   useEffect(() => {
     if (!hasHistorySearch || needle.length < 2) {
@@ -911,7 +914,11 @@ export function Palette({ mode }: { mode: NonNullable<UiState["palette"]> }) {
         aria-label={mode === "content" ? t("shell.openContent") : t("palette.label")}
       >
         <div className="input-wrap pal-search-wrap">
-          <Icon name="search" cls="sm" />
+          {showHistoryProgress && shown.length > 0 ? (
+            <span className="spin" role="status" aria-label={t("palette.searchingHistory")} />
+          ) : (
+            <Icon name="search" cls="sm" />
+          )}
           <input
             ref={input}
             value={q}
@@ -967,11 +974,6 @@ export function Palette({ mode }: { mode: NonNullable<UiState["palette"]> }) {
                   {head ? (
                     <div className="mgroup">
                       {x.group === "palette.groupFiles" ? t("palette.groupFilesOf", { ws: wsName }) : t(x.group)}
-                      {x.group === "palette.groupHistory" && historyLoading ? (
-                        <span className="dim" style={{ marginLeft: 8, fontWeight: 400 }}>
-                          {t("palette.searchingHistory")}
-                        </span>
-                      ) : null}
                     </div>
                   ) : null}
                   <button
@@ -1043,7 +1045,13 @@ export function Palette({ mode }: { mode: NonNullable<UiState["palette"]> }) {
                   </button>
                 </>
               ) : ws && files === null && (mode !== "command" || needle) ? (
-                t(live ? "palette.loadingFiles" : "conn.reconnecting")
+                live ? (
+                  <SurfacePending variant="inline" labelKey="palette.loadingFiles" />
+                ) : (
+                  t("conn.reconnecting")
+                )
+              ) : historyLoading ? (
+                <SurfacePending variant="inline" labelKey="palette.searchingHistory" />
               ) : (
                 <>
                   {t("palette.noMatch", { q })}
@@ -1077,8 +1085,10 @@ export function Palette({ mode }: { mode: NonNullable<UiState["palette"]> }) {
                   {t("common.retry")}
                 </button>
               </>
+            ) : live ? (
+              <SurfacePending variant="inline" labelKey="palette.loadingFiles" />
             ) : (
-              t(live ? "palette.loadingFiles" : "conn.reconnecting")
+              t("conn.reconnecting")
             )}
           </div>
         ) : null}

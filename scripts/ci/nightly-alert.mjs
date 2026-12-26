@@ -19,8 +19,11 @@ import {
   buildNightlyStatusReport,
   collectNightlyEvidence,
   nightlyDeadlineStatus,
+  scheduledRunsBySlot,
   scheduledSlot,
 } from "./nightly-status.mjs";
+
+import { missedHostedMac } from "./release-capacity.mjs";
 
 const ISSUE_TITLE = "Nightly CI failed";
 const BUILD_ISSUE_TITLE = "Nightly delivery failed";
@@ -44,6 +47,7 @@ export function decideNightlyAlert({ workflowPath, run, jobs = [], qualification
     if (run?.event !== "schedule" || run?.head_branch !== "main")
       return { action: "ignore", reason: "non-scheduled-run" };
     if (run.conclusion !== "success") return { action: "failure", reason: "scheduled-regression-failed" };
+    if (qualification?.reason === "duplicate_schedule") return { action: "ignore", reason: "duplicate-schedule" };
     if (qualification?.eligible) return { action: "resolve", reason: "eligible-full-scheduled-regression-passed" };
     if (qualification?.expectedAuditOnly || qualification?.reason === "expected_audit_only") {
       return { action: "ignore", reason: "expected-audit-only-run" };
@@ -60,6 +64,8 @@ export function decideNightlyAlert({ workflowPath, run, jobs = [], qualification
   if (qualification?.expectedAuditOnly && run.event === "workflow_run" && run.conclusion === "success") {
     return { action: "ignore", reason: "expected-audit-only-run" };
   }
+  if (qualification?.reason === "duplicate_schedule" && run.event === "workflow_run" && run.conclusion === "success")
+    return { action: "ignore", reason: "duplicate-schedule" };
   if (!qualification?.eligible) {
     return { action: "failure", reason: qualification?.reason || "nightly-build-qualification-failed" };
   }
@@ -278,7 +284,14 @@ function repeatableBuildFailure(job) {
   return failed?.length === 1 && failed[0].conclusion === "failure" && repeatableSteps.has(failed[0].name);
 }
 
-export function canAutomaticallyRetryNightlyBuild({ run, jobs, previousAttemptJobs = [], qualification, mainSha }) {
+export function canAutomaticallyRetryNightlyBuild({
+  run,
+  jobs,
+  previousAttemptJobs = [],
+  qualification,
+  mainSha,
+  api,
+}) {
   if (
     !run ||
     run.status !== "completed" ||
@@ -295,14 +308,13 @@ export function canAutomaticallyRetryNightlyBuild({ run, jobs, previousAttemptJo
   ) {
     return false;
   }
-  const failedJobs = jobs.filter((job) =>
-    ["failure", "timed_out", "action_required", "cancelled"].includes(job?.conclusion),
-  );
-  if (!failedJobs.length || failedJobs.some((job) => job.status !== "completed" || job.conclusion !== "failure"))
-    return false;
+  if (jobs.some((job) => !job || job.status !== "completed")) return false;
+  const failedJobs = jobs.filter((job) => !["success", "skipped"].includes(job.conclusion));
+  if (!failedJobs.length) return false;
   const checkName = publicCheckJobName(qualification.regression_id, qualification.attempt, qualification.sha);
   const distributionName = distributionJobName(qualification.regression_id, qualification.attempt, qualification.sha);
-  const onlyPublicCheckFailed = failedJobs.length === 1 && failedJobs[0].name === checkName;
+  const onlyPublicCheckFailed =
+    failedJobs.length === 1 && failedJobs[0].name === checkName && failedJobs[0].conclusion === "failure";
   const distributionSucceeded = [...previousAttemptJobs, ...jobs].some(
     (job) => job?.name === distributionName && job.status === "completed" && job.conclusion === "success",
   );
@@ -315,7 +327,10 @@ export function canAutomaticallyRetryNightlyBuild({ run, jobs, previousAttemptJo
       )
     );
   }
-  return failedJobs.every(repeatableBuildFailure);
+  if (failedJobs.some((job) => job.conclusion === "cancelled")) {
+    return !!api && failedJobs.every((job) => missedHostedMac(api, run, job));
+  }
+  return failedJobs.every((job) => job.conclusion === "failure" && repeatableBuildFailure(job));
 }
 
 export function verifyBuildWorkflowRun(api, run, jobs) {
@@ -380,7 +395,9 @@ export function retryableRegression(run, jobs) {
 export function scheduledRecoveryTarget({ nightlyRuns, nightlyJobsByRun, buildRunEvidence }, mainSha) {
   if (!buildRunEvidence.available) throw new Error("Nightly Build history unavailable");
   const newestFirst = (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at);
-  const scheduled = nightlyRuns.filter((run) => run.event === "schedule" && run.head_sha === mainSha).sort(newestFirst);
+  const scheduled = [...scheduledRunsBySlot(nightlyRuns).values()]
+    .filter((run) => run.head_sha === mainSha)
+    .sort(newestFirst);
   for (const source of scheduled) {
     if (source.status !== "completed" || source.conclusion !== "success") return null;
     const jobs = nightlyJobsByRun.get(`${source.id}.${source.run_attempt}`);
@@ -592,6 +609,7 @@ export function runNightlyAlert({
   const decision = decideNightlyAlert({ workflowPath, run: current, jobs: evidence ?? jobs, qualification });
   summary.push(`### Recovery alert decision\n\n- Action: \`${decision.action}\`\n- Reason: \`${decision.reason}\`\n`);
   let retried = false;
+  let recoveryNote;
   if (decision.action === "failure") {
     try {
       const retryRegression =
@@ -605,7 +623,12 @@ export function runNightlyAlert({
         const mainSha = api("commits/main")?.sha;
         if (!/^[0-9a-f]{40}$/.test(mainSha))
           throw new Error("Unable to verify the current main SHA before Nightly recovery");
+        if (current.event === "workflow_run" && qualification.sha !== mainSha) {
+          recoveryNote = `Automatic retry withheld. The scheduled source is no longer the tip of main (\`${mainSha}\`). The next scheduled run will evaluate the new revision.`;
+          summary.push(recoveryNote);
+        }
         retryBuild = canAutomaticallyRetryNightlyBuild({
+          api,
           run: current,
           jobs,
           previousAttemptJobs: evidence.slice(jobs.length),
@@ -626,7 +649,10 @@ export function runNightlyAlert({
     } finally {
       // A successful retry request gets its own completion event. A rejected or
       // uncertain request must leave the original failure visible.
-      if (!retried) recordFailure(renderFailureBody(current, jobs, qualification, decision), issueTitle, current);
+      if (!retried) {
+        const body = renderFailureBody(current, jobs, qualification, decision);
+        recordFailure(recoveryNote ? `${body}\n\n${recoveryNote}` : body, issueTitle, current);
+      }
     }
   }
 
@@ -642,9 +668,13 @@ export function runNightlyAlert({
   }
 
   if (decision.action === "resolve") {
-    const scheduled = api(
-      `actions/workflows/${nightlyWorkflow.id}/runs?event=schedule&status=completed&branch=main&per_page=1`,
-    ).workflow_runs?.[0];
+    // The newest trigger may have done no work or have a different SHA.
+    const recent = api(
+      `actions/workflows/${nightlyWorkflow.id}/runs?event=schedule&branch=main&per_page=100`,
+    ).workflow_runs;
+    const scheduled = [...scheduledRunsBySlot(recent).values()].sort(
+      (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at),
+    )[0];
     if (scheduled?.conclusion !== "success" || scheduled.head_sha !== qualification.sha) {
       summary.push("Kept the alert open because the latest scheduled result does not confirm this revision.");
     } else {

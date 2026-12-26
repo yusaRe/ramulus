@@ -277,9 +277,6 @@
 
 .mob-pane-count {
   flex: none;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 7%, transparent);
   color: var(--secondary);
   font-size: var(--text-micro);
   font-weight: 600;
@@ -694,7 +691,7 @@
     padding: 0 11px 0 10px;
     font-size: var(--text-meta);
   }
-  .mob-host-btn.is-pill .mob-host-btn-meta {
+  .mob-host-btn.is-fleet .mob-host-btn-meta {
     max-width: 64px;
   }
 }
@@ -875,42 +872,57 @@
   box-shadow: inset 0 1px 0 var(--mob-glass-rim);
 }
 
-/* Dedicated Hub Host Connection control (compact icon inside .mob-gcluster, or crisp inline pill when multi-Host) */
-.mob-host-btn.is-pill {
+/* The fleet count shares the toolbar surface with the adjacent icon buttons. */
+.mob-host-btn.is-fleet {
+  position: relative;
   flex: none;
+  min-width: 44px;
   height: calc(var(--mob-top-pill-h) - 6px);
   padding: 0 9px 0 8px;
   margin-left: 1px;
   border-radius: var(--radius-pill);
   border: 0;
-  background: color-mix(in srgb, var(--text) 5.5%, transparent);
+  background: transparent;
   color: var(--text);
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   font-size: var(--text-caption);
-  font-weight: 600;
+  font-weight: var(--weight-medium);
   transition:
     background var(--motion-feedback) var(--ease-standard),
-    transform 130ms var(--ease-spring);
+    transform var(--motion-feedback) var(--ease-spring);
 }
 
-.mob-host-btn.is-pill[data-degraded="true"] {
+.mob-host-btn.is-fleet::after {
+  content: "";
+  position: absolute;
+  inset-inline: 0;
+  inset-block: calc(50% - 22px);
+}
+
+:root[data-tier="mobile"] .conn-pop-count {
+  padding: 0;
+  background: transparent;
+}
+
+.mob-host-btn.is-fleet[data-degraded="true"] {
   background: color-mix(in srgb, var(--status-attention) 15%, transparent);
   color: var(--status-attention);
 }
 
-.mob-host-btn.is-pill[data-phase="unauthorized"] {
+.mob-host-btn.is-fleet[data-phase="unauthorized"] {
   background: color-mix(in srgb, var(--status-error) 15%, transparent);
   color: var(--status-error);
 }
 
-.mob-host-btn.is-pill:active {
-  background: color-mix(in srgb, var(--text) 11%, transparent);
-  transform: scale(0.95);
+.mob-host-btn.is-fleet:active {
+  background: var(--press-wash);
+  transform: scale(var(--press-scale-pill));
 }
 
-.mob-host-btn.is-pill .spin {
+.mob-host-btn.is-fleet .spin {
   width: 11px;
   height: 11px;
 }
@@ -1010,6 +1022,33 @@
   font-size: var(--text-micro);
   color: var(--secondary);
   line-height: 1.15;
+}
+
+/* Host identity is metadata inside the enclosing button, never a second control. */
+.mob-host-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: min(100%, 14em);
+  font-size: var(--text-micro);
+  line-height: 1.15;
+  color: var(--secondary);
+}
+
+.mob-host-label:is([data-conn="unauthorized"], [data-conn="offline"]) {
+  color: var(--status-error);
+}
+
+/* Leave room for the workspace even when the Host has a long alias. */
+.mob-title-subrow > .mob-host-label:not(:last-child) {
+  flex: none;
+  max-width: 55%;
+}
+
+.mob-title-subrow > .mob-host-label + small::before {
+  content: "·";
+  margin-inline-end: 5px;
 }
 
 .mob-badge {
@@ -1212,6 +1251,32 @@ button.mob-title-btn:active {
   flex: none;
 }
 
+/* Match the inbox search field and portraits before the Companion styles arrive. */
+.mob-companion-list > .surface-pending[data-variant="list"] {
+  max-width: 600px;
+  padding: 10px 0 0;
+
+  .pending-rows::before {
+    width: 100%;
+    height: 44px;
+    margin-block: 0 8px;
+  }
+  .pending-row {
+    padding: 8px 10px;
+    border: 0;
+  }
+  .pending-tile {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-round);
+  }
+  @media (max-height: 500px) {
+    .pending-row:nth-child(n + 4) {
+      display: none;
+    }
+  }
+}
+
 /* Horizontal Workspace Quick-Switch Rail — calmer secondary tier below floating glass topbar */
 .mob-ws-rail {
   display: flex;
@@ -1394,9 +1459,6 @@ button.mob-title-btn:active {
 }
 
 .mob-scope-count {
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
   font-size: var(--text-caption);
   font-weight: 600;
   color: var(--secondary);
@@ -1556,9 +1618,6 @@ button.mob-title-btn:active {
 .mob-scope-gh {
   font-size: var(--text-micro);
   color: var(--secondary);
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 5%, transparent);
   max-width: 116px;
 }
 
@@ -1747,7 +1806,6 @@ button.mob-title-btn:active {
   height: 20px;
   padding: 0 6px;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--secondary);
   font-size: var(--text-micro);
   font-weight: 600;
@@ -1933,6 +1991,12 @@ button.mob-title-btn:active {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
   transition: transform 110ms var(--ease-standard);
+}
+
+.mob-host-retry {
+  flex: none;
+  align-self: center;
+  margin-inline-end: 6px;
 }
 
 .mob-agent-card-head {
@@ -2154,11 +2218,8 @@ button.mob-title-btn:active {
 
 .mob-subagent-role {
   flex: none;
-  padding: 1px 6px;
-  border-radius: var(--radius-pill);
   font-size: var(--text-micro);
   color: var(--secondary);
-  background: color-mix(in oklab, var(--text) 6%, transparent);
 }
 
 .mob-agent-card[data-attention="true"] {
@@ -2258,30 +2319,30 @@ button.mob-title-btn:active {
 
 .mob-pill {
   flex: none;
-  padding: 2px 8px;
-  border-radius: var(--radius-pill);
   font-size: var(--text-micro);
   font-weight: 500;
-  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--secondary);
+}
+
+.mob-pill:is(.run, .att, .err) {
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  font-weight: var(--weight-semibold);
 }
 
 .mob-pill.run {
   background: color-mix(in srgb, var(--status-running) 10%, transparent);
   color: var(--status-running);
-  font-weight: 600;
 }
 
 .mob-pill.att {
   background: color-mix(in srgb, var(--status-attention) 14%, transparent);
   color: var(--status-attention);
-  font-weight: 600;
 }
 
 .mob-pill.err {
   background: color-mix(in srgb, var(--status-error) 13%, transparent);
   color: var(--status-error);
-  font-weight: 600;
 }
 
 .mob-ws-cap {
@@ -3943,6 +4004,16 @@ button.mob-title-btn:active {
   overflow: hidden;
 }
 
+.mob-insp-body .rctx-top > .mob-host-label {
+  max-width: min(40%, 14em);
+}
+
+.mob-insp-body .rb-wb .rctx-wt-n {
+  padding: 0 2px;
+  background: transparent;
+  color: var(--secondary);
+}
+
 .mob-insp-body:not(:has(> .rb-wb)) > .rb-pane-stack {
   flex: none;
   overflow: visible;
@@ -4103,12 +4174,6 @@ button.mob-title-btn:active {
 
 .mob-tab-cur-pill {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  height: 18px;
-  padding: 0 7px;
-  border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--brand-accent) 15%, transparent);
   color: var(--brand-accent);
   font-size: var(--text-micro);
   font-weight: 600;
@@ -4466,22 +4531,26 @@ button.mob-title-btn:active {
   font-size: var(--text-nav);
 }
 
+/* The sheet body scrolls. A second scroll container here traps swipes on short phones. */
+.pop.is-sheet.attach-pop .att-view {
+  overflow: visible;
+}
 .pop.is-sheet.attach-pop .mi.opt {
   min-height: 48px;
-  padding: 9px 10px;
+  padding: 10px;
+  gap: 12px;
+}
+.pop.is-sheet.attach-pop .mi-icon-slot {
+  --mi-icon-slot-size: 36px;
 }
 
 @media (max-height: 500px) {
   .pop.is-sheet.attach-pop .mi.opt {
-    align-items: center;
     min-height: 44px;
     padding-block: 6px;
   }
   .pop.is-sheet.attach-pop .mi.opt > .mi-icon-slot {
-    margin-top: 0;
-  }
-  .pop.is-sheet.attach-pop .mi.opt .ot small {
-    display: none;
+    --mi-icon-slot-size: 32px;
   }
 }
 
@@ -5164,7 +5233,7 @@ button.mob-title-btn:active {
   gap: 4px;
 }
 
-.app[data-tier="mobile"] .composer .cbar .send:disabled {
+.app[data-tier="mobile"] .composer .cbar .send:disabled:not([aria-busy="true"]) {
   opacity: 0.28;
   box-shadow: none;
 }
@@ -5946,7 +6015,7 @@ button.mob-title-btn:active {
 .mob-agent-sess-badges {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 6px;
   flex: none;
 }
 
@@ -5954,13 +6023,15 @@ button.mob-title-btn:active {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 0 5px;
   height: 17px;
-  border-radius: var(--radius-pill);
   font-size: var(--text-micro);
   font-weight: 500;
   color: var(--secondary);
-  background: color-mix(in oklab, var(--text) 7%, transparent);
+}
+
+.mob-agent-sess-badges:is(.is-att, .is-err) .mob-agent-sess-badge {
+  padding: 0 5px;
+  border-radius: var(--radius-pill);
 }
 
 .mob-agent-sess-badges.is-att .mob-agent-sess-badge {

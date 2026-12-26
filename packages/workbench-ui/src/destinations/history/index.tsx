@@ -1,11 +1,14 @@
 import type { DestDef } from "../../shell/types.ts";
-import { deferredSurface, lazyModule } from "../../ui/lazy-chunk.tsx";
+import { deferredSurface, lazyModule, SurfacePending } from "../../ui/lazy-chunk.tsx";
 import { destinationCrumb, staticDestinationTab } from "../common.tsx";
 
 const historySidebar = lazyModule(() => import("./HistorySidebar.tsx"));
 const HistoryTop = historySidebar.pick("HistoryTop", null);
 const HistoryBody = historySidebar.pick("HistoryBody", null);
-const HistoryPage = deferredSurface(() => import("./HistoryPage.tsx").then((m) => ({ default: m.HistoryPage })));
+const HistoryPage = deferredSurface(
+  () => import("./HistoryPage.tsx").then((m) => ({ default: m.HistoryPage })),
+  <SurfacePending variant="list" labelKey="history.quick.loading" />,
+);
 
 const baseHistoryTabs = staticDestinationTab("history:home", "history.title", "sched", HistoryPage);
 

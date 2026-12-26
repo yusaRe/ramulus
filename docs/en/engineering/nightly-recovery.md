@@ -12,7 +12,11 @@ Nightly keeps three evidence stages separate:
 
 ## Scheduled checks
 
-`Nightly` starts at 03:23, 11:23 and 19:23 Singapore time. It runs the full matrix when `main` advances or when build history confirms a missing packaging trigger. Otherwise unchanged source needs only dependency audits. The audit-only marker makes that intentional scope visible to qualification and alerts. A missing marker, unexpected job, absent shard or unknown result is incomplete evidence and raises an alert.
+Eight-hour `Nightly` windows open at 03:23, 11:23 and 19:23 Singapore time. GitHub has three scheduled opportunities per window. The first run created in the window on `main` owns it, with the lower run ID breaking ties. The planner checks the complete window including queued, cancelled and failed runs. Missing or inconsistent history stops selection. Manual runs remain independent.
+
+Later triggers record `Record duplicate Nightly trigger` in the gate. They skip audits, builds, distribution and retention, and cannot close alerts or replace the first result in the report. To recover a failed run, inspect the original attempt. All three triggers still depend on GitHub scheduling.
+
+The first run selects the full matrix when `main` advances or when build history confirms a missing packaging trigger. Otherwise unchanged source needs only dependency audits. The audit-only marker makes that intentional scope visible to qualification and alerts. A missing marker, unexpected job, absent shard or unknown result is incomplete evidence and raises an alert.
 
 `Nightly CI Alert` handles completed Nightly and Nightly Build runs immediately. When an automatic build skips all jobs, it checks the exact upstream attempt. A manual regression or a failed scheduled regression does not request automatic packaging. Unexpected skips still need investigation.
 
@@ -39,7 +43,7 @@ Recovery uses GitHub's **Re-run failed jobs** operation. It does not dispatch a 
 
 Recovery stops when the source is superseded, the exact regression evidence is unavailable or invalid, required API evidence is unknown, or the retry limit is reached. A withdrawn or already distributed build is not sent through distribution again. Review the alert and the distribution repository index history before taking any manual recovery action.
 
-Each deadline check also looks back past audit-only runs to the most recent full regression at the current commit. Only failed automatic builds with a known pre-signing failure or a failed public check after verified distribution are eligible. Cancellation, unknown failures, signing failures, and an uncertain index switch require review. A later manual build blocks the scheduled retry. GitHub can omit successful prerequisites on a partial rerun. A missing receipt can be recovered only from an earlier attempt of that same run. A later explicit result takes precedence.
+Each deadline check also looks back past audit-only runs to the most recent full regression at the current commit. Automatic recovery covers known pre-signing failures and failed public checks after verified distribution. It also covers a failed build where every affected job was a hosted Mac packaging job with zero executed steps, no assigned runner and an explicit GitHub acquisition failure annotation. Whole-run cancellation, ambiguous cancellations, mixed failures, signing failures and an uncertain index switch require review. A later manual build blocks the scheduled retry. GitHub can omit successful prerequisites on a partial rerun. A missing receipt can be recovered only from an earlier attempt of that same run. A later explicit result takes precedence.
 
 For an intentional rebuild of the same commit, select protected distribution and enter the exact live version in `replace_version`. Allocation and publication both require that version to match the current index and its highest published version. A competing switch or withdrawal invalidates the request. Leave the input empty for ordinary recovery.
 

@@ -985,9 +985,7 @@ describe("responsive shell transitions and mobile-native UX", () => {
     }
   });
 
-  it("keeps the reconnecting Host selector stable and puts route and Retry in its popover", async () => {
-    const prevW = window.innerWidth;
-    const prevH = window.innerHeight;
+  function createRemoteHostFixture(scenario: "reconnecting" | "two-live") {
     const client = createFixtureClient({ script: false, latencyMs: 0 });
     const baseStore = createHostStore(client, { reconnectDelayMs: 50 });
     const recheckSpy = vi.fn(async () => {});
@@ -1005,11 +1003,14 @@ describe("responsive shell transitions and mobile-native UX", () => {
       authorization: null,
       paths: ["lan", "tailscale", "relay"],
       mode: "auto",
-      connection: "reconnecting",
-      error: "Relay heartbeat timeout",
+      connection: scenario === "reconnecting" ? "reconnecting" : "live",
+      error: scenario === "reconnecting" ? "Relay heartbeat timeout" : null,
       rttMs: 185,
     };
     const hostSources: HostSourceSummary[] = [remoteSource];
+    if (scenario === "two-live") {
+      hostSources.unshift({ ...remoteSource, key: "remote-lab", reference: "host:lab", name: "Lab Linux" });
+    }
     let cachedBase = baseStore.getState();
     let cachedWrapped = { ...cachedBase, hostSources };
     const wrappedStore: HostStore = {
@@ -1022,7 +1023,7 @@ describe("responsive shell transitions and mobile-native UX", () => {
         }
         return cachedWrapped;
       },
-      connectionForWorkspace: () => "reconnecting",
+      connectionForWorkspace: () => remoteSource.connection,
       recheck: recheckSpy,
       directory: {
         add: async () => {},
@@ -1038,6 +1039,44 @@ describe("responsive shell transitions and mobile-native UX", () => {
         sourceForProject: () => remoteSource,
       },
     };
+    return { client, baseStore, wrappedStore, recheckSpy };
+  }
+
+  it("keeps the mobile Hub Host count actionable and shows the conversation's Host as tab metadata", async () => {
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    const { client, baseStore, wrappedStore } = createRemoteHostFixture("two-live");
+    try {
+      setViewport(390, 844);
+      render(<Workbench store={wrappedStore} platform={webPlatform()} storageKey={null} synthetic />);
+      await waitFor(() => expect(baseStore.getState().connection).toBe("live"));
+
+      const hosts = await screen.findByRole("button", { name: /^Host 连接/ });
+      expect(hosts.querySelector(".mob-host-btn-meta")?.textContent).toBe("2/2");
+      fireEvent.click(hosts);
+      expect(document.querySelectorAll(".conn-pop .conn-pop-row")).toHaveLength(2);
+      fireEvent.keyDown(document, { key: "Escape" });
+
+      fireEvent.click(document.querySelector(".mob-agent-main")!);
+      const title = await screen.findByRole("button", { name: /^切换标签，当前/ });
+      expect(screen.getByRole("button", { name: /^Host 连接/ }).dataset.phase).toBe("live");
+      const label = title.querySelector('.mob-title-subrow .mob-host-label[data-conn="live"]');
+      expect(label?.textContent).toBe("Studio Mac");
+      expect(label?.querySelector('.host-chip-dot[data-conn="live"]')).toBeTruthy();
+      expect(title.querySelector(".host-chip")).toBeNull();
+      fireEvent.click(label!);
+      expect(document.querySelector(".mob-tabs-list")).toBeTruthy();
+    } finally {
+      setViewport(prevW, prevH);
+      baseStore.stop();
+      client.dispose();
+    }
+  });
+
+  it("keeps the reconnecting Host selector stable and puts route and Retry in its popover", async () => {
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    const { client, baseStore, wrappedStore, recheckSpy } = createRemoteHostFixture("reconnecting");
     try {
       setViewport(1440, 900);
       render(<Workbench store={wrappedStore} platform={webPlatform()} storageKey={null} synthetic />);
@@ -1734,6 +1773,54 @@ describe("responsive shell transitions and mobile-native UX", () => {
       expect(document.documentElement.style.zoom).toBe("0.5");
       pressPrimaryShortcut("-");
       expect(document.documentElement.style.zoom).toBe("0.5");
+    } finally {
+      setViewport(prevW, prevH);
+      store.stop();
+      client.dispose();
+    }
+  });
+
+  it("moves the Talk menu into the selected landscape tablet tab without replacing the reader", async () => {
+    await preloadCompanionSurfaces();
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    const client = createFixtureClient({ script: false, latencyMs: 0 });
+    const store = createHostStore(client);
+    try {
+      setViewport(960, 640);
+      render(<Workbench store={store} platform={{ ...webPlatform(), kind: "mobile" }} storageKey={null} synthetic />);
+      await waitFor(() => expect(store.getState().connection).toBe("live"));
+      chooseDestinationMenuItem(/^Ramulus/);
+      fireEvent.click(await screen.findByRole("button", { name: "试用实验版" }));
+      const tab = await screen.findByRole("tab", { name: "Ramulus", selected: true });
+      await waitFor(() => expect(document.querySelector(".companion-stream-scroll")).toBeTruthy());
+      const reader = document.querySelector(".companion-stream-scroll");
+      expect(document.querySelector(".companion-talk-capsule")).toBeNull();
+      expect(reader?.closest("[data-talk-in-tab]")).toBeTruthy();
+      expect(tab.getAttribute("aria-haspopup")).toBe("menu");
+      fireEvent.keyDown(tab, { key: "ArrowDown" });
+      fireEvent.click(await screen.findByRole("menuitem", { name: "搜索对话" }));
+      const input = await screen.findByRole("searchbox", { name: "搜索对话" });
+      fireEvent.change(input, { target: { value: "Tablet" } });
+
+      act(() => setViewport(820, 1180));
+      await waitFor(() => expect(document.querySelector(".companion-talk-capsule")).toBeTruthy());
+      expect(reader?.closest("[data-talk-in-tab]")).toBeNull();
+      expect(tab.hasAttribute("aria-haspopup")).toBe(false);
+      act(() => setViewport(1180, 820));
+      await waitFor(() => expect(tab.getAttribute("aria-haspopup")).toBe("menu"));
+      expect(document.querySelector(".companion-stream-scroll")).toBe(reader);
+      expect(document.querySelector(".companion-search-input")).toBe(input);
+      expect((input as HTMLInputElement).value).toBe("Tablet");
+      fireEvent.click(tab);
+      expect(await screen.findByRole("menuitem", { name: "搜索对话" })).toBeTruthy();
+      fireEvent.click(tab);
+      await waitFor(() => expect(screen.queryByRole("menuitem", { name: "搜索对话" })).toBeNull());
+      fireEvent.click(tab);
+      expect(await screen.findByRole("menuitem", { name: "搜索对话" })).toBeTruthy();
+      act(() => setViewport(820, 1180));
+      await waitFor(() => expect(screen.queryByRole("menuitem", { name: "搜索对话" })).toBeNull());
+      expect(document.querySelector(".companion-search-input")).toBe(input);
     } finally {
       setViewport(prevW, prevH);
       store.stop();

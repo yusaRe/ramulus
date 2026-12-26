@@ -385,6 +385,10 @@ export interface CommandStore extends UnitOfWork, WorkspaceReader, AgentRecords,
   saveWorktreeOp(op: WorktreeOperation): void;
   worktreeDiscoverySettings(): HostWorktreeDiscoverySettings;
   saveWorktreeDiscoverySettings(settings: HostWorktreeDiscoverySettings): HostWorktreeDiscoverySettings;
+  userPreferences?(): import("@ramulus/core").UserPreferencesDocument | null;
+  patchUserPreferences?(
+    patch: import("@ramulus/core").UserPreferencesPatch,
+  ): import("@ramulus/core").UserPreferencesDocument;
   permissionSettings?(): HostPermissionSettings;
   assignments(): Assignment[];
   assignmentForTarget(hostId: string, agentId: string): Assignment | null;

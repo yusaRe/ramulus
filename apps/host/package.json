@@ -26,6 +26,7 @@
     "@ramulus/profile": "workspace:*",
     "@ramulus/relay-transport": "workspace:*",
     "@ramulus/spec": "workspace:*",
+    "@simplewebauthn/server": "catalog:",
     "better-sqlite3": "catalog:",
     "fflate": "catalog:",
     "hono": "catalog:",

@@ -98,11 +98,13 @@ async function openAgents({
   hostKind = "local",
   baseUrl = "http://127.0.0.1:4317",
   agentSoftware,
+  probing,
 }: {
   kind?: PlatformKind;
   hostKind?: Host["kind"];
   baseUrl?: string;
   agentSoftware?: AgentSoftwareClient;
+  probing?: { id: string; wait: Promise<void> };
 }) {
   const client = createFixtureClient({ latencyMs: 0, script: false });
   const store = createHostStore({
@@ -110,8 +112,18 @@ async function openAgents({
     baseUrl,
     snapshot: async (signal) => {
       const snapshot = await client.snapshot(signal);
+      const checking = snapshot.executors.find((e) => e.id === probing?.id);
+      if (checking) checking.readiness = { ...checking.readiness, status: "probing" };
       return { ...snapshot, host: { ...snapshot.host, kind: hostKind } };
     },
+    ...(probing
+      ? {
+          async refreshExecutor(id: string) {
+            await probing.wait;
+            return client.refreshExecutor?.(id) ?? null;
+          },
+        }
+      : {}),
     ...(agentSoftware ? { agentSoftware } : {}),
   });
   const view = render(<Workbench store={store} platform={{ kind }} storageKey={null} />);
@@ -138,6 +150,32 @@ async function openAgents({
 }
 
 describe("Unified Agents Page in Settings", () => {
+  it("announces probing once without repeating a visible label across the row and detail sheet", async () => {
+    let finish!: () => void;
+    const wait = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const view = await openAgents({ probing: { id: "claude", wait } });
+    try {
+      const row = view.container.querySelector<HTMLElement>('[data-setting="agents.claude"]')!;
+      const checkPending = (el: HTMLElement) => {
+        const pill = within(el).getByRole("button", { name: "检测中…" });
+        expect(pill.getAttribute("aria-busy")).toBe("true");
+        expect(pill.hasAttribute("disabled")).toBe(true);
+        expect(el.textContent).not.toContain("检测中…");
+      };
+      checkPending(row);
+      fireEvent.click(row.querySelector(".eh-main")!);
+      const dialog = await screen.findByRole("dialog", { name: "Claude Code" });
+      checkPending(dialog);
+      finish();
+      await within(dialog).findByRole("button", { name: "使用" });
+      expect(row.querySelector('[aria-busy="true"]')).toBeNull();
+    } finally {
+      view.close();
+    }
+  });
+
   it("shows unified single-column Installed & Available sections, status filters, Update All, Get install pill, and cancel flow", async () => {
     let state = CHECKED;
     let codex = CODEX;

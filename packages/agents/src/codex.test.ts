@@ -748,6 +748,36 @@ rl.on("line", (line) => {
     expect(fx.inbound().some((f) => f.id === 100)).toBe(false);
   });
 
+  it("coalesces process-wide log write failures across sessions only within the same profile and window", async () => {
+    const fx = fixtureEnv("codex", "fake-codex.mjs");
+    tempDirs.push(fx.dir);
+    const adapter = createCodexAdapter({ env: fx.env });
+    const run = async (home = fx.env.CODEX_HOME!) => {
+      const session = await adapter.start(startOptions(fx.dir, { env: { CODEX_HOME: home } }));
+      sessions.push(session);
+      const events = new EventLog(session);
+      await session.send(text("log write failure"));
+      await events.waitFor("turn.done");
+      return events.of("status.notice").map((event) => event.message);
+    };
+    const warning =
+      "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics.";
+    const first = [warning, warning, "Another warning"];
+    const now = Date.now;
+    let offset = 0;
+    const clock = vi.spyOn(Date, "now").mockImplementation(() => now() + offset);
+    try {
+      expect(await run()).toEqual(first);
+      offset = 4 * 60_000;
+      expect(await run()).toEqual([warning, "Another warning"]);
+      expect(await run(join(fx.dir, "other"))).toEqual(first);
+      offset = 5 * 60_000;
+      expect(await run()).toEqual(first);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("keeps non-blocking input on its original RPC and marks secret fields", async () => {
     const { session, events, fx } = await open();
     await session.send(text("nonblocking question"));

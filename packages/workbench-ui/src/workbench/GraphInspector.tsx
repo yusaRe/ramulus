@@ -3,7 +3,7 @@
 // structured AgentReport findings/artifacts with workspace-aware jumps, and live actions.
 import "./orchestration-cards.css";
 import { type CrossAgentQuestion, contextRefToRamulusUri, shortenIdentifier, unscopeIdentifier } from "@ramulus/core";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useConversation, useHostStore, useVisibleHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { ExecLogo, ExecMark, Icon } from "../icons.tsx";
@@ -11,6 +11,11 @@ import { openRamulusUri } from "../model/ramulus-navigation.ts";
 import { copyClientText } from "../platform-io.ts";
 import { openPairRemoteHostDialog } from "../settings/host/HostConnections.tsx";
 import { useShell } from "../shell/context.ts";
+import { canAnimateStage } from "../shell/stage-motion.ts";
+import { rubberBandOffset } from "../ui/BottomSheet.tsx";
+import { Disclosure } from "../ui/Disclosure.tsx";
+import { motionTime } from "../ui/gesture-motion.ts";
+import type { MenuItem } from "../ui/overlays.tsx";
 import { archetypeIcon, archetypeLabel, routingSourceLabel } from "./draft-orch-model.ts";
 import { EntityIdChip, SessionIdBadge } from "./EntityIdChip.tsx";
 import {
@@ -137,14 +142,14 @@ export function GraphNodeActions({
   rootWorkspaceId,
   actions,
   size = "xs",
-  compact = false,
+  onShowQuestion,
 }: {
   item: EnrichedGraphNode;
   graph?: EnrichedGraph | undefined;
   rootWorkspaceId: string | null;
   actions: GraphInspectorActions;
   size?: "xs" | "sm";
-  compact?: boolean;
+  onShowQuestion?: (() => void) | undefined;
 }) {
   const api = useShell();
   const t = useT();
@@ -155,7 +160,7 @@ export function GraphNodeActions({
   );
   const { node, displayStatus, assignment } = item;
   const asgnId = node.assignmentId;
-  const busy = actions.busyAction !== null;
+  const blocked = actions.busyAction !== null || !actions.live;
 
   const isConfirmGate = Boolean(assignment?.graphConfirmGate || node.graphConfirmGate);
   const isUnlaunchedDraft = isEditableUnlaunchedNode(item);
@@ -197,15 +202,102 @@ export function GraphNodeActions({
     (displayStatus === "completed" || displayStatus === "partial");
 
   const openIsPrimary =
-    !canApprove && !canReconcile && (displayStatus === "awaiting_approval" || displayStatus === "awaiting_question");
+    !onShowQuestion && (displayStatus === "awaiting_approval" || displayStatus === "awaiting_question");
+
+  const showRetry = canRetry && !canReconcile;
+  const showConnect = canConnect && isUnlaunchedDraft;
+  const showStop = canCancel && !isUnlaunchedDraft && !showRetry && !canApprove && !item.openQuestions.length;
+  const pendingInMenu =
+    (!showStop && actions.busyAction === `cancel:${asgnId}`) ||
+    (!showRetry && actions.busyAction === `retry:${asgnId}`);
+  const more: MenuItem[] = [];
+  const moreAnchor = useRef<HTMLButtonElement>(null);
+
+  if (canRetry && asgnId) {
+    if (!showRetry) {
+      more.push({ label: t("orch.retry"), icon: "reset", disabled: blocked, run: () => actions.onRetry(asgnId) });
+    }
+    if (readyExecutors.length >= 2) {
+      more.push({
+        label: t("orch.retryWith"),
+        icon: "reset",
+        disabled: blocked,
+        submenu: () =>
+          readyExecutors.map((ex) => ({
+            label: ex.name,
+            mark: <ExecMark executor={ex.id} />,
+            checked: ex.id === (assignment?.executor ?? node.executor),
+            run: () => actions.onRetry(asgnId, { executor: ex.id }),
+          })),
+      });
+    }
+  }
+  if (canCompareWt && rootWorkspaceId) {
+    more.push({
+      label: t("graph.inspector.compareWorktree"),
+      icon: "compare",
+      run: () => actions.onCompareWorktree?.(rootWorkspaceId, node.workspaceId),
+    });
+  }
+  if (canDeliverWt) {
+    more.push({
+      label: t("orch.inline.deliver"),
+      icon: "commit",
+      run: () => actions.onDeliverWorktree?.(node.workspaceId),
+    });
+  }
+  if (canConnect && !showConnect) {
+    more.push({
+      label: t("graph.connectNode"),
+      icon: "link",
+      disabled: blocked,
+      run: () => actions.onStartConnect?.(item.id),
+    });
+  }
+  if (canBeDependencySource(item) && asgnId && actions.onOpenAddDownstream) {
+    more.push({
+      label: t("graph.addDownstream"),
+      icon: "plus",
+      disabled: blocked,
+      run: () => {
+        if (moreAnchor.current) actions.onOpenAddDownstream?.(moreAnchor.current, asgnId);
+      },
+    });
+  }
+  if (canCancel && asgnId) {
+    if (!showStop) {
+      more.push({
+        label: isUnlaunchedDraft ? t("orch.removeTask") : t("orch.cancelTask"),
+        icon: isUnlaunchedDraft ? "trash" : "stop",
+        danger: true,
+        disabled: blocked,
+        run: () => actions.onCancel(asgnId),
+      });
+    }
+    if (!isUnlaunchedDraft && item.dependentIds.length > 0) {
+      more.push({
+        label: t("orch.cancelCascade"),
+        icon: "stop",
+        danger: true,
+        disabled: blocked,
+        run: () => actions.onCancel(asgnId, { cascade: true }),
+      });
+    }
+  }
 
   return (
     <div className="graph-act-row">
+      {onShowQuestion ? (
+        <button type="button" className={`btn ${size} primary`} onClick={onShowQuestion}>
+          <Icon name="reply" cls="xs" />
+          <span>{t("orch.replySend")}</span>
+        </button>
+      ) : null}
       {canApprove && asgnId ? (
         <button
           type="button"
           className={`btn ${size} primary`}
-          disabled={busy || !actions.live}
+          disabled={blocked}
           onClick={() => actions.onApproveGate(asgnId)}
         >
           {actions.busyAction === `approve:${asgnId}` ? (
@@ -221,7 +313,7 @@ export function GraphNodeActions({
         <button
           type="button"
           className={`btn ${size} primary`}
-          disabled={busy || !actions.live}
+          disabled={blocked}
           onClick={() => actions.onReconcile(asgnId)}
         >
           {actions.busyAction === `reconcile:${asgnId}` ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
@@ -229,69 +321,23 @@ export function GraphNodeActions({
         </button>
       ) : null}
 
-      {canRetry && asgnId ? (
-        <>
-          <button
-            type="button"
-            className={`btn ${size}${displayStatus === "failed" || displayStatus === "cancelled" ? " primary" : ""}`}
-            disabled={busy || !actions.live}
-            onClick={() => actions.onRetry(asgnId)}
-          >
-            {actions.busyAction === `retry:${asgnId}` ? <span className="spin" /> : <Icon name="reset" cls="xs" />}
-            <span>{t("orch.retry")}</span>
-          </button>
-          {readyExecutors.length >= 2 ? (
-            <button
-              type="button"
-              className={`btn ${size} ghost`}
-              disabled={busy || !actions.live}
-              aria-haspopup="menu"
-              onClick={(e) => {
-                api.overlays.menu(
-                  e.currentTarget,
-                  readyExecutors.map((ex) => ({
-                    label: ex.name,
-                    mark: <ExecMark executor={ex.id} />,
-                    checked: ex.id === (assignment?.executor ?? node.executor),
-                    run: () => actions.onRetry(asgnId, { executor: ex.id }),
-                  })),
-                );
-              }}
-            >
-              <span>{t("orch.retryWith")}</span>
-              <Icon name="down" cls="xs" />
-            </button>
-          ) : null}
-        </>
-      ) : null}
-
-      {canCompareWt && rootWorkspaceId ? (
+      {showRetry && asgnId ? (
         <button
           type="button"
-          className={`btn ${size} ghost`}
-          onClick={() => actions.onCompareWorktree?.(rootWorkspaceId, node.workspaceId)}
+          className={`btn ${size} primary`}
+          disabled={blocked}
+          onClick={() => actions.onRetry(asgnId)}
         >
-          <Icon name="compare" cls="xs" />
-          <span>{t("graph.inspector.compareWorktree")}</span>
+          {actions.busyAction === `retry:${asgnId}` ? <span className="spin" /> : <Icon name="reset" cls="xs" />}
+          <span>{t("orch.retry")}</span>
         </button>
       ) : null}
 
-      {canDeliverWt ? (
+      {showConnect ? (
         <button
           type="button"
-          className={`btn ${size} ghost`}
-          onClick={() => actions.onDeliverWorktree?.(node.workspaceId)}
-        >
-          <Icon name="commit" cls="xs" />
-          <span>{t("orch.inline.deliver")}</span>
-        </button>
-      ) : null}
-
-      {canConnect ? (
-        <button
-          type="button"
-          className={`btn ${size} ghost`}
-          disabled={busy || !actions.live}
+          className={`btn ${size}`}
+          disabled={blocked}
           onClick={() => actions.onStartConnect?.(item.id)}
         >
           <Icon name="link" cls="xs" />
@@ -299,57 +345,16 @@ export function GraphNodeActions({
         </button>
       ) : null}
 
-      {canBeDependencySource(item) && asgnId && actions.onOpenAddDownstream ? (
+      {showStop && asgnId ? (
         <button
           type="button"
-          className={`btn ${size} ghost`}
-          disabled={busy || !actions.live}
-          onClick={(e) => actions.onOpenAddDownstream?.(e.currentTarget, asgnId)}
+          className={`btn ${size} ghost orch-cancel-btn`}
+          disabled={blocked}
+          onClick={() => actions.onCancel(asgnId)}
         >
-          <Icon name="plus" cls="xs" />
-          <span>{compact ? t("graph.addDownstreamShort") : t("graph.addDownstream")}</span>
+          {actions.busyAction === `cancel:${asgnId}` ? <span className="spin" /> : <Icon name="stop" cls="xs" />}
+          <span>{t("orch.cancelTask")}</span>
         </button>
-      ) : null}
-
-      {canCancel && asgnId ? (
-        <>
-          {compact && isUnlaunchedDraft ? (
-            <button
-              type="button"
-              className="ibtn sm orch-cancel-btn graph-act-trail"
-              aria-label={t("orch.removeTask")}
-              data-tip={t("orch.removeTask")}
-              disabled={busy || !actions.live}
-              onClick={() => actions.onCancel(asgnId)}
-            >
-              {actions.busyAction === `cancel:${asgnId}` ? <span className="spin" /> : <Icon name="trash" cls="xs" />}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={`btn ${size} ghost orch-cancel-btn`}
-              disabled={busy || !actions.live}
-              onClick={() => actions.onCancel(asgnId)}
-            >
-              {actions.busyAction === `cancel:${asgnId}` ? (
-                <span className="spin" />
-              ) : (
-                <Icon name={isUnlaunchedDraft ? "x" : "stop"} cls="xs" />
-              )}
-              <span>{isUnlaunchedDraft ? t("orch.removeTask") : t("orch.cancelTask")}</span>
-            </button>
-          )}
-          {!isUnlaunchedDraft && item.dependentIds.length > 0 ? (
-            <button
-              type="button"
-              className={`btn ${size} ghost orch-cancel-btn`}
-              disabled={busy || !actions.live}
-              onClick={() => actions.onCancel(asgnId, { cascade: true })}
-            >
-              <span>{t("orch.cancelCascade")}</span>
-            </button>
-          ) : null}
-        </>
       ) : null}
 
       {node.agentId ? (
@@ -366,9 +371,22 @@ export function GraphNodeActions({
           }}
         >
           <span>{t("orch.openAgent")}</span>
-          <Icon name="arrowR" cls="xs" />
         </button>
-      ) : assignment?.status === "pending_deps" ? null : null}
+      ) : null}
+      {more.length > 0 ? (
+        <button
+          ref={moreAnchor}
+          type="button"
+          className="ibtn graph-act-more"
+          disabled={pendingInMenu}
+          aria-label={t("common.more")}
+          aria-haspopup="menu"
+          data-tip={t("common.more")}
+          onClick={(event) => api.overlays.menu(event.currentTarget, more, { align: "end", toggle: true })}
+        >
+          {pendingInMenu ? <span className="spin" /> : <Icon name="more" cls="sm" />}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -588,6 +606,12 @@ export function GraphInspectorBody({
     parentNode || depNodes.length || childNodes.length || dependentNodes.length || upstreamCandidates.length > 0,
   );
 
+  const hasTaskDetails =
+    assignment &&
+    (assignment.context.acceptanceCriteria.length > 0 ||
+      assignment.context.constraints.length > 0 ||
+      (assignment.context.refs?.length ?? 0) > 0);
+
   const gateText =
     node.gate === "human"
       ? t("graph.inspector.gateHuman")
@@ -605,7 +629,7 @@ export function GraphInspectorBody({
       {node.offline || (reason && (tone === "att" || tone === "err")) ? (
         <div className={`graph-ins-callout is-${node.offline ? "att" : tone}`}>
           <Icon name={tone === "err" ? "info" : "shield"} cls="xs" />
-          <span className="grow">{node.offline ? t("graph.offlineHost") : reason}</span>
+          <span className="grow graph-ins-reason">{node.offline ? t("graph.offlineHost") : reason}</span>
           {node.offline && node.hostId && actions.onReconnectPeer ? (
             <button
               type="button"
@@ -679,132 +703,6 @@ export function GraphInspectorBody({
       {openQuestions.map((q) => (
         <InlineQuestionBox key={q.id} question={q} live={actions.live} onReply={actions.onReplyQuestion} />
       ))}
-
-      {/* Causal Flow & Lineage Navigator */}
-      {hasRelations ? (
-        <section className="graph-ins-sec">
-          <h4 className="graph-ins-label">{t("graph.inspector.relations")}</h4>
-          <div className="graph-ins-rel-groups">
-            {parentNode ? (
-              <div className="graph-ins-rel-row">
-                <span className="graph-ins-rel-k">{t("graph.inspector.delegatedBy")}</span>
-                <button
-                  type="button"
-                  className="graph-rel-chip"
-                  onClick={() => actions.onSelectNode(parentNode.id, true)}
-                >
-                  <span className={`graph-rel-dot is-${parentNode.tone}`} aria-hidden="true" />
-                  <span className="ell">{parentNode.node.title}</span>
-                </button>
-              </div>
-            ) : null}
-
-            {depNodes.length > 0 || upstreamCandidates.length > 0 ? (
-              <div className="graph-ins-rel-row">
-                <span className="graph-ins-rel-k">{t("graph.dependsOn")}</span>
-                <div className="graph-ins-rel-list">
-                  {depNodes.map((d) => {
-                    const srcAsgnId = d.node.assignmentId;
-                    const tgtAsgnId = node.assignmentId;
-                    const canUnlink = Boolean(canEditNode && srcAsgnId && tgtAsgnId && actions.onDisconnectDependency);
-                    return (
-                      <span key={d.id} className={`graph-rel-chip-wrap${canUnlink ? " is-removable" : ""}`}>
-                        <button
-                          type="button"
-                          className="graph-rel-chip is-dep"
-                          onClick={() => actions.onSelectNode(d.id, true)}
-                        >
-                          <span className={`graph-rel-dot is-${d.tone}`} aria-hidden="true" />
-                          <span className="ell">{d.node.title}</span>
-                        </button>
-                        {canUnlink && srcAsgnId && tgtAsgnId ? (
-                          <button
-                            type="button"
-                            className="graph-rel-unlink"
-                            aria-label={t("graph.unlinkEdge")}
-                            data-tip={t("graph.unlinkEdge")}
-                            disabled={actions.busyAction !== null}
-                            onClick={() => void actions.onDisconnectDependency?.(srcAsgnId, tgtAsgnId)}
-                          >
-                            <Icon name="x" cls="xs" />
-                          </button>
-                        ) : null}
-                      </span>
-                    );
-                  })}
-                  {canEditNode && upstreamCandidates.length > 0 && node.assignmentId && actions.onConnectDependency ? (
-                    <button
-                      type="button"
-                      className="graph-rel-chip is-add-dep"
-                      disabled={actions.busyAction !== null}
-                      aria-haspopup="menu"
-                      onClick={(e) => {
-                        const tgtAsgnId = node.assignmentId;
-                        if (!tgtAsgnId) return;
-                        api.overlays.menu(
-                          e.currentTarget,
-                          upstreamCandidates.flatMap((cand) => {
-                            const srcAsgnId = cand.node.assignmentId;
-                            if (!srcAsgnId) return [];
-                            return [
-                              {
-                                label: cand.node.title,
-                                mark: <ExecMark executor={cand.node.executor} />,
-                                run: () => void actions.onConnectDependency?.(srcAsgnId, tgtAsgnId),
-                              },
-                            ];
-                          }),
-                        );
-                      }}
-                    >
-                      <Icon name="plus" cls="xs" />
-                      <span>{t("graph.addDependency")}</span>
-                    </button>
-                  ) : null}
-                </div>
-              </div>
-            ) : null}
-
-            {dependentNodes.length > 0 ? (
-              <div className="graph-ins-rel-row">
-                <span className="graph-ins-rel-k">{t("graph.inspector.downstream")}</span>
-                <div className="graph-ins-rel-list">
-                  {dependentNodes.map((d) => (
-                    <button
-                      key={d.id}
-                      type="button"
-                      className="graph-rel-chip is-dep"
-                      onClick={() => actions.onSelectNode(d.id, true)}
-                    >
-                      <span className={`graph-rel-dot is-${d.tone}`} aria-hidden="true" />
-                      <span className="ell">{d.node.title}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-
-            {childNodes.length > 0 ? (
-              <div className="graph-ins-rel-row">
-                <span className="graph-ins-rel-k">{t("graph.inspector.children")}</span>
-                <div className="graph-ins-rel-list">
-                  {childNodes.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className="graph-rel-chip"
-                      onClick={() => actions.onSelectNode(c.id, true)}
-                    >
-                      <span className={`graph-rel-dot is-${c.tone}`} aria-hidden="true" />
-                      <span className="ell">{c.node.title}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
 
       {/* Latest Structured Report */}
       {latestReport ? (
@@ -916,7 +814,7 @@ export function GraphInspectorBody({
         <section className="graph-ins-sec">
           <div className="graph-ins-sec-head">
             <h4 className="graph-ins-label">{t("graph.inspector.objective")}</h4>
-            {canEditNode && !editing ? (
+            {canEditNode && !editing && !onEditingNodeIdChange ? (
               <button
                 type="button"
                 className="btn xs ghost"
@@ -939,228 +837,377 @@ export function GraphInspectorBody({
           ) : (
             <p className="graph-ins-prose">{assignment.context.objective}</p>
           )}
-          {assignment.context.acceptanceCriteria.length > 0 ? (
-            <div className="graph-ins-sub">
-              <span className="graph-ins-sub-k">{t("graph.inspector.criteria")}</span>
-              <ul className="graph-ins-bullets">
-                {withUniqueKeys(assignment.context.acceptanceCriteria, (c) => c).map(
-                  ({ key: criteriaKey, value: c }) => (
-                    <li key={criteriaKey}>
-                      <Icon name="check" cls="xs" />
-                      <span>{c}</span>
-                    </li>
-                  ),
-                )}
-              </ul>
-            </div>
-          ) : null}
-          {assignment.context.constraints.length > 0 ? (
-            <div className="graph-ins-sub">
-              <span className="graph-ins-sub-k">{t("graph.inspector.constraints")}</span>
-              <div className="graph-ins-chips">
-                {withUniqueKeys(assignment.context.constraints, (c) => c).map(({ key: constraintKey, value: c }) => (
-                  <span key={constraintKey} className="orch-chip">
-                    {c}
-                  </span>
-                ))}
-              </div>
-            </div>
-          ) : null}
-          {(assignment.context.refs ?? []).length > 0 ? (
-            <div className="graph-ins-sub">
-              <span className="graph-ins-sub-k">{t("graph.inspector.refs")}</span>
-              <div className="graph-ins-chips">
-                {withUniqueKeys(assignment.context.refs, (ref) => JSON.stringify(ref)).map(
-                  ({ key: refKey, value: ref }) => {
-                    if (ref.kind === "file") {
-                      return (
-                        <button
-                          key={refKey}
-                          type="button"
-                          className="orch-chip is-btn mono"
-                          onClick={() => actions.onOpenFile(ref.workspaceId, ref.path, ref.lines?.[0])}
-                        >
-                          <Icon name="file" cls="xs" />
-                          <span>{ref.path}</span>
-                        </button>
-                      );
-                    }
-                    const uri = contextRefToRamulusUri(ref);
-                    const label =
-                      ref.kind === "artifact"
-                        ? ref.label
-                        : ref.kind === "agent"
-                          ? shortenIdentifier(unscopeIdentifier(ref.agentRef.agentId), 14)
-                          : ref.kind === "report"
-                            ? shortenIdentifier(unscopeIdentifier(ref.reportId), 14)
-                            : ref.kind === "spec"
-                              ? ref.relPath
-                              : ref.kind === "diff"
-                                ? (ref.paths?.[0] ?? "diff")
-                                : ref.kind === "terminal"
-                                  ? (ref.name ?? shortenIdentifier(unscopeIdentifier(ref.terminalId), 14))
-                                  : ref.kind === "browser"
-                                    ? (ref.name ?? shortenIdentifier(unscopeIdentifier(ref.sessionId), 14))
-                                    : ref.kind === "computer"
-                                      ? (ref.targetLabel ?? shortenIdentifier(unscopeIdentifier(ref.sessionId), 14))
-                                      : shortenIdentifier(ref.rev, 10);
-                    const icon =
-                      ref.kind === "agent"
-                        ? "agent"
-                        : ref.kind === "report"
-                          ? "report"
-                          : ref.kind === "spec"
-                            ? "spec"
-                            : ref.kind === "diff"
-                              ? "diff"
-                              : ref.kind === "artifact"
-                                ? "artifact"
-                                : ref.kind === "terminal"
-                                  ? "terminal"
-                                  : ref.kind === "browser"
-                                    ? "browser"
-                                    : ref.kind === "computer"
-                                      ? "computer"
-                                      : "worktree";
-                    return (
-                      <EntityIdChip
-                        key={refKey}
-                        icon={icon}
-                        label={label}
-                        rawId={uri ?? label}
-                        copyable={!uri}
-                        onClick={uri ? () => openRamulusUri(api, uri) : undefined}
-                      />
-                    );
-                  },
-                )}
-              </div>
-            </div>
-          ) : null}
         </section>
       ) : null}
 
-      {/* Execution Environment Facts */}
-      <section className="graph-ins-sec">
-        <h4 className="graph-ins-label">{t("graph.inspector.execution")}</h4>
-        <dl className="graph-ins-facts">
-          {node.profile ? (
-            <>
-              <dt>{t("right.profile")}</dt>
-              <dd className="mono">{node.profile}</dd>
-            </>
-          ) : null}
-          {item.archetype ? (
-            <>
-              <dt>{t("graph.inspector.archetype")}</dt>
-              <dd>
-                <span className="orch-arch-badge" data-archetype={item.archetype}>
-                  <Icon name={archetypeIcon(item.archetype)} cls="xs" />
-                  <span>{archetypeLabel(t, item.archetype)}</span>
-                </span>
-              </dd>
-            </>
-          ) : null}
-          {item.routingSource ? (
-            <>
-              <dt>{t("graph.inspector.routingSource")}</dt>
-              <dd>{routingSourceLabel(t, item.routingSource)}</dd>
-            </>
-          ) : null}
-          {item.routingReason ? (
-            <>
-              <dt>{t("graph.inspector.routingReason")}</dt>
-              <dd>{item.routingReason}</dd>
-            </>
-          ) : null}
-          {item.heterogeneousWith ? (
-            <>
-              <dt>{t("graph.inspector.heterogeneousWith")}</dt>
-              <dd>
-                <span className="orch-pill is-ok">
-                  <Icon name="shield" cls="xs" />
-                  <span>{t("orch.card.heterogeneous", { role: item.heterogeneousWith })}</span>
-                </span>
-              </dd>
-            </>
-          ) : null}
-          {item.degradedReason ? (
-            <>
-              <dt>{t("graph.inspector.degradedReason")}</dt>
-              <dd>
-                <span className="orch-pill is-warn">
-                  <Icon name="info" cls="xs" />
-                  <span>{item.degradedReason}</span>
-                </span>
-              </dd>
-            </>
-          ) : null}
-          {assignment?.model || item.agent?.model ? (
-            <>
-              <dt>{t("graph.inspector.model")}</dt>
-              <dd className="mono">
-                {assignment?.model ?? item.agent?.model}
-                {assignment?.effort || item.agent?.effort ? ` · ${assignment?.effort ?? item.agent?.effort}` : ""}
-              </dd>
-            </>
-          ) : null}
-          {scopeText ? (
-            <>
-              <dt>{t("graph.inspector.scope")}</dt>
-              <dd>{scopeText}</dd>
-            </>
-          ) : null}
-          {node.workspaceName ? (
-            <>
-              <dt>{t("graph.inspector.workspace")}</dt>
-              <dd>{node.workspaceName}</dd>
-            </>
-          ) : null}
-          {node.branch ? (
-            <>
-              <dt>{t("graph.inspector.branch")}</dt>
-              <dd className="mono">{node.branch}</dd>
-            </>
-          ) : null}
-          {node.hostName ? (
-            <>
-              <dt>{t("graph.inspector.host")}</dt>
-              <dd>{node.hostName}</dd>
-            </>
-          ) : null}
-          {item.agent?.nativeRef ? (
-            <>
-              <dt>{t("right.native")}</dt>
-              <dd>
-                <SessionIdBadge
-                  executor={item.agent.nativeRef.executor}
-                  nativeId={item.agent.nativeRef.nativeId}
-                  active
-                  compact
-                />
-              </dd>
-            </>
-          ) : item.agent?.nativeSubagent?.nativeId ? (
-            <>
-              <dt>{t("right.native")}</dt>
-              <dd>
-                <SessionIdBadge
-                  executor={item.agent.executor}
-                  nativeId={item.agent.nativeSubagent.nativeId}
-                  active
-                  compact
-                />
-              </dd>
-            </>
-          ) : null}
-          {gateText ? (
-            <>
-              <dt>{t("graph.inspector.gate")}</dt>
-              <dd>{gateText}</dd>
-            </>
-          ) : null}
-        </dl>
-      </section>
+      <div className="graph-ins-folds">
+        {hasTaskDetails ? (
+          <Disclosure
+            variant="section"
+            className="graph-ins-fold"
+            summary={t("graph.inspector.taskDetails")}
+            bodyClassName="graph-ins-sec"
+          >
+            {assignment.context.acceptanceCriteria.length > 0 ? (
+              <div className="graph-ins-sub">
+                <span className="graph-ins-sub-k">{t("graph.inspector.criteria")}</span>
+                <ul className="graph-ins-bullets">
+                  {withUniqueKeys(assignment.context.acceptanceCriteria, (c) => c).map(
+                    ({ key: criteriaKey, value: c }) => (
+                      <li key={criteriaKey}>
+                        <Icon name="check" cls="xs" />
+                        <span>{c}</span>
+                      </li>
+                    ),
+                  )}
+                </ul>
+              </div>
+            ) : null}
+            {assignment.context.constraints.length > 0 ? (
+              <div className="graph-ins-sub">
+                <span className="graph-ins-sub-k">{t("graph.inspector.constraints")}</span>
+                <ul className="graph-ins-constraints">
+                  {withUniqueKeys(assignment.context.constraints, (c) => c).map(({ key: constraintKey, value: c }) => (
+                    <li key={constraintKey}>{c}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {(assignment.context.refs ?? []).length > 0 ? (
+              <div className="graph-ins-sub">
+                <span className="graph-ins-sub-k">{t("graph.inspector.refs")}</span>
+                <div className="graph-ins-chips">
+                  {withUniqueKeys(assignment.context.refs, (ref) => JSON.stringify(ref)).map(
+                    ({ key: refKey, value: ref }) => {
+                      if (ref.kind === "file") {
+                        return (
+                          <button
+                            key={refKey}
+                            type="button"
+                            className="orch-chip is-btn mono"
+                            onClick={() => actions.onOpenFile(ref.workspaceId, ref.path, ref.lines?.[0])}
+                          >
+                            <Icon name="file" cls="xs" />
+                            <span>{ref.path}</span>
+                          </button>
+                        );
+                      }
+                      const uri = contextRefToRamulusUri(ref);
+                      const label =
+                        ref.kind === "artifact"
+                          ? ref.label
+                          : ref.kind === "agent"
+                            ? shortenIdentifier(unscopeIdentifier(ref.agentRef.agentId), 14)
+                            : ref.kind === "report"
+                              ? shortenIdentifier(unscopeIdentifier(ref.reportId), 14)
+                              : ref.kind === "spec"
+                                ? ref.relPath
+                                : ref.kind === "diff"
+                                  ? (ref.paths?.[0] ?? "diff")
+                                  : ref.kind === "terminal"
+                                    ? (ref.name ?? shortenIdentifier(unscopeIdentifier(ref.terminalId), 14))
+                                    : ref.kind === "browser"
+                                      ? (ref.name ?? shortenIdentifier(unscopeIdentifier(ref.sessionId), 14))
+                                      : ref.kind === "computer"
+                                        ? (ref.targetLabel ?? shortenIdentifier(unscopeIdentifier(ref.sessionId), 14))
+                                        : shortenIdentifier(ref.rev, 10);
+                      const icon =
+                        ref.kind === "agent"
+                          ? "agent"
+                          : ref.kind === "report"
+                            ? "report"
+                            : ref.kind === "spec"
+                              ? "spec"
+                              : ref.kind === "diff"
+                                ? "diff"
+                                : ref.kind === "artifact"
+                                  ? "artifact"
+                                  : ref.kind === "terminal"
+                                    ? "terminal"
+                                    : ref.kind === "browser"
+                                      ? "browser"
+                                      : ref.kind === "computer"
+                                        ? "computer"
+                                        : "worktree";
+                      return (
+                        <EntityIdChip
+                          key={refKey}
+                          icon={icon}
+                          label={label}
+                          rawId={uri ?? label}
+                          copyable={!uri}
+                          onClick={uri ? () => openRamulusUri(api, uri) : undefined}
+                        />
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            ) : null}
+          </Disclosure>
+        ) : null}
+
+        {/* Causal Flow & Lineage Navigator */}
+        {hasRelations ? (
+          <Disclosure
+            variant="section"
+            className="graph-ins-fold"
+            summary={t("graph.inspector.relations")}
+            open={canEditNode || undefined}
+          >
+            <div className="graph-ins-rel-groups">
+              {parentNode ? (
+                <div className="graph-ins-rel-row">
+                  <span className="graph-ins-rel-k">{t("graph.inspector.delegatedBy")}</span>
+                  <button
+                    type="button"
+                    className="graph-rel-chip"
+                    onClick={() => actions.onSelectNode(parentNode.id, true)}
+                  >
+                    <span className={`graph-rel-dot is-${parentNode.tone}`} aria-hidden="true" />
+                    <span className="ell">{parentNode.node.title}</span>
+                  </button>
+                </div>
+              ) : null}
+
+              {depNodes.length > 0 || upstreamCandidates.length > 0 ? (
+                <div className="graph-ins-rel-row">
+                  <span className="graph-ins-rel-k">{t("graph.dependsOn")}</span>
+                  <div className="graph-ins-rel-list">
+                    {depNodes.map((d) => {
+                      const srcAsgnId = d.node.assignmentId;
+                      const tgtAsgnId = node.assignmentId;
+                      const canUnlink = Boolean(
+                        canEditNode && srcAsgnId && tgtAsgnId && actions.onDisconnectDependency,
+                      );
+                      return (
+                        <span key={d.id} className={`graph-rel-chip-wrap${canUnlink ? " is-removable" : ""}`}>
+                          <button
+                            type="button"
+                            className="graph-rel-chip is-dep"
+                            onClick={() => actions.onSelectNode(d.id, true)}
+                          >
+                            <span className={`graph-rel-dot is-${d.tone}`} aria-hidden="true" />
+                            <span className="ell">{d.node.title}</span>
+                          </button>
+                          {canUnlink && srcAsgnId && tgtAsgnId ? (
+                            <button
+                              type="button"
+                              className="graph-rel-unlink"
+                              aria-label={t("graph.unlinkEdge")}
+                              data-tip={t("graph.unlinkEdge")}
+                              disabled={actions.busyAction !== null}
+                              onClick={() => void actions.onDisconnectDependency?.(srcAsgnId, tgtAsgnId)}
+                            >
+                              <Icon name="x" cls="xs" />
+                            </button>
+                          ) : null}
+                        </span>
+                      );
+                    })}
+                    {canEditNode &&
+                    upstreamCandidates.length > 0 &&
+                    node.assignmentId &&
+                    actions.onConnectDependency ? (
+                      <button
+                        type="button"
+                        className="graph-rel-chip is-add-dep"
+                        disabled={actions.busyAction !== null}
+                        aria-haspopup="menu"
+                        onClick={(e) => {
+                          const tgtAsgnId = node.assignmentId;
+                          if (!tgtAsgnId) return;
+                          api.overlays.menu(
+                            e.currentTarget,
+                            upstreamCandidates.flatMap((cand) => {
+                              const srcAsgnId = cand.node.assignmentId;
+                              if (!srcAsgnId) return [];
+                              return [
+                                {
+                                  label: cand.node.title,
+                                  mark: <ExecMark executor={cand.node.executor} />,
+                                  run: () => void actions.onConnectDependency?.(srcAsgnId, tgtAsgnId),
+                                },
+                              ];
+                            }),
+                          );
+                        }}
+                      >
+                        <Icon name="plus" cls="xs" />
+                        <span>{t("graph.addDependency")}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {dependentNodes.length > 0 ? (
+                <div className="graph-ins-rel-row">
+                  <span className="graph-ins-rel-k">{t("graph.inspector.downstream")}</span>
+                  <div className="graph-ins-rel-list">
+                    {dependentNodes.map((d) => (
+                      <button
+                        key={d.id}
+                        type="button"
+                        className="graph-rel-chip is-dep"
+                        onClick={() => actions.onSelectNode(d.id, true)}
+                      >
+                        <span className={`graph-rel-dot is-${d.tone}`} aria-hidden="true" />
+                        <span className="ell">{d.node.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+
+              {childNodes.length > 0 ? (
+                <div className="graph-ins-rel-row">
+                  <span className="graph-ins-rel-k">{t("graph.inspector.children")}</span>
+                  <div className="graph-ins-rel-list">
+                    {childNodes.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        className="graph-rel-chip"
+                        onClick={() => actions.onSelectNode(c.id, true)}
+                      >
+                        <span className={`graph-rel-dot is-${c.tone}`} aria-hidden="true" />
+                        <span className="ell">{c.node.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          </Disclosure>
+        ) : null}
+
+        {/* Execution Environment Facts */}
+        <Disclosure
+          variant="section"
+          className="graph-ins-fold"
+          summary={t("graph.inspector.execution")}
+          trailing={node.branch ?? node.workspaceName}
+        >
+          <dl className="graph-ins-facts">
+            {node.profile ? (
+              <>
+                <dt>{t("right.profile")}</dt>
+                <dd className="mono">{node.profile}</dd>
+              </>
+            ) : null}
+            {item.archetype ? (
+              <>
+                <dt>{t("graph.inspector.archetype")}</dt>
+                <dd>
+                  <span className="orch-arch-badge" data-archetype={item.archetype}>
+                    <Icon name={archetypeIcon(item.archetype)} cls="xs" />
+                    <span>{archetypeLabel(t, item.archetype)}</span>
+                  </span>
+                </dd>
+              </>
+            ) : null}
+            {item.routingSource ? (
+              <>
+                <dt>{t("graph.inspector.routingSource")}</dt>
+                <dd>{routingSourceLabel(t, item.routingSource)}</dd>
+              </>
+            ) : null}
+            {item.routingReason ? (
+              <>
+                <dt>{t("graph.inspector.routingReason")}</dt>
+                <dd>{item.routingReason}</dd>
+              </>
+            ) : null}
+            {item.heterogeneousWith ? (
+              <>
+                <dt>{t("graph.inspector.heterogeneousWith")}</dt>
+                <dd>
+                  <span className="orch-pill is-ok">
+                    <Icon name="shield" cls="xs" />
+                    <span>{t("orch.card.heterogeneous", { role: item.heterogeneousWith })}</span>
+                  </span>
+                </dd>
+              </>
+            ) : null}
+            {item.degradedReason ? (
+              <>
+                <dt>{t("graph.inspector.degradedReason")}</dt>
+                <dd>
+                  <span className="orch-pill is-warn">
+                    <Icon name="info" cls="xs" />
+                    <span>{item.degradedReason}</span>
+                  </span>
+                </dd>
+              </>
+            ) : null}
+            {assignment?.model || item.agent?.model ? (
+              <>
+                <dt>{t("graph.inspector.model")}</dt>
+                <dd className="mono">
+                  {assignment?.model ?? item.agent?.model}
+                  {assignment?.effort || item.agent?.effort ? ` · ${assignment?.effort ?? item.agent?.effort}` : ""}
+                </dd>
+              </>
+            ) : null}
+            {scopeText ? (
+              <>
+                <dt>{t("graph.inspector.scope")}</dt>
+                <dd>{scopeText}</dd>
+              </>
+            ) : null}
+            {node.workspaceName ? (
+              <>
+                <dt>{t("graph.inspector.workspace")}</dt>
+                <dd>{node.workspaceName}</dd>
+              </>
+            ) : null}
+            {node.branch ? (
+              <>
+                <dt>{t("graph.inspector.branch")}</dt>
+                <dd className="mono">{node.branch}</dd>
+              </>
+            ) : null}
+            {node.hostName ? (
+              <>
+                <dt>{t("graph.inspector.host")}</dt>
+                <dd>{node.hostName}</dd>
+              </>
+            ) : null}
+            {item.agent?.nativeRef ? (
+              <>
+                <dt>{t("right.native")}</dt>
+                <dd>
+                  <SessionIdBadge
+                    executor={item.agent.nativeRef.executor}
+                    nativeId={item.agent.nativeRef.nativeId}
+                    active
+                    compact
+                  />
+                </dd>
+              </>
+            ) : item.agent?.nativeSubagent?.nativeId ? (
+              <>
+                <dt>{t("right.native")}</dt>
+                <dd>
+                  <SessionIdBadge
+                    executor={item.agent.executor}
+                    nativeId={item.agent.nativeSubagent.nativeId}
+                    active
+                    compact
+                  />
+                </dd>
+              </>
+            ) : null}
+            {gateText ? (
+              <>
+                <dt>{t("graph.inspector.gate")}</dt>
+                <dd>{gateText}</dd>
+              </>
+            ) : null}
+          </dl>
+        </Disclosure>
+      </div>
     </div>
   );
 }
@@ -1187,8 +1234,30 @@ export function GraphInspectorPanel({
   const rootWorkspaceId = graph.rootId ? (graph.nodesById.get(graph.rootId)?.node.workspaceId ?? null) : null;
   const { node, tone, isRunning, displayStatus } = item;
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
-  const swipeStartYRef = useRef<number | null>(null);
-  const swipeHandledRef = useRef(false);
+  const panel = useRef<HTMLElement>(null);
+  const drag = useRef<{ id: number; y: number } | null>(null);
+  const dragged = useRef(false);
+  const startHeight = useRef<number | null>(null);
+  const toggleSheet = () => {
+    if (panel.current && canAnimateStage()) startHeight.current = panel.current.offsetHeight;
+    onToggleExpanded();
+  };
+
+  // Only animate an explicit change of detent, never a live status update or a new selection.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cancel interrupted transitions on selection and rotation
+  useLayoutEffect(() => {
+    const el = panel.current;
+    const from = startHeight.current;
+    startHeight.current = null;
+    if (!el || !from || !canAnimateStage()) return;
+    const style = getComputedStyle(el);
+    const animation = el.animate([{ height: `${from}px` }, { height: `${el.offsetHeight}px` }], {
+      duration: expanded ? motionTime(style, "--motion-sheet", 300) : motionTime(style, "--motion-sheet-exit", 220),
+      easing: style.getPropertyValue("--ease-sheet").trim() || "ease-out",
+      id: "graph-sheet-resize",
+    });
+    return () => animation.cancel();
+  }, [expanded, mode, item.id]);
 
   const canEditNode = Boolean(isEditableUnlaunchedNode(item) && actions.onUpdateNode && actions.live);
   const isEditingCurrent = canEditNode && editingNodeId === item.id;
@@ -1204,158 +1273,101 @@ export function GraphInspectorPanel({
     }
     setEditingNodeId(item.id);
     if (mode === "sheet" && !expanded) {
-      onToggleExpanded();
+      toggleSheet();
     }
   };
 
-  if (mode === "floating") {
-    return (
-      <aside className="graph-inspector is-floating" data-tone={tone} aria-label={t("graph.selected")}>
-        <header className="graph-ins-head">
-          <span className={`graph-node-exec is-${tone}`} aria-hidden="true">
-            <ExecLogo executor={node.executor} />
-            <span className={`orch-corner-dot is-${tone}${isRunning ? " is-pulse" : ""}`} />
-          </span>
-          <div className="graph-ins-head-copy">
-            <div className="graph-ins-title-row">
-              <strong>{node.title}</strong>
-            </div>
-            <div className="graph-ins-sub-row">
-              <span className={`orch-pill is-${isConfirmGate ? "muted" : tone}`}>
-                {isRunning ? <span className="orch-dot-pulse" aria-hidden="true" /> : null}
-                {graphStatusLabel(t, displayStatus, isConfirmGate)}
-              </span>
-              {item.isRoot ? <span className="graph-root-tag">{t("graph.rootBadge")}</span> : null}
-              {showElapsed ? (
-                <GraphElapsed
-                  startedAt={item.startedAt}
-                  endedAt={item.endedAt}
-                  fallbackMs={node.elapsedMs}
-                  running={isRunning}
-                />
-              ) : null}
-            </div>
-          </div>
-          <div className="graph-sheet-head-btns">
-            {canEditNode ? (
-              <button
-                type="button"
-                className={`ibtn sm${isEditingCurrent ? " is-active" : ""}`}
-                aria-label={t("graph.editNode")}
-                aria-pressed={isEditingCurrent}
-                data-tip={t("graph.editNode")}
-                onClick={toggleQuickEdit}
-              >
-                <Icon name="edit" cls="sm" />
-              </button>
-            ) : null}
-            <button
-              type="button"
-              className="ibtn sm graph-ins-close"
-              aria-label={t("common.close")}
-              data-tip={t("common.close")}
-              onClick={onClose}
-            >
-              <Icon name="x" cls="sm" />
-            </button>
-          </div>
-        </header>
-
-        <div className="graph-ins-cta">
-          <GraphNodeActions item={item} graph={graph} rootWorkspaceId={rootWorkspaceId} actions={actions} size="sm" />
-        </div>
-
-        <div className="graph-ins-scroll">
-          <GraphInspectorBody
-            item={item}
-            graph={graph}
-            actions={actions}
-            editingNodeId={editingNodeId}
-            onEditingNodeIdChange={setEditingNodeId}
-          />
-        </div>
-      </aside>
-    );
-  }
-
-  // Contextual bottom frosted glass overlay sheet (touch-first grabber + clean 2-line header)
+  const sheet = mode === "sheet";
+  const showDetails = !sheet || expanded;
+  const preview = node.offline
+    ? t("graph.offlineHost")
+    : (item.openQuestions[0]?.question ?? (tone === "att" || tone === "err" ? item.reason : null));
+  const actionRow = (
+    <GraphNodeActions
+      key={`actions-${item.id}`}
+      item={item}
+      graph={graph}
+      rootWorkspaceId={rootWorkspaceId}
+      actions={actions}
+      size="sm"
+      onShowQuestion={!showDetails && item.openQuestions.length > 0 ? toggleSheet : undefined}
+    />
+  );
+  const resetDrag = () => {
+    drag.current = null;
+    panel.current?.removeAttribute("data-dragging");
+    panel.current?.style.removeProperty("translate");
+  };
   return (
     <aside
-      className={`graph-inspector is-sheet${expanded ? " is-expanded" : ""}`}
-      data-tone={tone}
+      ref={panel}
+      className={`graph-inspector is-${mode}${sheet && expanded ? " is-expanded" : ""}`}
       aria-label={t("graph.selected")}
+      data-gesture-lock="all"
     >
-      <button
-        type="button"
-        className="graph-sheet-grabber"
-        aria-label={t("graph.sheetHandle")}
-        aria-expanded={expanded}
-        onPointerDown={(e) => {
-          swipeStartYRef.current = e.clientY;
-          swipeHandledRef.current = false;
-        }}
-        onPointerMove={(e) => {
-          const startY = swipeStartYRef.current;
-          if (startY === null || swipeHandledRef.current) return;
-          const dy = e.clientY - startY;
-          if (dy <= -22 && !expanded) {
-            swipeHandledRef.current = true;
-            onToggleExpanded();
-          } else if (dy >= 26 && expanded) {
-            swipeHandledRef.current = true;
-            onToggleExpanded();
-          } else if (dy >= 52 && !expanded) {
-            swipeHandledRef.current = true;
-            onClose();
-          }
-        }}
-        onPointerUp={() => {
-          swipeStartYRef.current = null;
-        }}
-        onPointerCancel={() => {
-          swipeStartYRef.current = null;
-        }}
-        onClick={() => {
-          if (swipeHandledRef.current) {
-            swipeHandledRef.current = false;
-            return;
-          }
-          onToggleExpanded();
-        }}
-      >
-        <span className="graph-sheet-grabber-bar" aria-hidden="true" />
-      </button>
-
-      <header className="graph-sheet-head">
-        <div className="graph-sheet-info">
-          <span className={`graph-node-exec is-${tone}`} aria-hidden="true">
-            <ExecLogo executor={node.executor} />
-            <span className={`orch-corner-dot is-${tone}${isRunning ? " is-pulse" : ""}`} />
-          </span>
-          <div className="graph-sheet-copy">
-            <div className="graph-sheet-title-row">
-              <strong className="ell">{node.title}</strong>
-            </div>
-            <div className="graph-sheet-sub-row">
-              <span className={`orch-pill is-${isConfirmGate ? "muted" : tone}`}>
-                {isRunning ? <span className="orch-dot-pulse" aria-hidden="true" /> : null}
-                {graphStatusLabel(t, displayStatus, isConfirmGate)}
-              </span>
-              {node.scope === "sibling-worktree" && node.branch ? (
-                <span className="orch-chip mono is-worktree">{node.branch}</span>
-              ) : null}
-              {showElapsed ? (
-                <GraphElapsed
-                  startedAt={item.startedAt}
-                  endedAt={item.endedAt}
-                  fallbackMs={node.elapsedMs}
-                  running={isRunning}
-                />
-              ) : null}
-            </div>
+      <header className="graph-ins-head">
+        <span className={`graph-node-exec is-${tone}`} aria-hidden="true">
+          <ExecLogo executor={node.executor} />
+        </span>
+        <div className="graph-ins-head-copy">
+          <strong className="graph-ins-title" title={node.title}>
+            {node.title}
+          </strong>
+          <div className="graph-ins-sub-row">
+            <span className={`orch-pill is-${isConfirmGate ? "muted" : tone}`}>
+              {isRunning ? <span className="orch-dot-pulse" aria-hidden="true" /> : null}
+              {graphStatusLabel(t, displayStatus, isConfirmGate)}
+            </span>
+            {item.isRoot ? <span className="graph-root-tag">{t("graph.rootBadge")}</span> : null}
+            {showElapsed ? (
+              <GraphElapsed
+                startedAt={item.startedAt}
+                endedAt={item.endedAt}
+                fallbackMs={node.elapsedMs}
+                running={isRunning}
+              />
+            ) : null}
+            {sheet ? (
+              <button
+                type="button"
+                className="graph-sheet-grabber"
+                aria-label={t(expanded ? "graph.inspector.close" : "graph.inspector.open")}
+                aria-expanded={expanded}
+                onPointerDown={(e) => {
+                  if (e.button !== 0 || drag.current) return;
+                  if (e.isTrusted) e.currentTarget.setPointerCapture?.(e.pointerId);
+                  drag.current = { id: e.pointerId, y: e.clientY };
+                  dragged.current = false;
+                }}
+                onPointerMove={(e) => {
+                  if (!drag.current || drag.current.id !== e.pointerId || !panel.current) return;
+                  const dy = e.clientY - drag.current.y;
+                  if (Math.abs(dy) < 6 && !dragged.current) return;
+                  dragged.current = true;
+                  panel.current.dataset.dragging = "true";
+                  panel.current.style.translate = `0 ${dy < 0 ? -rubberBandOffset(-dy) : dy}px`;
+                }}
+                onPointerUp={(e) => {
+                  if (!drag.current || drag.current.id !== e.pointerId) return;
+                  const dy = e.clientY - drag.current.y;
+                  resetDrag();
+                  if (!dragged.current) return;
+                  if (expanded ? dy >= 32 : dy <= -32) toggleSheet();
+                  else if (!expanded && dy >= 52) onClose();
+                }}
+                onLostPointerCapture={resetDrag}
+                onPointerCancel={resetDrag}
+                onClick={(event) => {
+                  if (!dragged.current || event.detail === 0) toggleSheet();
+                }}
+              >
+                {!expanded ? t("graph.inspector.open") : null}
+                <Icon name="chev" cls="sm" />
+              </button>
+            ) : null}
           </div>
         </div>
-        <div className="graph-sheet-head-btns">
+        <div className="graph-ins-head-btns">
           {canEditNode ? (
             <button
               type="button"
@@ -1378,21 +1390,12 @@ export function GraphInspectorPanel({
             <Icon name="x" cls="sm" />
           </button>
         </div>
+        {sheet && !expanded && preview ? <span className="graph-ins-preview">{preview}</span> : null}
       </header>
 
-      <div className="graph-sheet-cta">
-        <GraphNodeActions
-          item={item}
-          graph={graph}
-          rootWorkspaceId={rootWorkspaceId}
-          actions={actions}
-          size="xs"
-          compact
-        />
-      </div>
-
-      {expanded ? (
-        <div className="graph-ins-scroll">
+      <div className="graph-ins-scroll" key={item.id} hidden={!showDetails}>
+        <Activity mode={showDetails ? "visible" : "hidden"}>
+          {!sheet ? actionRow : null}
           <GraphInspectorBody
             item={item}
             graph={graph}
@@ -1400,8 +1403,9 @@ export function GraphInspectorPanel({
             editingNodeId={editingNodeId}
             onEditingNodeIdChange={setEditingNodeId}
           />
-        </div>
-      ) : null}
+        </Activity>
+      </div>
+      {sheet ? actionRow : null}
     </aside>
   );
 }

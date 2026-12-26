@@ -7,6 +7,7 @@ import { ExecLogo, Icon } from "../../icons.tsx";
 import { copyClientText } from "../../platform-io.ts";
 import { useShell } from "../../shell/context.ts";
 import { useDialogDismiss } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { entryChunks } from "./bulk.ts";
 import { LibraryError, useLibraryMutation, useLibrarySettings } from "./shared.tsx";
 import { useLibraryEntries, useTargetCatalog } from "./TargetSelection.tsx";
@@ -43,9 +44,7 @@ function ReviewState({ error, retry }: { error: boolean | undefined; retry: () =
       </button>
     </div>
   ) : (
-    <p role="status">
-      <span className="spin" /> {t("library.loading")}
-    </p>
+    <SurfacePending variant="lines" labelKey="library.loading" />
   );
 }
 

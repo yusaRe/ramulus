@@ -13,6 +13,7 @@ import { brotliCompress, gzip, constants as zlibConstants } from "node:zlib";
 import { getConnInfo } from "@hono/node-server/conninfo";
 import {
   AccessSecret,
+  AccountChange,
   AccountPoolCreateInput,
   AccountPoolUpdateInput,
   AccountVaultRoutes,
@@ -50,6 +51,8 @@ import {
   type CompanionTokenPrincipal,
   type CompanionTraceStreamEvent,
   type CompanionTurnRole,
+  ComposioApiKeyInput,
+  ComposioOAuthInput,
   ComputerRoutes,
   ConnectivityRoutes,
   ContextCarryPreset,
@@ -75,6 +78,7 @@ import {
   FileWriteInput,
   GenuiPublishInput,
   type GitCloneProgressEvent,
+  GlobalFileChange,
   type HistoryIndexStreamEvent,
   HOST_MAINTENANCE_PATH,
   HostAccessRoutes,
@@ -88,18 +92,26 @@ import {
   HostPermissionUpdate,
   HostWorktreeDiscoverySettingsUpdate,
   Id,
+  IdentityRequest,
   InviteCode,
   InviteRequest,
   isCompanionPrincipalReadOnly,
   isHostFsWorkspaceId,
   isLoopbackHostname,
   KOKORO_EN_TTS_MODEL_ID,
+  LaunchOptions,
+  LaunchSurface,
   LibrarySyncKind,
   LibraryTarget,
   type LocalVoiceStatus,
+  lanRoutesPayload,
   MAX_WORKSPACE_DOWNLOAD_BYTES,
+  ManagementRequest,
+  ManagementResult,
+  ManagementReview,
   McpMarketView,
   type McpOAuthStreamEvent,
+  mayTrustDevice,
   NativeImportItemSpec,
   NativeInventorySource,
   NotificationClearInput,
@@ -109,6 +121,7 @@ import {
   PackageInitialTargets,
   PeerHostRoutes,
   PermissionPrefs,
+  PluginChange,
   ProfileImportPreviewRequest,
   ProfileImportRequest,
   ProjectExportBundle,
@@ -145,6 +158,11 @@ import {
   resolveCompanionWorkspaceAccess,
   resumableBinarySuffix,
   ScheduleForecastInput,
+  SettingsQuery,
+  SettingsReply,
+  SettingsRoutes,
+  SettingsTarget,
+  SkillFileChange,
   type SlashCommandsStreamEvent,
   type SoftwareStreamEvent,
   StepUpVerifyInput,
@@ -185,18 +203,33 @@ import { CustomAgentError } from "./agents/custom-agents.ts";
 import { discoverLocalServices } from "./agents/local-services.ts";
 import { accountCommandEnv, ProfileError, profileLaunchConfig } from "./agents/profiles.ts";
 import { AgentSoftwareError } from "./agents/software.ts";
-import { type AgentPrincipal, visibleReports } from "./application/agents/access.ts";
+import {
+  type AgentPrincipal,
+  agentWithoutAccounts,
+  executorForAgent,
+  visibleReports,
+} from "./application/agents/access.ts";
+import {
+  accountChange,
+  accountReadback,
+  prepareBinding,
+  probesNativeAccount,
+} from "./application/agents/account-change.ts";
 import { AuthSessionError } from "./application/agents/auth-service.ts";
+import { sessionConfig, sessionIdentity } from "./application/agents/configuration.ts";
 import { buildCarriedContextBundle } from "./application/agents/context-bundle.ts";
 import {
   readComposerMemory,
   recommendCapabilityRouting,
   resolveSuitePreview,
 } from "./application/agents/execution-defaults.ts";
+import { previewLaunch } from "./application/agents/launch-preview.ts";
+import { libraryAccountSnapshot } from "./application/agents/library-account.ts";
 import { RuntimeError } from "./application/agents/runtime.ts";
 import { CommandError, executeCommand } from "./application/commands.ts";
 import { registerCompanionRoutes } from "./application/companion/http-routes.ts";
 import { BACKUP_REQUEST_LIMIT, DataPortabilityError } from "./application/data-portability.ts";
+import { libraryConsumers } from "./application/library/consumers.ts";
 import { runHookDryRun } from "./application/library/hook-test.ts";
 import { preinstallNpxMcp } from "./application/library/mcp-npx.ts";
 import {
@@ -205,6 +238,7 @@ import {
   writeReviewedInstructions,
 } from "./application/library/native-sync/explicit-instructions.ts";
 import { previewProjectMcp } from "./application/library/native-sync/project-mcp-preview.ts";
+import { settingsConnections } from "./application/settings.ts";
 import { UsageError } from "./application/usage.ts";
 import { LEGACY_SESSION_COOKIE, SESSION_MAX_AGE } from "./auth.ts";
 import { BrowserError } from "./browser/coordinator.ts";
@@ -212,7 +246,9 @@ import { browserHttpRoutes } from "./browser/http.ts";
 import { ComputerError } from "./computer/coordinator.ts";
 import { computerHttpRoutes } from "./computer/http.ts";
 import { CloudAccountError } from "./connections/cloud-account.ts";
+import { deviceManagement } from "./connections/device-management.ts";
 import { isDirectPeerRequest, type RelayPeer } from "./connections/direct.ts";
+import { ManagementError } from "./connections/management-tasks.ts";
 import { isInternalRelayWebhookRequest, markInternalRelayWebhookRequest } from "./connections/relay-runtime.ts";
 import { RemoteAccessError } from "./connections/remote-access.ts";
 import {
@@ -391,6 +427,19 @@ interface SharedSnapshotState {
 }
 
 const sharedSnapshotStates = new WeakMap<HostInstance, SharedSnapshotState>();
+// Account switches can leave readiness, binary version and the model catalog unchanged.
+// Executor projections are replaced on probe. Track their identity across all HTTP
+// entry points without putting any account data in cache keys.
+const executorGenerations = new WeakMap<object, number>();
+let nextExecutorGeneration = 0;
+function executorGeneration(info: object) {
+  let n = executorGenerations.get(info);
+  if (n === undefined) {
+    n = ++nextExecutorGeneration;
+    executorGenerations.set(info, n);
+  }
+  return n;
+}
 const changesResponseCache = new WeakMap<object, { body: string; etag: string }>();
 
 function isAlwaysVisibleAllWorkspaceEventJson(rawJson: string): boolean {
@@ -518,6 +567,9 @@ function isOperatorOnlyRoute(path: string, method?: string): boolean {
     SystemDoctorRoutes.cliStatus,
     SystemDoctorRoutes.cliInstall,
     SystemDoctorRoutes.cliUninstall,
+    DataPortabilityRoutes.previewChats,
+    DataPortabilityRoutes.previewBackup,
+    DataPortabilityRoutes.restoreReviewed,
     DataPortabilityRoutes.importChats,
     DataPortabilityRoutes.exportBackup,
     DataPortabilityRoutes.restoreBackup,
@@ -630,6 +682,18 @@ function etagMatches(ifNoneMatch: string | undefined, etag: string): boolean {
   if (trimmed === "*") return true;
   const target = etag.replace(/^W\//i, "");
   return trimmed.split(",").some((tag) => tag.trim().replace(/^W\//i, "") === target);
+}
+
+/** An omitted options body is valid for legacy clients. Malformed JSON must not trigger a default action. */
+async function optionalJsonBody(c: Context): Promise<unknown> {
+  const text = await c.req.text().catch(() => null);
+  if (text === "") return {};
+  if (text === null) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 function jsonWithEtag(c: Context, data: unknown): Response {
@@ -1136,6 +1200,7 @@ export function createApp(
   } = {},
 ): Hono<HostEnv> {
   const { repo, auth, terminals, config } = host;
+  const windows = settingsConnections(host);
   const app = new Hono<HostEnv>();
   const relay = options.relay === true;
   const agentSocket = options.agentSocket === true;
@@ -1345,9 +1410,11 @@ export function createApp(
       const status =
         err.code === "not_found"
           ? 404
-          : err.code === "forbidden"
+          : err.code === "forbidden" || err.code === "agent_scope_forbidden" || err.code === "human_only"
             ? 403
-            : err.code === "parent_interrupted"
+            : err.code === "parent_interrupted" ||
+                err.code === "command_conflict" ||
+                (err.code === "busy" && c.req.path === SettingsRoutes.query)
               ? 409
               : err.code === "render_unavailable" || err.code === "executor_not_ready"
                 ? 503
@@ -1636,7 +1703,7 @@ export function createApp(
     if (c.req.method === "OPTIONS") {
       const headers: Record<string, string> = {
         "access-control-allow-headers":
-          "accept, authorization, content-type, if-none-match, last-event-id, range, x-ramulus-connection-id, x-ramulus-host, x-ramulus-epoch, x-ramulus-initial-read, x-ramulus-long-op",
+          "accept, authorization, content-type, if-none-match, last-event-id, range, x-ramulus-connection-id, x-ramulus-host, x-ramulus-epoch, x-ramulus-initial-read, x-ramulus-long-op, x-ramulus-window",
         "access-control-allow-methods": "GET, HEAD, POST, PUT, PATCH, DELETE",
         "access-control-max-age": "7200",
       };
@@ -2060,16 +2127,32 @@ export function createApp(
           ? host.devices.check(authorization, relay)
           : null;
       const sessionOk = Boolean(grant);
+      const shareRoutes = c.req.query("routes") === "1";
       const origin =
-        grant?.paths.includes("tailscale") && c.req.query("routes") === "1"
-          ? host.devices.tailscaleHttpsOrigin()
-          : undefined;
+        shareRoutes && grant?.paths.includes("tailscale") ? host.devices.tailscaleHttpsOrigin() : undefined;
+      let origins: string[] | null | undefined;
+      if (shareRoutes && grant?.paths.includes("lan")) {
+        const addresses = host.devices.lanOrigins();
+        if (addresses.length) origins = addresses;
+        else {
+          // A network change can temporarily leave an enabled listener without an IP.
+          const config = host.remoteAccess.getConfig();
+          if (!config.lanEnabled && !config.lanOrigin) origins = null;
+        }
+      }
       const natAllowed = Boolean(
         relay && sessionOk && c.env?.relayPeer && !host.remoteAccess.natTraversalSignal.aborted,
       );
       payload = {
         ...proof,
         sessionOk,
+        ...(grant &&
+          origins !== undefined && {
+            lan: {
+              origins,
+              signature: host.identity.signRaw(lanRoutesPayload(proof, nonce.data, grant.id, origins)),
+            },
+          }),
         ...(grant &&
           origin !== undefined && {
             tailscale: {
@@ -2282,12 +2365,52 @@ export function createApp(
     return status.success ? c.json(status.data) : fail(c, 503, "maintenance_unavailable", "Supervisor unavailable");
   });
 
+  const managementEnabled = process.env.RAMULUS_DEVICE_MANAGEMENT !== "0";
+  const localManager = (c: Context<HostEnv>) =>
+    managementEnabled &&
+    !relay &&
+    isLoopback(c) &&
+    !c.get("access")?.externalPrincipal &&
+    ["local-operator", "browser"].includes(c.get("access")?.actorKind ?? "");
+  const managementError = (c: Context, error: unknown) => {
+    if (error instanceof ManagementError) {
+      if (error.status === 429) c.header("Retry-After", "60");
+      return fail(c, error.status, error.code, "Device management request rejected");
+    }
+    return fail(c, 409, "management_unavailable", "Review the requested task on this Host");
+  };
+  app.post(HostAccessRoutes.management, limitBody(CONTROL_BODY_BYTES), async (c) => {
+    const access = c.get("access");
+    if (!managementEnabled || access?.actorKind !== "device" || access.externalPrincipal || !access.grant)
+      return fail(c, 403, "management_forbidden", "Paired device required");
+    const parsed = ManagementRequest.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return fail(c, 400, "invalid", "Invalid management request");
+    try {
+      const result = await deviceManagement(host).execute(access.grant.id, parsed.data, c.req.raw.signal);
+      if (parsed.data.request.kind === "disable") invalidateSnapshotCache();
+      return c.json(ManagementResult.parse(result));
+    } catch (error) {
+      return managementError(c, error);
+    }
+  });
+  app.post(`${HostAccessRoutes.devices}/:id/management`, limitBody(CONTROL_BODY_BYTES), async (c) => {
+    if (!localManager(c)) return fail(c, 403, "management_forbidden", "Local device review required");
+    const parsed = ManagementReview.safeParse(await c.req.json().catch(() => null));
+    if (!parsed.success) return fail(c, 400, "invalid", "Invalid management review");
+    try {
+      return c.json(ManagementResult.parse(deviceManagement(host).review(c.req.param("id"), parsed.data)));
+    } catch (error) {
+      return managementError(c, error);
+    }
+  });
+
   app.get(HostAccessRoutes.devices, (c) => {
     const available = Boolean(host.devices.tailscaleHttpsOrigin());
     return c.json(
       host.devices.list().map((grant) => ({
         ...grant,
         hostMaintenance: grant.hostMaintenance ?? false,
+        management: localManager(c) ? (grant.management ?? null) : undefined,
         ...(available && !grant.paths.includes("tailscale") && { canAddTailscale: true }),
       })),
     );
@@ -2295,7 +2418,19 @@ export function createApp(
   app.get(HostAccessRoutes.sessionGrant, (c) => {
     const grant = grantOf(c);
     c.header("cache-control", "no-store");
-    return grant ? c.json(grant) : fail(c, 403, "device_required", "This operation requires a device grant");
+    return grant
+      ? c.json({
+          ...grant,
+          management: managementEnabled
+            ? grant.management &&
+              grant.management.dataEpoch === host.identity.identity.dataEpoch &&
+              grant.management.hostId === host.hostId &&
+              grant.management.expiresAt > Date.now()
+              ? grant.management
+              : null
+            : undefined,
+        })
+      : fail(c, 403, "device_required", "This operation requires a device grant");
   });
   app.get(HostAccessRoutes.session, (c) =>
     grantOf(c) ? c.body(null, 204) : fail(c, 403, "device_required", "This operation requires a device grant"),
@@ -2374,6 +2509,7 @@ export function createApp(
     if (!input.success) return fail(c, 400, "bad_request", "Invalid device credential format");
     const rotated = host.devices.rotateWithGrant(grant.id, authorization, input.data.token);
     if (!rotated) return fail(c, 409, "device_token_changed", "Device credential changed or could not be rotated");
+    if (grant.management) deviceManagement(host).credentialRotated(grant.id);
     c.header("x-ramulus-grant-expires-at", String(rotated.expiresAt));
     return c.body(null, 204);
   });
@@ -2389,6 +2525,13 @@ export function createApp(
     const capabilities = parsed.data.capabilities;
     if (grant.scope !== "full" && capabilities.includes("admin")) {
       return fail(c, 400, "bad_request", "Host administration requires full access scope");
+    }
+    if (parsed.data.management) {
+      if (!localManager(c)) return fail(c, 403, "management_forbidden", "Local device review required");
+      if (parsed.data.management.expectedRevision !== (grant.management?.revision ?? null))
+        return fail(c, 409, "preview_changed", "Review the current grant");
+      if (parsed.data.management.domains.length && !mayTrustDevice(grant.scope, capabilities))
+        return fail(c, 400, "invalid", "Full scope, admin and operate required");
     }
     if (parsed.data.hostMaintenance && (grant.scope !== "full" || !capabilities.includes("admin"))) {
       return fail(c, 400, "bad_request", "Host maintenance requires full Host administration");
@@ -2408,12 +2551,17 @@ export function createApp(
       return fail(c, 400, "bad_request", "Agent dispatch requires dispatch capability and valid workspace access");
     }
     const updated = host.devices.updateGrant(id, { ...parsed.data, agentDispatchWorkspaceIds: dispatch });
-    if (updated) invalidateSnapshotCache();
+    if (updated) {
+      invalidateSnapshotCache();
+      if (updated.management?.revision !== grant.management?.revision) deviceManagement(host).changed(updated, grant);
+    }
     return updated ? c.json(updated) : fail(c, 404, "not_found", "Device authorization is no longer active");
   });
   app.delete(`${HostAccessRoutes.devices}/:id`, (c) => {
     const id = c.req.param("id");
+    const previous = host.devices.liveGrant(id);
     if (!host.devices.revoke(id)) return fail(c, 404, "not_found", "Device not found");
+    deviceManagement(host).changed(null, previous);
     host.push.removeTokensForGrant(id);
     mediaStream.revokeGrant(id);
     return c.json({ ok: true });
@@ -2956,7 +3104,7 @@ export function createApp(
       .list()
       .map(
         (e) =>
-          `${e.id}:${e.readiness.status}:${e.readiness.modelRevision ?? e.readiness.models.length}:${e.readiness.version ?? ""}:${e.readiness.message ?? ""}:${e.readiness.probeFailure ?? ""}:${e.readiness.catalogFallback?.reason ?? ""}:${e.readiness.catalogFallback?.verifiedAt ?? ""}`,
+          `${e.id}:${executorGeneration(e)}:${e.readiness.status}:${e.readiness.modelRevision ?? e.readiness.models.length}:${e.readiness.version ?? ""}:${e.readiness.message ?? ""}:${e.readiness.probeFailure ?? ""}:${e.readiness.catalogFallback?.reason ?? ""}:${e.readiness.catalogFallback?.verifiedAt ?? ""}`,
       )
       .join("|");
   const snapshotContentVersion = (): string => {
@@ -3242,16 +3390,29 @@ export function createApp(
     const selected = requested === undefined ? null : host.executors.info(requested);
     if (requested !== undefined && !selected) return fail(c, 404, "not_found", "Executor not found");
     const key = requested ?? "";
-    const stamp = selected?.readiness.modelRevision ?? executorsStampOf();
+    const inventory = selected ? [selected] : host.executors.list();
+    const catalogs = Object.fromEntries(
+      inventory.map(({ id, readiness: r, capabilities }) => [
+        id,
+        {
+          supported: !!capabilities.modelCatalog,
+          readiness: r.status,
+          fallback: r.catalogFallback?.reason,
+          verifiedAt: r.catalogFallback?.verifiedAt,
+          expiresAt: r.catalogExpiresAt,
+        },
+      ]),
+    );
+    const stamp = JSON.stringify([selected?.readiness.modelRevision ?? executorsStampOf(), catalogs]);
     let cached = modelCache.get(key);
     if (!cached || cached.contentVersion !== stamp) {
       const executors: Record<string, ReturnType<typeof host.executors.list>[number]["readiness"]["models"]> = {};
       const revisions: Record<string, string> = {};
-      for (const exec of selected ? [selected] : host.executors.list()) {
+      for (const exec of inventory) {
         executors[exec.id] = exec.readiness.models;
         if (exec.readiness.modelRevision) revisions[exec.id] = exec.readiness.modelRevision;
       }
-      const body = Buffer.from(JSON.stringify({ executors, revisions }), "utf8");
+      const body = Buffer.from(JSON.stringify({ executors, revisions, catalogs }), "utf8");
       const etag = `W/"${createHash("sha256").update(body).digest("base64url").slice(0, 20)}"`;
       cached = {
         contentVersion: stamp,
@@ -3406,6 +3567,169 @@ export function createApp(
         overwriteExisting: parsed.data.overwriteExisting,
       }),
     );
+  });
+
+  function settingsActor(c: Context<HostEnv>) {
+    const a = c.get("access");
+    const agent = a?.agentPrincipal;
+    return {
+      operator: a?.actorKind === "local-operator" && !a.externalPrincipal,
+      owner: a?.authorityId ?? "",
+      agentId: agent?.agentId,
+      turn: agent ? host.runtime.activeTurnId(agent.agentId) : undefined,
+      readOnly: agent?.readOnly,
+    };
+  }
+  const isWindow = (c: Context<HostEnv>) => {
+    const a = c.get("access");
+    return (
+      !!a &&
+      !a.externalPrincipal &&
+      (a.actorKind === "local-operator" ||
+        a.actorKind === "browser" ||
+        (a.actorKind === "device" && a.grant?.capabilities.includes("operate")))
+    );
+  };
+  app.get(SettingsRoutes.list, (c) => {
+    const actor = settingsActor(c);
+    if (!actor.operator) return fail(c, 403, "human_only", "Operator required");
+    c.header("cache-control", "no-store");
+    return c.json(windows.list(actor));
+  });
+  app.post(SettingsRoutes.stream, limitBody(1024), async (c) => {
+    if (!isWindow(c)) return fail(c, 403, "forbidden", "Workbench connection required");
+    const input = z
+      .object({ key: z.string().min(20).max(200), target: SettingsTarget })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return fail(c, 400, "invalid", "Invalid target");
+    const { key, target } = input.data;
+    const owner = settingsActor(c).owner;
+    const grantId = grantOf(c)?.id;
+    const active = () =>
+      !c.req.raw.signal.aborted &&
+      (!grantId || Boolean(host.devices.liveGrant(grantId)?.capabilities.includes("operate")));
+    c.header("cache-control", "no-store");
+    return streamSSE(c, async (stream) => {
+      const disconnect = windows.connect({
+        active,
+        owner,
+        key,
+        target: { ...target, remote: !!grantId },
+        send: (m) => stream.writeSSE({ data: JSON.stringify(m) }),
+      });
+      let end = () => {};
+      const done = new Promise<void>((resolve) => {
+        end = resolve;
+      });
+      stream.onAbort(() => end());
+      c.req.raw.signal.addEventListener("abort", end, { once: true });
+      const timer = setInterval(() => {
+        if (!active()) {
+          end();
+          return;
+        }
+        void stream.write(": keepalive\n\n").catch(() => end());
+      }, 15000);
+      try {
+        await stream.writeSSE({ data: "ready" });
+        await done;
+      } finally {
+        clearInterval(timer);
+        c.req.raw.signal.removeEventListener("abort", end);
+        disconnect();
+      }
+    });
+  });
+  app.post(SettingsRoutes.authorize, limitBody(1024), async (c) => {
+    const data = z.object({ key: z.string(), requestId: z.string() }).safeParse(await c.req.json().catch(() => null));
+    if (!isWindow(c) || !data.success) return fail(c, 403, "forbidden", "Workbench connection required");
+    return c.json({ ok: windows.authorize(settingsActor(c).owner, data.data.key, data.data.requestId) });
+  });
+  app.post(SettingsRoutes.reply, limitBody(65536), async (c) => {
+    const input = z
+      .object({ key: z.string(), requestId: z.string(), reply: SettingsReply })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!input.success || !isWindow(c)) return fail(c, 403, "forbidden", "Invalid reply");
+    const { key, requestId, reply } = input.data;
+    return c.json({ ok: windows.reply(settingsActor(c).owner, key, requestId, reply) });
+  });
+  app.post(SettingsRoutes.query, limitBody(256 * 1024), async (c) => {
+    const query = SettingsQuery.safeParse(await c.req.json().catch(() => null));
+    if (!query.success) return fail(c, 400, "invalid", "Invalid settings query");
+    c.header("cache-control", "no-store");
+    const actor = settingsActor(c);
+    return c.json(
+      await windows.request(actor, query.data, undefined, () => {
+        if (!actor.agentId) return actor.operator;
+        const live = host.agentAccess.verifyHeader(c.req.header("authorization") ?? "");
+        return (
+          !!live &&
+          live.agentId === actor.agentId &&
+          !live.scopeFence &&
+          host.runtime.activeTurnId(live.agentId) === actor.turn &&
+          (!live.readOnly || query.data.action === "get" || query.data.operation?.kind === "themes")
+        );
+      }),
+    );
+  });
+  app.post(SettingsRoutes.photo, limitBody(12 * 1024 * 1024), async (c) => {
+    const type = c.req.header("content-type") ?? "";
+    if (!settingsActor(c).operator || !/^image\/(jpeg|webp|png|gif|avif)$/.test(type))
+      return fail(c, 403, "forbidden", "Local photo required");
+    const ref = windows.stage(c.req.query("target") ?? "", new Uint8Array(await c.req.arrayBuffer()), type);
+    if (!ref) return fail(c, 409, "unavailable", "Photo target unavailable");
+    return c.json({ ref });
+  });
+  app.post(`${SettingsRoutes.photo}/take`, limitBody(1024), async (c) => {
+    const parsed = z
+      .object({ key: z.string(), requestId: z.string(), ref: z.string() })
+      .safeParse(await c.req.json().catch(() => null));
+    if (!isWindow(c) || !parsed.success) return fail(c, 403, "forbidden", "Workbench connection required");
+    const { key, requestId, ref } = parsed.data;
+    const photo = windows.take(settingsActor(c).owner, key, requestId, ref);
+    if (!photo) return fail(c, 404, "not_found", "Photo expired");
+    return new Response(new Uint8Array(photo.bytes), {
+      headers: { "content-type": photo.type, "cache-control": "no-store", "x-content-type-options": "nosniff" },
+    });
+  });
+
+  app.get("/api/library/consumers/:id", (c) => {
+    if (!settingsActor(c).operator) return fail(c, 403, "human_only", "Local operator required");
+    c.header("cache-control", "no-store");
+    const impact = libraryConsumers(repo, c.req.param("id"), host.scheduler.schedules());
+    if (!impact.head && !impact.sessions.length && !impact.companions.length)
+      return fail(c, 404, "not_found", "Entry unavailable");
+    return c.json(impact);
+  });
+  app.get(Routes.libraryResolution, (c) => {
+    const { workspaceId, executor, agentId } = c.req.query();
+    const principal = agentPrincipalOf(c);
+    if (!workspaceId || !executor || !allowedWorkspace(c, host, workspaceId) || !repo.workspace(workspaceId))
+      return fail(c, 404, "not_found", "Workspace not found");
+    if (!host.executors.info(executor)) return fail(c, 404, "not_found", "Executor not found");
+    const agent = agentId ? repo.agent(agentId) : null;
+    if (
+      agentId &&
+      (!agent ||
+        agent.workspaceId !== workspaceId ||
+        agent.executor !== executor ||
+        (principal && !host.agentAccess.agentVisible(principal, agentId)))
+    )
+      return fail(c, 404, "not_found", "No matching session");
+    c.header("cache-control", "no-store");
+    const captured = agent ? libraryAccountSnapshot(repo, agent) : null;
+    return c.json({
+      workspaceId,
+      executor,
+      entries: host.libraryCatalog.resolution(
+        workspaceId,
+        executor,
+        captured?.adoption?.entryRevisions,
+        captured?.profileId,
+      ),
+      adopted: agent ? (host.orchestration.agentContext(agent.id).adoption ?? null) : null,
+      pendingRefresh: !!captured?.adoption?.promptContextRefreshPending,
+    });
   });
 
   app.get(Routes.libraryEffective, (c) => {
@@ -3900,6 +4224,22 @@ export function createApp(
     }
   });
 
+  app.post("/api/library/global-files/:executor/review", limitBody(600 * 1024), async (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    const executor = ExecutorId.safeParse(c.req.param("executor"));
+    const input = GlobalFileChange.safeParse(await c.req.json().catch(() => null));
+    if (!executor.success || !input.success) return fail(c, 400, "invalid", "Invalid file request");
+    c.header("cache-control", "no-store");
+    try {
+      const result = host.nativeSync.reviewGlobalAgentFile(executor.data, input.data);
+      if (!result) return fail(c, 409, "command_conflict", "Instructions changed. Review again.");
+      return c.json(result);
+    } catch {
+      return fail(c, 400, "file_unavailable", "Check the executor and global instruction file");
+    }
+  });
+
   app.put("/api/library/global-files/:executor", limitBody(600 * 1024), async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
@@ -4010,15 +4350,7 @@ export function createApp(
   app.post(Routes.libraryComposioConnectOAuth, async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
-    const body = z
-      .object({
-        label: z.string().max(120).optional(),
-        targets: z.array(LibraryTarget).optional(),
-        replaceGlobalTargets: z.boolean().optional(),
-        companionId: z.string().nullable().optional(),
-        companionTarget: z.enum(["host_shared", "companion_scoped", "none"]).optional(),
-      })
-      .safeParse(await c.req.json().catch(() => ({})));
+    const body = ComposioOAuthInput.safeParse(await optionalJsonBody(c));
     try {
       if (!body.success) return fail(c, 400, "invalid", "Invalid connector settings");
       const flow = await host.composio.connectOAuth(body.data);
@@ -4031,16 +4363,7 @@ export function createApp(
   app.post(Routes.libraryComposioConnectApiKey, async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
-    const body = z
-      .object({
-        apiKey: z.string().min(1).max(512),
-        userId: z.string().max(120).optional(),
-        targets: z.array(LibraryTarget).optional(),
-        replaceGlobalTargets: z.boolean().optional(),
-        companionId: z.string().nullable().optional(),
-        companionTarget: z.enum(["host_shared", "companion_scoped", "none"]).optional(),
-      })
-      .safeParse(await c.req.json().catch(() => null));
+    const body = ComposioApiKeyInput.safeParse(await c.req.json().catch(() => null));
     if (!body.success) return fail(c, 400, "invalid", "Provide a valid Composio API key");
     try {
       return c.json(await host.composio.connectApiKey(body.data));
@@ -4052,8 +4375,9 @@ export function createApp(
   app.post(Routes.libraryComposioDisconnect, async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
-    const body = z.object({ removeEntry: z.boolean().optional() }).safeParse(await c.req.json().catch(() => ({})));
-    return c.json(await host.composio.disconnect(body.success ? body.data : undefined));
+    const body = z.strictObject({ removeEntry: z.boolean().optional() }).safeParse(await optionalJsonBody(c));
+    if (!body.success) return fail(c, 400, "invalid", "Invalid disconnect options");
+    return c.json(await host.composio.disconnect(body.data));
   });
 
   app.post(Routes.libraryComposioAppConnect, async (c) => {
@@ -4082,10 +4406,11 @@ export function createApp(
     const denied = requireOperator(c);
     if (denied) return denied;
     const body = z
-      .object({ toolkits: z.array(z.string().min(1).max(80)).max(32).optional() })
-      .safeParse(await c.req.json().catch(() => ({})));
+      .strictObject({ toolkits: z.array(z.string().min(1).max(80)).max(32).optional() })
+      .safeParse(await optionalJsonBody(c));
     try {
-      return c.json(await host.composio.refreshApps(body.success ? body.data.toolkits : undefined));
+      if (!body.success) return fail(c, 400, "invalid", "Invalid app list");
+      return c.json(await host.composio.refreshApps(body.data.toolkits));
     } catch (err) {
       return fail(c, 400, "composio_refresh_error", err instanceof Error ? err.message : String(err));
     }
@@ -4119,13 +4444,31 @@ export function createApp(
     if (denied) return denied;
     const entry = host.repo.libraryEntry(c.req.param("id"));
     if (!entry) return fail(c, 404, "not_found", "MCP entry not found");
-    const body = z.object({ label: z.string().max(120).optional() }).safeParse(await c.req.json().catch(() => ({})));
+    const body = z.strictObject({ label: z.string().max(120).optional() }).safeParse(await optionalJsonBody(c));
+    if (!body.success) return fail(c, 400, "invalid", "Invalid sign-in options");
     try {
-      const flow = await host.mcpOAuth.startSignIn(entry, body.success ? body.data.label : undefined);
+      const flow = await host.mcpOAuth.startSignIn(entry, body.data.label);
       return c.json(flow);
     } catch (err) {
       return fail(c, 400, "oauth_error", err instanceof Error ? err.message : String(err));
     }
+  });
+
+  app.get("/api/library/mcp/:id/oauth/status/:flowId", (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    const status = host.mcpOAuth.signInStatus(c.req.param("id"), c.req.param("flowId"));
+    if (!status) return fail(c, 404, "not_found", "Sign-in unavailable. Check the connected accounts.");
+    c.header("cache-control", "no-store");
+    return c.json(status);
+  });
+
+  app.post("/api/library/mcp/:id/oauth/cancel", limitBody(1024), async (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    const body = z.strictObject({ flowId: z.string().min(1).max(80) }).safeParse(await c.req.json().catch(() => null));
+    if (!body.success) return fail(c, 400, "invalid", "Provide a pending authorization ID");
+    return c.json({ cancelled: host.mcpOAuth.cancelSignIn(c.req.param("id"), body.data.flowId) });
   });
 
   app.get("/api/library/mcp/:id/oauth/accounts", (c) => {
@@ -4367,15 +4710,36 @@ export function createApp(
     }
   });
 
+  app.post("/api/library/skills/:id/file/review", limitBody(600 * 1024), async (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    const input = SkillFileChange.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return fail(c, 400, "invalid", "Invalid Skill file change");
+    const entry = host.repo.libraryEntry(c.req.param("id"));
+    if (!entry || entry.resource.kind !== "skill") return fail(c, 404, "not_found", "Skill entry not found");
+    try {
+      const result = host.skillStore.changeFile({ ...entry, resource: entry.resource }, input.data, (resource) => {
+        host.repo.write(() => {
+          host.repo.saveLibraryEntry({ ...entry, resource, revision: entry.revision + 1, updatedAt: Date.now() });
+        });
+      });
+      if (!result) return fail(c, 409, "command_conflict", "Skill file changed. Review again.");
+      if (result.result === "written" || result.result === "deleted") host.onLibraryChanged();
+      return c.json(result);
+    } catch {
+      return fail(c, 400, "skill_file_failed", "Check the Skill file path, size and edit permissions");
+    }
+  });
+
   app.put("/api/library/skills/:id/file", limitBody(600 * 1024), async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
-    const entry = host.repo.libraryEntry(c.req.param("id"));
-    if (!entry || entry.resource.kind !== "skill") return fail(c, 404, "not_found", "Skill entry not found");
     const body = z
       .object({ path: z.string().min(1), text: z.string(), expectedHash: z.string().optional() })
       .safeParse(await c.req.json().catch(() => null));
     if (!body.success) return fail(c, 400, "invalid", "Provide path and text");
+    const entry = host.repo.libraryEntry(c.req.param("id"));
+    if (!entry || entry.resource.kind !== "skill") return fail(c, 404, "not_found", "Skill entry not found");
     try {
       const written = host.skillStore.writeFile(
         entry as typeof entry & { resource: Extract<typeof entry.resource, { kind: "skill" }> },
@@ -4521,6 +4885,17 @@ export function createApp(
     }
   });
 
+  app.post(Routes.libraryPluginChange, limitBody(2048), async (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    const change = PluginChange.safeParse(await c.req.json().catch(() => null));
+    if (!change.success) return fail(c, 400, "invalid", "Invalid plugin change");
+    c.header("cache-control", "no-store");
+    const impact = await host.libraryPlugins.review(change.data, c.req.raw.signal);
+    if (impact.status === "applied") host.onLibraryChanged();
+    return c.json(impact);
+  });
+
   app.post(Routes.libraryPluginsInstall, async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
@@ -4546,6 +4921,7 @@ export function createApp(
       host.onLibraryChanged();
       return c.json(res);
     } catch (err) {
+      if (err instanceof CommandError) throw err;
       return fail(c, 400, "install_failed", err instanceof Error ? err.message : String(err));
     }
   });
@@ -4563,6 +4939,7 @@ export function createApp(
       host.onLibraryChanged();
       return c.json(updated);
     } catch (err) {
+      if (err instanceof CommandError) throw err;
       return fail(c, 400, "update_failed", err instanceof Error ? err.message : String(err));
     }
   });
@@ -5153,6 +5530,50 @@ export function createApp(
   });
 
   // ── orchestration, graph & search queries ──
+  app.get(Routes.launchResolution, (c) => {
+    const { workspaceId, executor, surface, ...options } = c.req.query();
+    if (!workspaceId || !allowedWorkspace(c, host, workspaceId) || !repo.workspace(workspaceId))
+      return fail(c, 404, "not_found", "Workspace unavailable");
+    const mode = LaunchSurface.safeParse(surface);
+    const input = LaunchOptions.safeParse(options);
+    if (!mode.success || !input.success) return fail(c, 400, "invalid", "Unsupported launch request");
+    if (mode.data.startsWith("companion") && !settingsActor(c).operator)
+      return fail(c, 403, "human_only", "Operator required");
+    const principal = agentPrincipalOf(c);
+    const parent = input.data.fromAgent ? repo.agent(input.data.fromAgent) : null;
+    if (
+      input.data.fromAgent &&
+      (!parent ||
+        !allowedWorkspace(c, host, parent.workspaceId) ||
+        (principal && !host.agentAccess.agentVisible(principal, parent.id)))
+    )
+      return fail(c, 404, "not_found", "Source Agent unavailable");
+    c.header("cache-control", "no-store");
+    return c.json(previewLaunch(host, workspaceId, executor, mode.data, input.data, parent, principal ?? null));
+  });
+
+  app.post("/api/agents/:id/identity", limitBody(4096), async (c) => {
+    if (!settingsActor(c).operator) return fail(c, 403, "human_only", "Local operator required");
+    const agent = repo.agent(c.req.param("id"));
+    if (!agent) return fail(c, 404, "not_found", "Agent not found");
+    const input = IdentityRequest.safeParse(await c.req.json().catch(() => null));
+    if (!input.success) return fail(c, 400, "invalid", "Invalid identity request");
+    c.header("cache-control", "no-store");
+    return c.json(sessionIdentity(repo, host.runtime, agent, input.data, host.authResolver));
+  });
+  app.get("/api/agents/:id/config", (c) => {
+    const id = c.req.param("id"),
+      agent = repo.agent(id),
+      principal = agentPrincipalOf(c);
+    if (
+      !agent ||
+      !allowedWorkspace(c, host, agent.workspaceId) ||
+      (principal && !host.agentAccess.agentVisible(principal, id))
+    )
+      return fail(c, 404, "not_found", "Agent not found");
+    c.header("cache-control", "no-store");
+    return c.json(sessionConfig(repo, agent, host.runtime.hasActiveTurn(id)));
+  });
   app.get("/api/agents/:id/context", (c) => {
     const id = c.req.param("id");
     const agent = repo.agent(id);
@@ -5801,8 +6222,11 @@ export function createApp(
 
   app.get("/api/agents/:id/conversation", (c) => {
     const id = c.req.param("id");
-    const agent = repo.agent(id);
-    if (!agent || !allowedWorkspace(c, host, agent.workspaceId)) return fail(c, 404, "not_found", "Agent not found");
+    const storedAgent = repo.agent(id);
+    if (!storedAgent || !allowedWorkspace(c, host, storedAgent.workspaceId))
+      return fail(c, 404, "not_found", "Agent not found");
+    const scopedAgent = !!(agentPrincipalOf(c) || companionPrincipalOf(c));
+    const agent = scopedAgent ? agentWithoutAccounts(storedAgent) : storedAgent;
     const aroundRaw = c.req.query("aroundTurn");
     const afterRaw = c.req.query("afterTurn");
     const beforeRaw = c.req.query("beforeTurn");
@@ -5834,6 +6258,7 @@ export function createApp(
         id,
         agentSeq,
         includeAgent ? agent.updatedAt : 0,
+        includeAgent && scopedAgent ? "scoped" : "full",
         compact ? 1 : 0,
         includeAgent ? 1 : 0,
         aroundTurn ?? "",
@@ -7740,11 +8165,34 @@ export function createApp(
     if (!policyDecision.allowed) {
       return auditDeny(c, 403, policyDecision.code, policyDecision.message, cmdAuditMeta);
     }
+    const initialWindowKey =
+      isWindow(c) &&
+      (parsed.data.type === "agent.create" || parsed.data.type === "agent.send") &&
+      !repo.receiptBinding(parsed.data.commandId)
+        ? c.req.header("x-ramulus-window")
+        : undefined;
     let receipt: Awaited<ReturnType<typeof executeCommand>>;
     try {
       receipt = await executeCommand(
         {
           ...host,
+          applySettings: async (command) => {
+            const actor = settingsActor(c);
+            // A user may revoke the originating Agent while the review dialog is open.
+            const reply = await windows.request(actor, command.query, command.commandId, () => {
+              if (!actor.agentId) return actor.operator;
+              const live = host.agentAccess.verifyHeader(c.req.header("authorization") ?? "");
+              return (
+                !!live &&
+                live.agentId === actor.agentId &&
+                host.runtime.activeTurnId(live.agentId) === actor.turn &&
+                !host.agentAccess.checkCommand(live, command)
+              );
+            });
+            if (reply.result !== "applied" && reply.result !== "unchanged")
+              throw new CommandError(reply.result, `Workbench settings · ${reply.result}`);
+            return { settings: JSON.stringify(reply) };
+          },
           authority: {
             id: access?.authorityId ?? "local-operator",
             ...(grant
@@ -7781,6 +8229,24 @@ export function createApp(
       receipt.error?.code === "command_conflict"
     ) {
       return fail(c, 409, "command_conflict", receipt.error.message);
+    }
+    const key = initialWindowKey;
+    if (
+      key &&
+      isWindow(c) &&
+      receipt.status === "accepted" &&
+      receipt.result?.turnId &&
+      (parsed.data.type === "agent.create" || parsed.data.type === "agent.send")
+    ) {
+      const id = parsed.data.type === "agent.create" ? receipt.result.agentId : parsed.data.agentId;
+      if (id && host.runtime.activeTurnId(id) === receipt.result.turnId)
+        windows.bind(
+          settingsActor(c).owner,
+          key,
+          id,
+          receipt.result.turnId,
+          parsed.data.attachments?.map((a) => a.id) ?? [],
+        );
     }
     if (parsed.data.type.startsWith("worktree.") || parsed.data.type.startsWith("workspace.")) {
       host.caches.invalidateWorkspace();
@@ -8074,7 +8540,21 @@ export function createApp(
   app.post(AuthSessionRoutes.create, limitBody(VAULT_BODY_BYTES), async (c) => {
     const input = AuthSessionStartRequest.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return fail(c, 400, "bad_request", formatZodIssue(input.error, "Invalid auth session request"));
-    return c.json(await host.authService.start(input.data), 201);
+    const grant = grantOf(c);
+    const view = await host.authService.start(
+      input.data,
+      grant ? (onLoss) => host.devices.watch(grant, onLoss) : undefined,
+    );
+    if (grant && !host.devices.liveGrant(grant.id)?.capabilities.includes("admin"))
+      return fail(c, 403, "forbidden", "Device authorization ended during sign-in");
+    return c.json(view, 201);
+  });
+  app.get(AuthSessionRoutes.pending, (c) => {
+    const query = z
+      .strictObject({ executor: ExecutorId, profile: z.string().min(1).optional() })
+      .safeParse(c.req.query());
+    if (!query.success) return fail(c, 400, "invalid", "Specify the executor and optional isolated profile");
+    return c.json({ pending: host.authService.pending(query.data.executor, query.data.profile) });
   });
   app.get(`${AuthSessionRoutes.create}/:id`, (c) => {
     const view = host.authService.get(c.req.param("id"));
@@ -8243,30 +8723,26 @@ export function createApp(
     return c.json(probed);
   });
 
+  app.post(AccountVaultRoutes.accountChange, limitBody(VAULT_BODY_BYTES), async (c) => {
+    const request = AccountChange.safeParse(await c.req.json().catch(() => null));
+    if (!request.success) return fail(c, 400, "bad_request", "Invalid account change");
+    const input = request.data;
+    const origin = JSON.stringify([host.hostId, host.identity.identity.dataEpoch]);
+    const run = () => accountChange(repo, host.accountPools, origin, input);
+    const impact = "version" in input && input.version ? repo.write(run) : run();
+    if (impact.status === "applied") {
+      host.caches.nativeSessions.clear();
+      invalidateBinding(impact.executor, true);
+    }
+    c.header("cache-control", "no-store");
+    return c.json(impact);
+  });
   app.get(AccountVaultRoutes.bindings, (c) => c.json(repo.executorBindings(c.req.query("executor") || undefined)));
   app.post(AccountVaultRoutes.bindings, limitBody(VAULT_BODY_BYTES), async (c) => {
     const input = ExecutorBindingUpsertInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success) return fail(c, 400, "bad_request", input.error.issues[0]?.message ?? "Invalid binding format");
-    const existing = repo.executorBindings(input.data.executor).find((b) => {
-      if (b.scope.kind !== input.data.scope.kind) return false;
-      if (b.scope.kind === "project" && input.data.scope.kind === "project") {
-        return b.scope.projectId === input.data.scope.projectId;
-      }
-      if (b.scope.kind === "workspace" && input.data.scope.kind === "workspace") {
-        return b.scope.workspaceId === input.data.scope.workspaceId;
-      }
-      return true;
-    });
-    const binding = {
-      id: existing?.id ?? `bind_${randomUUID().slice(0, 10)}`,
-      executor: input.data.executor,
-      scope: input.data.scope,
-      target: input.data.target,
-      envOverrides: input.data.envOverrides ?? existing?.envOverrides ?? {},
-      customBinary: input.data.customBinary !== undefined ? input.data.customBinary : (existing?.customBinary ?? null),
-      updatedAt: Date.now(),
-    };
-    if (existing && isDeepStrictEqual(existing, { ...binding, updatedAt: existing.updatedAt })) return c.json(existing);
+    const { next: binding, changed } = prepareBinding(repo, input.data);
+    if (!changed) return c.json(binding);
     repo.write(() => repo.saveExecutorBinding(binding));
     host.caches.nativeSessions.clear();
     invalidateBinding(input.data.executor, input.data.scope.kind === "executor_default");
@@ -8292,7 +8768,9 @@ export function createApp(
     const input = AccountPoolUpdateInput.safeParse(await c.req.json().catch(() => null));
     if (!input.success)
       return fail(c, 400, "bad_request", input.error.issues[0]?.message ?? "Invalid account pool update");
+    const before = repo.accountPool(c.req.param("id"));
     const updated = host.accountPools.update(c.req.param("id"), input.data);
+    if (before && before.configRevision === updated.configRevision) return c.json(updated);
     const affectsDefault = repo
       .executorBindings(updated.executor)
       .some(
@@ -8326,6 +8804,31 @@ export function createApp(
     return c.json(host.accountPools.clearCooldown(c.req.param("id"), c.req.param("memberId")));
   });
 
+  async function observeAccountAction(
+    executorId: string,
+    profileId: string | null,
+    profileRevision: string | number | undefined,
+    action: "switch" | "logout",
+    target: Parameters<typeof accountReadback>[1],
+  ) {
+    host.caches.nativeSessions.clear();
+    host.runtime.invalidateIdleSessionsForExecutor(executorId);
+    const profile = profileId ? host.profiles.get(profileId) : null;
+    // A probe itself updates updatedAt. Profiles without a configuration revision keep their creation identity until the first launch configuration edit.
+    const matches = profile && (profile.configRevision ?? profile.createdAt) === profileRevision;
+    const probe = matches ? await host.profiles.probeAfterSignIn(profile.id).catch(() => null) : null;
+    await host.executors.refreshOne(executorId, { invalidate: true });
+    const executor = host.executors.info(executorId);
+    const liveProfile = profileId ? host.profiles.get(profileId) : null;
+    const auth = profileId
+      ? liveProfile && (liveProfile.configRevision ?? liveProfile.createdAt) === profileRevision
+        ? probe
+        : null
+      : !executor?.readiness.catalogFallback && probesNativeAccount(repo, executorId)
+        ? executor?.auth
+        : null;
+    return { ok: true, readback: accountReadback(action, target, auth), ...(executor ? { executor } : {}) };
+  }
   app.post("/api/executors/:executor/account/switch", limitBody(CONTROL_BODY_BYTES), async (c) => {
     const execId = ExecutorId.safeParse(c.req.param("executor"));
     if (!execId.success) return fail(c, 404, "not_found", "Executor not found");
@@ -8344,8 +8847,10 @@ export function createApp(
     let env: NodeJS.ProcessEnv = accountCommandEnv(host.repo, execId.data, host.executors.runtimeEnv());
     let extraArgs: string[] | undefined;
     const profileId = body.data.profileId ?? null;
+    let profileRevision: string | number | undefined;
     if (profileId) {
       const profile = host.profiles.get(profileId);
+      profileRevision = profile?.configRevision ?? profile?.createdAt;
       if (!profile) return fail(c, 404, "not_found", "Isolated account profile not found");
       if (profile.executor !== execId.data) {
         return fail(c, 400, "bad_request", "Isolated account profile does not match this executor");
@@ -8361,38 +8866,35 @@ export function createApp(
       env,
       ...(extraArgs ? { extraArgs } : {}),
     });
-    host.runtime.invalidateIdleSessionsForExecutor(execId.data);
-    if (profileId) {
-      await host.profiles.probe(profileId, c.req.raw.signal).catch(() => {});
-    }
-    await host.executors.refreshOne(execId.data, { invalidate: true });
-    return c.json({ ok: true, executor: host.executors.info(execId.data) });
+    return c.json(await observeAccountAction(execId.data, profileId, profileRevision, "switch", body.data));
   });
   app.post("/api/executors/:executor/account/logout", limitBody(CONTROL_BODY_BYTES), async (c) => {
     const execId = ExecutorId.safeParse(c.req.param("executor"));
     if (!execId.success) return fail(c, 404, "not_found", "Executor not found");
     const adapter = host.executors.adapter(execId.data);
     const body = z
-      .object({
-        provider: z.string().nullable().optional(),
-        accountId: z.string().nullable().optional(),
+      .strictObject({
+        provider: z.string().trim().min(1).nullable().optional(),
+        accountId: z.string().trim().min(1).nullable().optional(),
         profileId: z.string().min(1).nullable().optional(),
       })
-      .safeParse(await c.req.json().catch(() => ({})));
+      .safeParse(await optionalJsonBody(c));
     let env: NodeJS.ProcessEnv = accountCommandEnv(host.repo, execId.data, host.executors.runtimeEnv());
     let extraArgs: string[] | undefined;
     if (!body.success) return fail(c, 400, "bad_request", "Invalid sign-out target");
     const profileId = body.data.profileId ?? null;
+    let profileRevision: string | number | undefined;
     if (!profileId && host.authService.disconnectMagpie(execId.data, body.data.provider, body.data.accountId)) {
       host.caches.nativeSessions.clear();
       host.runtime.invalidateIdleSessionsForExecutor(execId.data);
       await host.executors.refreshOne(execId.data, { invalidate: true });
-      return c.json({ ok: true, executor: host.executors.info(execId.data) });
+      return c.json({ ok: true, readback: "unknown", executor: host.executors.info(execId.data) });
     }
     if (!adapter?.auth?.logout)
       return fail(c, 400, "unsupported", "This executor does not support one-click sign-out yet");
     if (profileId) {
       const profile = host.profiles.get(profileId);
+      profileRevision = profile?.configRevision ?? profile?.createdAt;
       if (!profile) return fail(c, 404, "not_found", "Isolated account profile not found");
       if (profile.executor !== execId.data) {
         return fail(c, 400, "bad_request", "Isolated account profile does not match this executor");
@@ -8407,12 +8909,7 @@ export function createApp(
       env,
       ...(extraArgs ? { extraArgs } : {}),
     });
-    host.runtime.invalidateIdleSessionsForExecutor(execId.data);
-    if (profileId) {
-      await host.profiles.probe(profileId, c.req.raw.signal).catch(() => {});
-    }
-    await host.executors.refreshOne(execId.data, { invalidate: true });
-    return c.json({ ok: true, executor: host.executors.info(execId.data) });
+    return c.json(await observeAccountAction(execId.data, profileId, profileRevision, "logout", body.data));
   });
 
   // ── observation ──
@@ -8680,6 +9177,14 @@ export function createApp(
               cursorTimer = null;
             }
             pendingCursorSeq = null;
+            if ((ap || companionPrincipal) && raw.type === "executors.updated") {
+              push(hostFrame({ ...raw, executors: raw.executors.map(executorForAgent) }), { seq: raw.seq });
+              return;
+            }
+            if ((ap || companionPrincipal) && raw.type === "agent.upserted") {
+              push(hostFrame({ ...raw, agent: agentWithoutAccounts(raw.agent) }), { seq: raw.seq });
+              return;
+            }
             if (grant && raw.type === "host.permissions.updated") {
               push(hostFrame({ ...raw, settings: scopePermissionSettings(host, grant, raw.settings) }), {
                 seq: raw.seq,
@@ -8880,9 +9385,13 @@ export function createApp(
               const event = { ...parsedEvent, seq: row.seq } as HostEvent;
               if (isVisible(event)) {
                 const frameText =
-                  grant && event.type === "host.permissions.updated"
-                    ? hostFrame({ ...event, settings: scopePermissionSettings(host, grant, event.settings) })
-                    : projectReplayRow(row.seq, row.data, parsedEvent);
+                  (ap || companionPrincipal) && event.type === "executors.updated"
+                    ? hostFrame({ ...event, executors: event.executors.map(executorForAgent) })
+                    : (ap || companionPrincipal) && event.type === "agent.upserted"
+                      ? hostFrame({ ...event, agent: agentWithoutAccounts(event.agent) })
+                      : grant && event.type === "host.permissions.updated"
+                        ? hostFrame({ ...event, settings: scopePermissionSettings(host, grant, event.settings) })
+                        : projectReplayRow(row.seq, row.data, parsedEvent);
                 if (frameText !== null) {
                   // Visible durable event supersedes any prior hidden cursor seq without emitting a redundant host.cursor frame.
                   hiddenCursorSeq = null;
@@ -9731,6 +10240,12 @@ export function createApp(
   });
 
   // ── Data Portability: Chat Import (ChatGPT / Claude) & Encrypted Backup / Restore (operator-only) ──
+  app.post(DataPortabilityRoutes.previewChats, limitBody(ATTACHMENT_UPLOAD_BODY_BYTES), async (c) => {
+    const denied = requireOperator(c);
+    if (denied) return denied;
+    c.header("cache-control", "no-store");
+    return c.json(host.dataPortability.previewChats(await c.req.json().catch(() => null)));
+  });
   app.post(DataPortabilityRoutes.importChats, limitBody(ATTACHMENT_UPLOAD_BODY_BYTES), async (c) => {
     const denied = requireOperator(c);
     if (denied) return denied;
@@ -9761,6 +10276,19 @@ export function createApp(
     return c.json(
       await host.dataPortability.exportBackup(raw as Parameters<typeof host.dataPortability.exportBackup>[0]),
     );
+  });
+  app.post(DataPortabilityRoutes.previewBackup, admitArchive, limitBody(ATTACHMENT_UPLOAD_BODY_BYTES), async (c) => {
+    c.header("cache-control", "no-store");
+    return c.json(await host.dataPortability.previewRestore(await c.req.json().catch(() => null)));
+  });
+  app.post(DataPortabilityRoutes.restoreReviewed, admitArchive, limitBody(ATTACHMENT_UPLOAD_BODY_BYTES), async (c) => {
+    const body = await c.req.json().catch(() => null);
+    if (!body || typeof body.version !== "string" || body.version.length !== 64)
+      return fail(c, 400, "invalid", "Supply the reviewed backup version");
+    c.header("cache-control", "no-store");
+    const result = await host.dataPortability.restoreReviewed(body, body.version);
+    invalidateSnapshotCache();
+    return c.json(result);
   });
   app.post(DataPortabilityRoutes.restoreBackup, admitArchive, limitBody(ATTACHMENT_UPLOAD_BODY_BYTES), async (c) => {
     const raw = await c.req.json().catch(() => null);

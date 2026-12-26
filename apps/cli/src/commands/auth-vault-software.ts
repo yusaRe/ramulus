@@ -175,6 +175,14 @@ async function runAgentSoftwareExtension(action: string, args: string[], client:
     },
   });
   const [inputId, version, ...rest] = positionals;
+  if (
+    (action !== "install" && (values.strategy !== undefined || values.yes || values["confirm-external"])) ||
+    (values["when-idle"] && (!inputId || (action !== "update" && action !== "upgrade")))
+  ) {
+    console.error(cliText("Check the action, executor and flags.", "请检查操作、执行器和参数。"));
+    process.exitCode = 2;
+    return;
+  }
   const software = client.agentSoftware;
   if (!software) {
     throw new Error(
@@ -291,6 +299,17 @@ export async function maybeRunAuthVaultOrSoftwareCommand(
 ): Promise<boolean> {
   const [cmd, sub, ...restPos] = parsed.positionals;
   const wantsHelp = flagBool(parsed, "help") || flagBool(parsed, "h");
+  // These text extensions predate the registry. Let structured callers get the
+  // same typed results and flag checks as in-process and pinned-session clients.
+  if (
+    flagBool(parsed, "json") &&
+    sub &&
+    !wantsHelp &&
+    (cmd === "vault" ||
+      ((cmd === "agents" || cmd === "executors") &&
+        ["refresh", "check", "install", "upgrade", "update", "rollback", "uninstall"].includes(sub)))
+  )
+    return false;
 
   if (cmd === "vault") {
     if (wantsHelp || sub === "help") {

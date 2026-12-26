@@ -15,6 +15,7 @@ import { ExecLogo, Glyph, Icon } from "../../icons.tsx";
 import { historyCopyItems } from "../../model/entity-copy.ts";
 import { useShell } from "../../shell/context.ts";
 import { EmptyState } from "../../ui/EmptyState.tsx";
+import { LoadMoreButton } from "../../ui/LoadMoreButton.tsx";
 import { foldSubmenu, type MenuItem, useOverlays } from "../../ui/overlays.tsx";
 import { useDelayedPending } from "../../ui/use-delayed-pending.ts";
 import { HostChip } from "../../workbench/HostChip.tsx";
@@ -605,10 +606,13 @@ export function HistoryList({
 
       {nextCursor ? (
         <div className="hist-load-more">
-          <button type="button" className="btn" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore ? <span className="spin" /> : <Icon name="down" cls="xs" />}
-            <span>{t("history.loadMore")}</span>
-          </button>
+          <LoadMoreButton
+            pending={loadingMore}
+            disabled={loading}
+            icon="down"
+            label={t("history.loadMore")}
+            onClick={onLoadMore}
+          />
         </div>
       ) : null}
 

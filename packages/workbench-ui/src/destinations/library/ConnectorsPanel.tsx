@@ -25,6 +25,7 @@ import { useOverlays } from "../../ui/overlays.tsx";
 import { ServiceBrandIcon } from "../../ui/ServiceBrandIcon.tsx";
 import { useDelayedPending } from "../../ui/use-delayed-pending.ts";
 import { WizardDone, WizardHead, WizardStep } from "../../ui/Wizard.tsx";
+import { type ConnectorLogin, readConnectorLogin } from "./connector-login.ts";
 import { useLibraryScope } from "./shared.tsx";
 
 import { TargetSelection, useTargetCatalog } from "./TargetSelection.tsx";
@@ -94,7 +95,15 @@ export function ComposioLoginWizard({
   const [busy, setBusy] = useState(Boolean(autoStartOAuth && !initialShowApiKey));
   const [error, setError] = useState<string | null>(null);
   const [authUrl, setAuthUrl] = useState<string | null>(null);
-  const [entryId, setEntryId] = useState<string | null>(null);
+  const [login, setLogin] = useState<ConnectorLogin | null>(null);
+  const activeLogin = useRef<ConnectorLogin | null>(null);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [apiKey, setApiKey] = useState("");
   const [userId, setUserId] = useState("");
   const [doneStatus, setDoneStatus] = useState<ComposioStatus | null>(null);
@@ -155,56 +164,63 @@ export function ComposioLoginWizard({
   const finishWithStatusRef = useRef(finishWithStatus);
   finishWithStatusRef.current = finishWithStatus;
 
-  // Instant completion via Host SSE `mcp.oauth.updated` event
-  useEffect(() => {
-    if (step !== "waiting") return;
-    if (oauthSeq <= startSeqRef.current || !oauthEvent) return;
-    const matchesEntry = (entryId && oauthEvent.entryId === entryId) || oauthEvent.name.toLowerCase() === "composio";
-    if (!matchesEntry) return;
-    if (oauthEvent.status === "error") {
-      setError(oauthEvent.error || t("library.connectors.oauthFailed"));
-      return;
-    }
-    if (oauthEvent.status === "connected" && host.client.libraryComposioStatus) {
-      let active = true;
-      void host.client
-        .libraryComposioStatus({ refresh: false })
-        .then((st) => {
-          if (active && st.connected) finishWithStatusRef.current(st);
-        })
-        .catch(() => undefined);
-      return () => {
-        active = false;
-      };
-    }
-  }, [entryId, host.client, oauthEvent, oauthSeq, step, t]);
-
-  // Safe fallback poll while waiting (handles remote browser or SSE hiccup)
-  useEffect(() => {
-    if (step !== "waiting" || !host.client.libraryComposioStatus) return;
-    let active = true;
-    let inFlight = false;
-    const poll = async () => {
-      if (inFlight) return;
-      inFlight = true;
+  const checkLogin = useCallback(
+    async (manual = false) => {
+      if (!login || activeLogin.current !== login || finishedRef.current) return;
+      const event =
+        oauthSeq > startSeqRef.current && oauthEvent?.entryId === login.entryId ? oauthEvent.status : undefined;
+      if (manual) setBusy(true);
       try {
-        const st = await host.client.libraryComposioStatus?.({ refresh: false });
-        if (active && st?.connected) finishWithStatusRef.current(st);
-      } catch {
-        // retry next interval
+        const result = await readConnectorLogin(host.client, login, event);
+        if (!mounted.current || activeLogin.current !== login) return;
+        if (result === "waiting") {
+          if (manual) api.overlays.toast(t("library.connectors.stillWaiting"), { kind: "info" });
+          return;
+        }
+        activeLogin.current = null;
+        setLogin(null);
+        setAuthUrl(null);
+        if (result === "failed") {
+          setError(t("library.connectors.oauthFailed"));
+          setStep("ready");
+        } else finishWithStatusRef.current(result);
+      } catch (err) {
+        if (!mounted.current || activeLogin.current !== login) return;
+        if (Date.now() >= login.expiresAt) {
+          activeLogin.current = null;
+          setLogin(null);
+          setAuthUrl(null);
+          setStep("ready");
+          setError(t("library.connectors.oauthFailed"));
+        } else if (manual) setError(err instanceof Error ? err.message : String(err));
       } finally {
-        inFlight = false;
+        if (manual && mounted.current) setBusy(false);
+      }
+    },
+    [api.overlays, host.client, login, oauthEvent, oauthSeq, t],
+  );
+
+  useEffect(() => {
+    if (step !== "waiting" || !login) return;
+    if (oauthSeq > startSeqRef.current && oauthEvent?.entryId === login.entryId) void checkLogin();
+    if (!login.flowId) return;
+    let reading = false;
+    const poll = async () => {
+      if (reading) return;
+      reading = true;
+      try {
+        await checkLogin();
+      } finally {
+        reading = false;
       }
     };
-    const timer = setInterval(() => void poll(), 3000);
-    const onFocus = () => void poll();
-    window.addEventListener("focus", onFocus);
+    const timer = setInterval(poll, 3000);
+    window.addEventListener("focus", poll);
     return () => {
-      active = false;
       clearInterval(timer);
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", poll);
     };
-  }, [host.client, step]);
+  }, [checkLogin, login, oauthEvent, oauthSeq, step]);
 
   const startOAuth = useCallback(async () => {
     if (!host.client.libraryComposioConnectOAuth) return;
@@ -213,8 +229,13 @@ export function ComposioLoginWizard({
     startSeqRef.current = oauthSeq;
     try {
       const flow = await host.client.libraryComposioConnectOAuth(buildConnectPayload());
+      if (!mounted.current) {
+        if (flow.flowId) await host.client.libraryMcpOAuthCancel?.(flow.entryId, flow.flowId);
+        return;
+      }
+      activeLogin.current = flow;
+      setLogin(flow);
       setAuthUrl(flow.authUrl);
-      setEntryId(flow.entryId);
       setStep("waiting");
       openExternalUrl(flow.authUrl, api.platform);
     } catch (err) {
@@ -250,16 +271,22 @@ export function ComposioLoginWizard({
     }
   };
 
-  const checkNow = async () => {
-    if (!host.client.libraryComposioStatus) return;
+  const switchToApiKey = async () => {
+    if (busy || !login) return;
     setBusy(true);
     try {
-      const st = await host.client.libraryComposioStatus({ refresh: true });
-      if (st.connected) {
-        finishWithStatus(st);
-      } else {
-        api.overlays.toast(t("library.connectors.stillWaiting"), { kind: "info" });
+      if (login.flowId) {
+        const result = await host.client.libraryMcpOAuthCancel?.(login.entryId, login.flowId);
+        if (!result?.cancelled) {
+          await checkLogin(true);
+          return;
+        }
       }
+      activeLogin.current = null;
+      setLogin(null);
+      setAuthUrl(null);
+      setShowApiKey(true);
+      setStep("ready");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -441,7 +468,7 @@ export function ComposioLoginWizard({
                     <span>{t("library.connectors.copyLink")}</span>
                   </button>
                 ) : null}
-                <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void checkNow()}>
+                <button type="button" className="btn sm ghost" disabled={busy} onClick={() => void checkLogin(true)}>
                   {busy ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
                   <span>{t("library.connectors.checkStatus")}</span>
                 </button>
@@ -450,14 +477,7 @@ export function ComposioLoginWizard({
           </WizardStep>
 
           <div className="dlg-f wiz-f">
-            <button
-              type="button"
-              className="btn ghost"
-              onClick={() => {
-                setShowApiKey(true);
-                setStep("ready");
-              }}
-            >
+            <button type="button" className="btn ghost" disabled={busy || !login} onClick={() => void switchToApiKey()}>
               <span>{t("library.connectors.switchToApiKey")}</span>
             </button>
             <span className="sp" />

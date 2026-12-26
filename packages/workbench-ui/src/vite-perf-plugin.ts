@@ -35,10 +35,14 @@ export function ramulusAssetPerfPlugin(): Plugin[] {
       name: "ramulus-katex-dev-fonts",
       apply: "serve",
       configResolved({ server }) {
-        // pnpm can link KaTeX from outside the workspace. CSS imports are
+        // pnpm can link font packages from outside the workspace. CSS imports are
         // served as modules, but relative font URLs are separate static reads.
         const css = workbenchRequire.resolve("katex/dist/katex.min.css");
         server.fs.allow.push(normalizePath(join(dirname(css), "fonts")));
+        for (const family of ["inter", "newsreader", "jetbrains-mono", "fira-code"]) {
+          const entry = workbenchRequire.resolve(`@fontsource-variable/${family}`);
+          server.fs.allow.push(normalizePath(join(dirname(entry), "files")));
+        }
       },
     },
     buildAssetPerfPlugin(),

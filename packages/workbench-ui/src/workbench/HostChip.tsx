@@ -1,11 +1,13 @@
 // Compact remote Host status chip showing owning Host name, route (LAN / Tailscale / Relay),
 // measured RTT, and optional one-tap connection retry when offline or reconnecting.
-import type { HostSourceSummary } from "@ramulus/client";
+import type { ConnectionStatus, HostSourceSummary } from "@ramulus/client";
 import type { RouteKind } from "@ramulus/core";
+import { useContext } from "react";
 import { connectionPath, isQuietReconnect, rttQuality, sourceDisplayName } from "../host/use-connection-state.ts";
 import { useHostStore, useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
+import { FormTierContext } from "../shell/context.ts";
 
 export function formatRouteLabel(
   t: ReturnType<typeof useT>,
@@ -31,9 +33,29 @@ export function useWorkspaceHostSource(workspaceId: string | null | undefined): 
   });
 }
 
+export function MobileHostLabel({
+  name,
+  status,
+  title,
+  local,
+}: {
+  name: string;
+  status: ConnectionStatus | "offline";
+  title?: string;
+  local?: boolean;
+}) {
+  return (
+    <span className="mob-host-label" data-conn={status} title={title ?? name}>
+      {local ? <Icon name="home" cls="xs" /> : <span className="host-chip-dot" data-conn={status} aria-hidden="true" />}
+      <span className="ell">{name}</span>
+    </span>
+  );
+}
+
 export function HostChip({
   source,
   fallbackName,
+  displayName,
   showLocal = false,
   compact = false,
   onRetry,
@@ -41,14 +63,16 @@ export function HostChip({
 }: {
   source?: HostSourceSummary | null | undefined;
   fallbackName?: string | null | undefined;
+  displayName?: string | undefined;
   showLocal?: boolean;
   compact?: boolean;
   onRetry?: (() => void) | undefined;
   retrying?: boolean;
 }) {
   const t = useT();
+  const tier = useContext(FormTierContext);
   if (source?.local && !showLocal) return null;
-  const name = sourceDisplayName(source ?? undefined) || fallbackName || null;
+  const name = displayName || sourceDisplayName(source ?? undefined) || fallbackName || null;
   if (!name) return null;
   const connection = source?.connection ?? "live";
   const path = connectionPath(source);
@@ -59,6 +83,10 @@ export function HostChip({
   const quiet = !retrying && isQuietReconnect(source);
   const showRoute = !compact && route;
   const showRtt = !compact && rtt;
+  const title = [name, route, rtt, offline ? t(`conn.${connection}`) : null].filter(Boolean).join(" · ");
+  if (tier === "mobile" && compact && (!offline || quiet)) {
+    return <MobileHostLabel name={name} status={connection} title={title} local={source?.local === true} />;
+  }
 
   return (
     <span
@@ -67,7 +95,7 @@ export function HostChip({
       data-route={path ?? undefined}
       data-local={source?.local ? "true" : undefined}
       data-remote={source?.local ? undefined : "true"}
-      title={[name, route, rtt, offline ? t(`conn.${connection}`) : null].filter(Boolean).join(" · ")}
+      title={title}
     >
       <Icon name={source?.local ? "home" : "server"} cls="xs" />
       <span className="host-chip-name ell">{name}</span>

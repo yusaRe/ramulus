@@ -294,6 +294,8 @@ describe("@ramulus/mobile native bridges", () => {
     });
 
     it("routes pushNotificationActionPerformed through startMobileWorkbench live ramulus:deep-link event", async () => {
+      // Notification taps must route offline. Keep the mounted Workbench from starting a live policy fetch.
+      vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
       const pushListeners = new Map<string, ListenerFn>();
       setCapacitorBridge(
         {

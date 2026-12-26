@@ -2,12 +2,13 @@
 // and DraftOrchPickers, with tonal mode cards, immediate-effect live badge, pending-approval cue,
 // full keyboard navigation, and a compact workspace-default + Settings footer.
 import type { PermissionMode, PermissionPrefs } from "@ramulus/core";
-import { type RefObject, useEffect, useMemo, useRef, useState } from "react";
+import { type RefObject, useEffect, useMemo, useRef } from "react";
 import { useT } from "../i18n.tsx";
 import { Icon, type IconName } from "../icons.tsx";
 import { useFormTier, useShell } from "../shell/context.ts";
 import { triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import type { ResolvedPermission } from "../state/permissions.ts";
+import { usePickerCursor } from "../ui/use-picker-cursor.ts";
 import { WizardOptionCard, WizardOptionGroup } from "../ui/Wizard.tsx";
 import { type ComposerGates, PERMISSION_MODES, permissionDescription } from "./model/composer.ts";
 
@@ -180,8 +181,7 @@ function PermPickerPopover(p: PermChipProps & { close: () => void }) {
     return rows.findIndex((r) => !r.disabled);
   }, [rows]);
 
-  const [focusIdx, setFocusIdx] = useState(defaultFocusIdx);
-  useEffect(() => setFocusIdx(defaultFocusIdx), [defaultFocusIdx]);
+  const [focusIdx, setFocusIdx] = usePickerCursor(defaultFocusIdx, -1);
 
   useEffect(() => {
     if (isVirtualKb || isMobileTier) return;
@@ -246,7 +246,7 @@ function PermPickerPopover(p: PermChipProps & { close: () => void }) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [rows, focusIdx]);
+  }, [rows, focusIdx, setFocusIdx]);
 
   const showPendingHint =
     Boolean(p.isConversation) && pendingCount > 0 && p.perm !== "full" && p.gates.permission.full.enabled;
@@ -284,8 +284,8 @@ function PermPickerPopover(p: PermChipProps & { close: () => void }) {
               data-tone={row.tone}
               data-active={highlighted ? "true" : undefined}
               title={row.disabled ? row.desc : undefined}
-              onMouseEnter={() => {
-                if (!row.disabled) setFocusIdx(idx);
+              onPointerMove={(e) => {
+                if (e.pointerType === "mouse" && !row.disabled && idx !== focusIdx) setFocusIdx(idx);
               }}
               onClick={() => pickMode(row.mode)}
             >

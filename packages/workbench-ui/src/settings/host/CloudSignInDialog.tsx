@@ -1,6 +1,7 @@
 // Reusable 1-click Ramulus Account sign-in surface, direct OAuth trigger helper,
 // guided Sign-In modal (`.dlg.wiz`), and post-bind Remote Reachability prompt (Local-First informed consent).
 // Strictly optional: zero forced sign-in walls anywhere in the Workbench.
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "./ramulus-account.css";
 import { type CloudClient, createCloudClient, savePendingOAuthPkce } from "@ramulus/client";
 import {
@@ -9,26 +10,31 @@ import {
   type CloudProvidersDiscovery,
   type CloudSessionTokens,
   DEFAULT_CLOUD_CONTROL_PLANE_URL,
+  parseCloudHostRoutes,
   type RemoteAccessStatus,
   ramulusSiteUrl,
 } from "@ramulus/core";
 import { type FormEvent, type MouseEvent as RMouseEvent, useCallback, useEffect, useMemo, useState } from "react";
 import { formatUserError } from "../../errors.ts";
+import { hasCloudRoute, recheckCloudHost } from "../../host/cloud-host-setup.ts";
+import { useCloudHostName } from "../../host/display-names.ts";
 import { useHostTree } from "../../host.tsx";
 import { useLocale, useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import {
   bindLocalHostToCloudOnce,
   broadcastCloudAuthUpdated,
+  getCloudAccountSnapshot,
   oauthRedirectUriForPlatform,
   refreshCloudDirectoryAndHeal,
+  setCloudHostStatusSnapshot,
   useCloudAccountState,
 } from "../../model/use-cloud-account.ts";
 import { isRemoteOnlyPlatform } from "../../platform.ts";
 import { openExternalUrl } from "../../platform-io.ts";
 import type { ShellApi } from "../../shell/api.ts";
 import { useShell } from "../../shell/context.ts";
-import { getDefaultDeviceName } from "../../shell/environment.ts";
+import { getDefaultDeviceName, useDeviceEnvironment } from "../../shell/environment.ts";
 import {
   WizardDone,
   WizardFooter,
@@ -38,11 +44,59 @@ import {
   WizardStep,
 } from "../../ui/Wizard.tsx";
 
+import { CommandLine } from "../controls.tsx";
 import { GitHubMark, GoogleMark } from "./cloud-signin-lazy.tsx";
 
 import { canOfferDefaultRelay, hasRelayRoute, primeRemoteAccessStatus } from "./remote-access-resource.ts";
 
 export { GitHubMark, GoogleMark };
+
+export function CloudHostBadge({
+  entry,
+  connected = false,
+  needsSetup = false,
+}: {
+  entry: CloudHostDirectoryEntry;
+  connected?: boolean;
+  needsSetup?: boolean;
+}) {
+  const t = useT();
+  const live = connected || entry.online;
+  const pending = !connected && entry.online && needsSetup;
+  return (
+    <span className={`rm-acct-badge ${pending ? "is-warn" : live ? "is-live" : ""}`}>
+      {pending ? null : <span className={`rm-acct-dot ${live ? "is-online" : ""}`} aria-hidden="true" />}
+      {connected
+        ? t("cloudAccount.hostConnected")
+        : pending
+          ? t("cloudAccount.setupNeeded")
+          : entry.online
+            ? t("cloudAccount.hostOnline")
+            : entry.offlineReason === "sleep"
+              ? t("cloudAccount.hostSleeping")
+              : t("cloudAccount.hostOffline")}
+    </span>
+  );
+}
+
+export function CloudHostSetupHint({ entry }: { entry: CloudHostDirectoryEntry }) {
+  const t = useT();
+  const { platform } = useShell();
+  const nightly = entry.version ? entry.version.includes("-nightly.") : platform.distribution === "nightly";
+  return (
+    <>
+      <span className="rm-acct-setup-hint">
+        {t(entry.online ? "cloudAccount.setupOther" : "cloudAccount.wakeOther")}
+      </span>
+      {entry.online && entry.platform === "linux" && entry.managedKind !== "cloud_sandbox" ? (
+        <>
+          <span className="rm-acct-setup-hint">{t("cloudAccount.setupLinux")}</span>
+          <CommandLine command={nightly ? "./ramulus-host-nightly connect" : "./ramulus-host connect"} />
+        </>
+      ) : null}
+    </>
+  );
+}
 
 /**
  * Directly initiates 1-click PKCE OAuth sign-in from any Workbench surface (Avatar menu, Onboarding,
@@ -102,6 +156,7 @@ export function CloudSignInMethods({
   onOAuthStarted,
 }: CloudSignInMethodsProps) {
   const api = useShell();
+  const env = useDeviceEnvironment();
   const t = useT();
   const locale = useLocale();
   const acct = useCloudAccountState();
@@ -204,7 +259,7 @@ export function CloudSignInMethods({
         challengeId: otpChallengeId,
         email: otpEmail,
         code: otpCode.trim(),
-        deviceName: getDefaultDeviceName(),
+        deviceName: getDefaultDeviceName(env.os, env.formFactor),
         clientKind: api.platform.kind === "desktop" ? "desktop" : api.platform.kind === "mobile" ? "mobile" : "web",
       });
       broadcastCloudAuthUpdated({ session: nextSession });
@@ -464,12 +519,51 @@ export async function maybePromptPostBindReachability(api: ShellApi): Promise<bo
   }
 }
 
+// Enrollment and publication are separate. A connecting Relay may need a moment to register.
+export async function confirmPublishedRoute(
+  api: ShellApi,
+  kind: "relay" | "lan",
+  status: RemoteAccessStatus,
+  cloudClient?: CloudClient,
+): Promise<boolean> {
+  const host = api.host;
+  const id = host.getState().host?.id;
+  if (!id) return false;
+  let current = status;
+  let synced = false;
+  for (const delay of [0, 1200, 2500]) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+    if (host.getState().host?.id !== id) return false;
+    if (kind === "relay") {
+      if (delay && host.client.getRemoteAccess) {
+        current = await host.client.getRemoteAccess(undefined, { fresh: true });
+        primeRemoteAccessStatus(host, current);
+      }
+      if (!hasRelayRoute(current)) return false;
+      if (current.relay && !current.relay.connected) continue;
+    } else if (!current.config.lanEnabled) return false;
+    if (!synced) {
+      const binding = await host.client.refreshCloudAccount?.();
+      if (binding) {
+        setCloudHostStatusSnapshot(binding);
+        if (binding.heartbeatFailure || !binding.bound) return false;
+      }
+      synced = true;
+    }
+    const hosts = await refreshCloudDirectoryAndHeal(host, { cloudClient });
+    if (host.getState().host?.id !== id || getCloudAccountSnapshot().lastHostsError) return false;
+    const entry = hosts.find((h) => h.hostId === id);
+    if (entry?.online && parseCloudHostRoutes(entry.routes).some((route) => route.kind === kind)) return true;
+  }
+  return false;
+}
+
 function PostBindReachabilityFlow({ close, setup }: { close: () => void; setup: ReachabilitySetup }) {
   const api = useShell();
   const t = useT();
   const [choice, setChoice] = useState<"relay" | "lan" | "later">(setup.offerRelay ? "relay" : "lan");
   const [busy, setBusy] = useState(false);
-  const [checkRelay, setCheckRelay] = useState(false);
+  const [saved, setSaved] = useState<"relay" | "lan" | null>(null);
   const [doneKind, setDoneKind] = useState<"relay" | "lan" | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -478,35 +572,37 @@ function PostBindReachabilityFlow({ close, setup }: { close: () => void; setup: 
     setBusy(true);
     setError(null);
     try {
-      if (choice === "relay" && api.host.client.provisionRelay) {
-        const next = checkRelay
-          ? await api.host.client.getRemoteAccess?.()
-          : await api.host.client.provisionRelay({
-              relayMode: "official",
-              ...(setup.pending ? { onlyIfPending: true } : {}),
-            });
-        if (next) primeRemoteAccessStatus(api.host, next);
-        if (!next || next.config.relayMode !== "official" || !hasRelayRoute(next)) {
-          setCheckRelay(true);
-          setError(t("remoteAccess.relayStatusError"));
-          return;
-        }
-        void api.host.client.refreshCloudAccount?.().catch(() => {});
-        setDoneKind("relay");
-      } else if (choice === "lan" && api.host.client.updateRemoteAccess) {
-        const next = await api.host.client.updateRemoteAccess({
-          lanEnabled: true,
-          ...(setup.pending ? { declineRelaySetup: true } : {}),
-        });
-        primeRemoteAccessStatus(api.host, next);
-        void api.host.client.refreshCloudAccount?.().catch(() => {});
-        setDoneKind("lan");
-      } else {
-        if (setup.pending && api.host.client.updateRemoteAccess) {
-          primeRemoteAccessStatus(api.host, await api.host.client.updateRemoteAccess({ declineRelaySetup: true }));
+      const client = api.host.client;
+      if (choice === "later") {
+        if (setup.pending && client.updateRemoteAccess) {
+          primeRemoteAccessStatus(api.host, await client.updateRemoteAccess({ declineRelaySetup: true }));
         }
         close();
+        return;
       }
+      // Once settings were accepted, retries only read them and refresh the directory.
+      const next = saved
+        ? await client.getRemoteAccess?.(undefined, { fresh: true })
+        : choice === "relay"
+          ? await client.provisionRelay?.({
+              relayMode: "official",
+              ...(setup.pending ? { onlyIfPending: true } : {}),
+            })
+          : await client.updateRemoteAccess?.({
+              lanEnabled: true,
+              ...(setup.pending ? { declineRelaySetup: true } : {}),
+            });
+      if (next) primeRemoteAccessStatus(api.host, next);
+      setSaved(choice);
+      if (!next || (choice === "relay" && (next.config.relayMode !== "official" || !hasRelayRoute(next)))) {
+        setError(t(choice === "relay" ? "remoteAccess.relayStatusError" : "cloudAccount.routePending"));
+        return;
+      }
+      if (!(await confirmPublishedRoute(api, choice, next))) {
+        setError(t("cloudAccount.routePending"));
+        return;
+      }
+      setDoneKind(choice);
     } catch (err) {
       setError(formatUserError(err, t));
     } finally {
@@ -514,11 +610,14 @@ function PostBindReachabilityFlow({ close, setup }: { close: () => void; setup: 
     }
   };
 
-  if (checkRelay && !doneKind) {
+  if (saved && !doneKind) {
     return (
       <div className="wiz-form">
-        <WizardStep stepKey="relay-retry">
-          <WizardHead title={t("cloudAccount.reachabilityRelayTitle")} />
+        <WizardStep stepKey="check-publication">
+          <WizardHead
+            title={t(saved === "relay" ? "cloudAccount.reachabilityRelayTitle" : "cloudAccount.reachabilityLanTitle")}
+          />
+          {busy ? <p role="status">{t("cloudAccount.checkingHost")}</p> : null}
           {error ? (
             <div className="rm-acct-alert" role="alert">
               {error}
@@ -532,7 +631,7 @@ function PostBindReachabilityFlow({ close, setup }: { close: () => void; setup: 
             close();
             api.openSettings("host");
           }}
-          primaryLabel={t("common.retry")}
+          primaryLabel={t(busy ? "cloudAccount.checkingHost" : "cloudAccount.checkHost")}
           primaryType="button"
           primaryDisabled={busy}
           onPrimary={() => void handleApply()}
@@ -645,6 +744,7 @@ function CloudSignInDialogBody({
   onPaired?: ((hostId: string) => void) | undefined;
 }) {
   const api = useShell();
+  const env = useDeviceEnvironment();
   const t = useT();
   const locale = useLocale();
   const acct = useCloudAccountState();
@@ -666,6 +766,7 @@ function CloudSignInDialogBody({
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
 
+  const cloudName = useCloudHostName(acct.hosts, sources);
   const connectedIds = useMemo(() => new Set((sources ?? []).map((s) => s.host?.id ?? s.key)), [sources]);
   const connectableHosts = useMemo(
     () => acct.hosts.filter((h) => h.hostId !== localHostId && !connectedIds.has(h.hostId)),
@@ -703,9 +804,10 @@ function CloudSignInDialogBody({
     setConnectError(null);
     setConnectingId(entry.hostId);
     try {
-      const key = await pairCloudHost(entry, acct.session.accessToken, getDefaultDeviceName());
+      if (!hasCloudRoute(entry)) return await recheckCloudHost(api, entry);
+      const key = await pairCloudHost(entry, acct.session.accessToken, getDefaultDeviceName(env.os, env.formFactor));
       onPaired?.(key);
-      api.overlays.toast(t("cloudAccount.connectedHostToast", { name: entry.name }), { kind: "ok" });
+      api.overlays.toast(t("cloudAccount.connectedHostToast", { name: cloudName(entry) }), { kind: "ok" });
       if (connectableHosts.length <= 1) close();
     } catch (err) {
       setConnectError(formatUserError(err, t));
@@ -730,40 +832,39 @@ function CloudSignInDialogBody({
           ) : null}
           {acct.loadingHosts && connectableHosts.length === 0 ? (
             <div className="rm-acct-sub" style={{ padding: "12px 0" }}>
-              {t("common.loading")}
+              <SurfacePending variant="lines" />
             </div>
           ) : connectableHosts.length === 0 ? (
             <p className="rm-acct-sub">{t("cloudAccount.noHosts")}</p>
           ) : (
             <div className="rm-acct-host-list">
-              {connectableHosts.map((entry) => (
-                <div key={entry.hostId} className="rm-acct-host-item">
-                  <div className="rm-acct-host-meta">
-                    <div className="rm-acct-host-name-row">
-                      <span className={`rm-acct-dot ${entry.online ? "is-online" : ""}`} aria-hidden="true" />
-                      <span>{entry.name}</span>
-                      <span className={`rm-acct-badge ${entry.online ? "is-live" : ""}`}>
-                        {entry.online
-                          ? t("cloudAccount.hostOnline")
-                          : entry.offlineReason === "sleep"
-                            ? t("cloudAccount.hostSleeping")
-                            : t("cloudAccount.hostOffline")}
-                      </span>
+              {connectableHosts.map((entry) => {
+                const needsSetup = !hasCloudRoute(entry);
+                return (
+                  <div key={entry.hostId} className="rm-acct-host-item">
+                    <div className="rm-acct-host-meta">
+                      <div className="rm-acct-host-name-row">
+                        <span className="rm-acct-host-label">{cloudName(entry)}</span>
+                        <CloudHostBadge entry={entry} needsSetup={needsSetup} />
+                      </div>
+                      {needsSetup ? <CloudHostSetupHint entry={entry} /> : null}
                     </div>
+                    <button
+                      type="button"
+                      className={needsSetup ? "btn sm" : "btn sm primary"}
+                      disabled={connectingId !== null || (needsSetup && acct.loadingHosts)}
+                      onClick={() => void handleConnectHost(entry)}
+                    >
+                      <Icon name={needsSetup ? "reload" : "bolt"} cls="xs" />
+                      <span>
+                        {connectingId === entry.hostId
+                          ? t(needsSetup ? "cloudAccount.checkingHost" : "cloudAccount.hostConnecting")
+                          : t(needsSetup ? "cloudAccount.checkHost" : "cloudAccount.hostConnect")}
+                      </span>
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    className="btn sm primary"
-                    disabled={connectingId !== null}
-                    onClick={() => void handleConnectHost(entry)}
-                  >
-                    <Icon name="bolt" cls="xs" />
-                    <span>
-                      {connectingId === entry.hostId ? t("cloudAccount.hostConnecting") : t("cloudAccount.hostConnect")}
-                    </span>
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </WizardStep>

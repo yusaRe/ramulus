@@ -39,9 +39,12 @@ export async function runCli(
   };
 
   return withTrackedHostClients(async () => {
+    let selected: string | undefined;
     try {
       const mode = outputMode(parsed, env);
-      const { commandName, outcome } = await registry.dispatch(parsed, env, argv);
+      const { commandName, outcome } = await registry.dispatch(parsed, env, argv, (command) => {
+        selected = command;
+      });
       if (!outcome) {
         return { exitCode: EXIT_OK, stdout: outChunks.join(""), stderr: errChunks.join("") };
       }
@@ -87,7 +90,7 @@ export async function runCli(
       }
       return { exitCode: EXIT_OK, stdout: outChunks.join(""), stderr: errChunks.join("") };
     } catch (err) {
-      const cmdLabel = parsed.positionals.slice(0, 2).join(" ") || cliName(env);
+      const cmdLabel = selected ?? (parsed.positionals.slice(0, 2).join(" ") || cliName(env));
       const { exitCode, envelope } = formatErrorEnvelope(cmdLabel, err);
       if (json) {
         emitOut(`${JSON.stringify(envelope, null, 2)}\n`);

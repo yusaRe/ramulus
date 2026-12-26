@@ -6,6 +6,7 @@ import {
   cpSync,
   type Dirent,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   readdirSync,
@@ -20,7 +21,15 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, extname, join, relative, resolve, sep } from "node:path";
-import type { LibraryEntry, LibrarySkill, SkillFileContent, SkillFileList, SkillFileSummary } from "@ramulus/core";
+import type {
+  LibraryEntry,
+  LibrarySkill,
+  SkillFileChange,
+  SkillFileContent,
+  SkillFileList,
+  SkillFileResult,
+  SkillFileSummary,
+} from "@ramulus/core";
 import { computeTreeDigest, parseFrontmatter } from "@ramulus/profile";
 
 const SLUG_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -126,12 +135,15 @@ function sha256Hex(content: Buffer | string): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
-function atomicWriteFile(filePath: string, content: string | Buffer): void {
+function atomicWriteFile(filePath: string, content: string | Buffer, createOnly = false): void {
   mkdirSync(dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmp, content);
-    renameSync(tmp, filePath);
+    if (createOnly) {
+      linkSync(tmp, filePath);
+      unlinkSync(tmp);
+    } else renameSync(tmp, filePath);
   } catch (err) {
     try {
       unlinkSync(tmp);
@@ -140,6 +152,17 @@ function atomicWriteFile(filePath: string, content: string | Buffer): void {
     }
     throw err;
   }
+}
+
+// The Skill root may itself be linked. Mutations inside it must stay in that root.
+function editablePath(root: string, safeRel: string) {
+  let full = root;
+  for (const part of safeRel.split("/")) {
+    full = resolve(full, part);
+    if (!full.startsWith(`${root}${sep}`) || lstatSync(full, { throwIfNoEntry: false })?.isSymbolicLink())
+      throw new Error("Skill edits require a regular path inside the Skill directory");
+  }
+  return full;
 }
 
 function renderSkillMarkdown(skill: LibrarySkill): string {
@@ -689,6 +712,52 @@ export class SkillStoreService {
     };
   }
 
+  changeFile(
+    entry: LibraryEntry & { resource: LibrarySkill },
+    change: SkillFileChange,
+    save: (resource: LibrarySkill) => void,
+  ): SkillFileResult | null {
+    const path = assertSafeSkillRelPath(change.path);
+    const full = editablePath(this.#requireExistingDirectory(entry.resource), path);
+    const deleting = change.action === "delete";
+    if (deleting && path.toLowerCase() === "skill.md") throw new Error("Cannot delete SKILL.md from a skill");
+    const next = change.action === "write" ? Buffer.from(change.text) : null;
+    if (next && (next.length > MAX_EDITABLE_FILE_BYTES || isLikelyBinaryBuffer(next, full)))
+      throw new Error("Only editable text files within the size limit can be saved");
+    const before = existsSync(full) ? this.readFile(entry, path) : null;
+    const previousHash = before?.hash ?? null;
+    const info = { entryId: entry.id, path, previousHash, bytes: next?.length ?? 0 };
+    if (change.expectedHash === undefined) {
+      if (deleting && !before) throw new Error("Skill file not found");
+      return { ...info, result: "preview", hash: previousHash };
+    }
+    if (change.expectedHash !== previousHash) return null;
+    const hash = next ? sha256Hex(next) : null;
+    if (hash === previousHash) return { ...info, result: "unchanged", hash };
+    // Preserve the exact old bytes if the metadata transaction rejects the edit.
+    const original = before ? readFileSync(full) : null;
+    if (original && sha256Hex(original) !== previousHash) return null;
+    try {
+      if (next) atomicWriteFile(full, next, !before);
+      else unlinkSync(full);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EEXIST" && !before) return null;
+      throw error;
+    }
+    try {
+      const updated = extractSkillMetadataFromDir(this.#requireExistingDirectory(entry.resource), entry.resource);
+      save({ ...updated, name: entry.resource.name });
+    } catch (error) {
+      const current = existsSync(full) ? sha256Hex(readFileSync(full)) : null;
+      if (current === hash) {
+        if (original) atomicWriteFile(full, original, deleting);
+        else unlinkSync(full);
+      }
+      throw error;
+    }
+    return { ...info, result: deleting ? "deleted" : "written", hash };
+  }
+
   writeFile(
     entry: LibraryEntry & { resource: LibrarySkill },
     relPath: string,
@@ -702,10 +771,7 @@ export class SkillStoreService {
     }
     const dirPath = this.#requireExistingDirectory(entry.resource);
     const rootReal = realpathSync(dirPath);
-    const full = resolve(rootReal, safeRel);
-    if (full !== rootReal && !full.startsWith(`${rootReal}${sep}`)) {
-      throw new Error("Path escapes skill directory");
-    }
+    const full = editablePath(rootReal, safeRel);
 
     if (options.expectedHash) {
       if (!existsSync(full)) throw new Error("File was removed since you opened it");
@@ -746,15 +812,12 @@ export class SkillStoreService {
 
   deleteFile(entry: LibraryEntry & { resource: LibrarySkill }, relPath: string): { updatedSkill: LibrarySkill } {
     const safeRel = assertSafeSkillRelPath(relPath);
-    if (safeRel === "SKILL.md") {
+    if (safeRel.toLowerCase() === "skill.md") {
       throw new Error("Cannot delete SKILL.md from a skill");
     }
     const dirPath = this.#requireExistingDirectory(entry.resource);
     const rootReal = realpathSync(dirPath);
-    const full = resolve(rootReal, safeRel);
-    if (full !== rootReal && !full.startsWith(`${rootReal}${sep}`)) {
-      throw new Error("Path escapes skill directory");
-    }
+    const full = editablePath(rootReal, safeRel);
     if (existsSync(full)) unlinkSync(full);
     const updatedSkill = extractSkillMetadataFromDir(rootReal, {
       name: entry.resource.name,

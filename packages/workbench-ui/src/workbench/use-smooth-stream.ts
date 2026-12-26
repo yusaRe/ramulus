@@ -24,6 +24,8 @@ interface FenceCursor {
   offset: number;
   marker?: "`" | "~" | null;
   length?: number;
+  visual?: boolean;
+  noFenceAhead?: boolean;
 }
 
 /**
@@ -38,15 +40,21 @@ export function advancePastActiveVisualFence(text: string, cur: number, cursor?:
   let pos = resume ? cursor.offset : 0;
   let openChar = resume ? (cursor.marker ?? null) : null;
   let openLen = resume ? (cursor.length ?? 0) : 0;
-  if (!openChar && !text.includes("```", pos) && !text.includes("~~~", pos)) return cur;
+  // After a negative scan, only a new suffix can introduce a marker.
+  // Recheck two characters in case the delimiter straddles packets.
+  const searchFrom = resume && cursor.noFenceAhead ? Math.max(pos, cursor.source.length - 2) : pos;
+  const noFenceAhead = !openChar && !text.includes("```", searchFrom) && !text.includes("~~~", searchFrom);
+  let isVisualFence = !!(resume && cursor.visual);
+  let openBodyStart = isVisualFence ? pos : -1;
   if (cursor) {
     cursor.source = text;
     cursor.offset = pos;
     cursor.marker = openChar;
     cursor.length = openLen;
+    cursor.visual = isVisualFence;
+    cursor.noFenceAhead = noFenceAhead;
   }
-  let isVisualFence = false;
-  let openBodyStart = -1;
+  if (noFenceAhead) return cur;
 
   while (pos < text.length) {
     const nl = text.indexOf("\n", pos);
@@ -82,10 +90,11 @@ export function advancePastActiveVisualFence(text: string, cur: number, cursor?:
     }
 
     if (nextPos > cur && (!isVisualFence || cur < openBodyStart)) return cur;
-    if (cursor && !isVisualFence && nl !== -1) {
+    if (cursor && nl !== -1) {
       cursor.offset = nextPos;
       cursor.marker = openChar;
       cursor.length = openLen;
+      cursor.visual = isVisualFence;
     }
     pos = nextPos;
   }
@@ -285,10 +294,13 @@ export function useSmoothStreamFrame(text: string, streaming: boolean, animateIn
   const wasStreamingRef = useRef(streaming);
   const drainEndAtRef = useRef<number | null>(null);
 
-  const hidden = useStreamHidden();
+  // Previously streamed Markdown stays mounted to preserve selection and
+  // embeds. Only unfinished reveals need to wake up on visibility changes.
+  const revealing = streaming || shownLen < text.length;
+  const hidden = useStreamHidden(revealing);
   const fenceCursor = useRef<FenceCursor>({ source: "", offset: 0 });
   const wasHidden = useRef(hidden);
-  const prefersReduced = usePrefersReducedMotion();
+  const prefersReduced = usePrefersReducedMotion(revealing);
   // Resume at the latest available text, without replaying time spent in another tab.
   const reduced = prefersReduced || hidden || wasHidden.current;
   useEffect(() => {

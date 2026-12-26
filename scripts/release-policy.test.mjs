@@ -6,12 +6,11 @@ import {
   acceptReleasePolicy,
   policyExpiry,
   RELEASE_POLICY_PUBLIC_KEY,
-  RELEASE_POLICY_SIGNER_PUBLIC_KEY,
   ReleasePolicyConfig,
   releaseSettings,
   verifyReleasePolicy,
 } from "../packages/core/src/release-policy.ts";
-import { publishPolicy, signPolicy } from "./release-policy.mjs";
+import { confirmPublication, inspectRenewal, publishPolicy, signPolicy } from "./release-policy.mjs";
 
 const keys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
 const key = keys.publicKey.export({ type: "spki", format: "der" }).toString("base64");
@@ -34,14 +33,15 @@ const input = {
 };
 const target = { platform: "ios", channel: "beta", version: "1.1.1-beta.1", bucket: 9 };
 
-test("the publisher verifies its P-256 pin before clients depend on a live policy", async () => {
+test("publisher and clients use the same reviewed P-256 policy pin", async () => {
   const pinned = createPublicKey({
-    key: Buffer.from(RELEASE_POLICY_SIGNER_PUBLIC_KEY, "base64"),
+    key: Buffer.from(RELEASE_POLICY_PUBLIC_KEY, "base64"),
     type: "spki",
     format: "der",
   });
   assert.equal(pinned.asymmetricKeyDetails.namedCurve, "prime256v1");
-  assert.ok(!RELEASE_POLICY_PUBLIC_KEY || RELEASE_POLICY_PUBLIC_KEY === RELEASE_POLICY_SIGNER_PUBLIC_KEY);
+  const unrelated = await signPolicy(input, keys.privateKey, key);
+  await assert.rejects(verifyReleasePolicy(unrelated), /Invalid release policy signature/);
   await assert.rejects(signPolicy(input, keys.privateKey), /Invalid release policy signature/);
 });
 
@@ -104,6 +104,131 @@ test("reject tampering, missing pin, rollback, conflicting revision and expiry",
     const previous = await verifyReleasePolicy(old, key);
     assert.throws(() => acceptReleasePolicy(previous, latest));
   }
+});
+
+const authorization = { accountId: "test", namespaceId: "test", token: "test", privateKey: keys.privateKey };
+const publicUrl = "https://releases.ramulus.dev/policy-v1.json";
+const kvUrl = "https://api.cloudflare.com/client/v4/accounts/test/storage/kv/namespaces/test/values/policy-v1.json";
+const hour = 3600_000;
+
+test("renewal uses the live revision and preserves the reviewed TTL, rules, stops and rollout order", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const config = {
+    ...input,
+    ttlHours: 168,
+    disabled: ["hostPatch"],
+    paused: ["android"],
+    rollouts: [{ component: "ios", channel: "stable", version: "1.2.3", percent: 0 }],
+  };
+  const before = await signPolicy({ ...config, revision: 9 }, keys.privateKey, key);
+  let live = before;
+  let writes = 0;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(init.redirect, "error");
+    if (url === publicUrl) {
+      assert.equal(init.headers, undefined);
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.cache, "no-store");
+      return Response.json(live);
+    }
+    assert.equal(url, kvUrl);
+    if (init.method === "PUT") {
+      writes++;
+      live = JSON.parse(init.body);
+      return Response.json({ success: true });
+    }
+    return Response.json(live);
+  });
+  now += 96 * hour - 1;
+  assert.equal((await inspectRenewal(config, key)).due, false);
+  now++;
+  const plan = await inspectRenewal(config, key);
+  assert.equal(plan.due, true);
+  assert.equal(plan.next.revision, 10);
+  assert.equal(writes, 0);
+  const receipt = await publishPolicy(config, authorization, key, plan.digest);
+  assert.equal(receipt.revision, 10);
+  assert.equal(await confirmPublication(receipt, key), now + 168 * hour);
+  const verified = await verifyReleasePolicy(live, key);
+  assert.deepEqual(verified.policy, { ...config, revision: 10, issuedAt: now });
+  assert.equal((await inspectRenewal(config, key)).due, false);
+  await assert.rejects(publishPolicy(config, authorization, key, plan.digest), /changed/);
+  assert.equal(writes, 1);
+});
+
+test("renewal fails closed on drift, missing state, expiry and a changed payload during approval", async (t) => {
+  let now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const original = await signPolicy(input, keys.privateKey, key);
+  let live = original;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.ok(url === publicUrl || url === kvUrl);
+    assert.notEqual(init.method, "PUT");
+    return live ? Response.json(live) : new Response(null, { status: 404 });
+  });
+  now += 12 * hour;
+  const plan = await inspectRenewal(input, key);
+  assert.equal(plan.due, true);
+  for (const change of [
+    { rules: input.rules.toReversed() },
+    { ttlHours: 72 },
+    { paused: ["host"] },
+    { disabled: ["hostPatch"] },
+    { revision: input.revision + 1 },
+  ]) {
+    const changed = { ...input, ...change };
+    await assert.rejects(inspectRenewal(changed, key), /differ/);
+    await assert.rejects(publishPolicy(changed, authorization, key, plan.digest), /differ/);
+  }
+  await assert.rejects(publishPolicy(input, authorization, key, ""), /digest/);
+  live = await signPolicy(input, keys.privateKey, key);
+  await assert.rejects(publishPolicy(input, authorization, key, plan.digest), /changed/);
+  live = null;
+  await assert.rejects(publishPolicy({ ...input, revision: 1 }, authorization, key, plan.digest), /current/);
+  await assert.rejects(inspectRenewal(input, key), /404/);
+  live = { ...original, payload: `${original.payload} ` };
+  await assert.rejects(inspectRenewal(input, key), /signature/);
+  await assert.rejects(publishPolicy(input, authorization, key, plan.digest), /signature/);
+  live = original;
+  now += 12 * hour;
+  await assert.rejects(inspectRenewal(input, key), /Stale/);
+  await assert.rejects(publishPolicy(input, authorization, key, plan.digest), /Stale/);
+});
+
+test("readback waits for propagation, rejects conflicting signed data and never repeats the write", async (t) => {
+  const older = await signPolicy(input, keys.privateKey, key);
+  const config = { ...input, revision: 4 };
+  let stored;
+  let reads = 0;
+  let writes = 0;
+  const check = t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === kvUrl) {
+      if (init.method !== "PUT") return Response.json(older);
+      writes++;
+      stored = JSON.parse(init.body);
+      return Response.json({ success: true });
+    }
+    assert.equal(url, publicUrl);
+    reads++;
+    if (reads === 1) return new Response(null, { status: 503 });
+    return Response.json(reads < 4 ? older : stored);
+  });
+  const receipt = await publishPolicy(config, authorization, key);
+  const wait = async () => {};
+  await confirmPublication(receipt, key, wait);
+  assert.equal(reads, 4);
+  stored = await signPolicy({ ...config, rules: [] }, keys.privateKey, key);
+  await assert.rejects(confirmPublication(receipt, key, wait), /different/);
+  check.mock.mockImplementation(async () => new Response(null, { status: 503 }));
+  await assert.rejects(confirmPublication(receipt, key, wait), /not confirmed/);
+  assert.equal(writes, 1);
+});
+
+test("bound the public and KV response even with no Content-Length", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("x".repeat(65537)));
+  await assert.rejects(inspectRenewal(input, key), /exceeds/);
+  await assert.rejects(publishPolicy(input, authorization, key, "a".repeat(64)), /exceeds/);
 });
 
 test("manual distribution verifies the pin, updates only the policy key and never overwrites a newer revision", async (t) => {

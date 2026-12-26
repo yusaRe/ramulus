@@ -87,14 +87,19 @@ import { openVideoStudio } from "../studio/entry.ts";
 import { studioOutlet } from "../studio/float.ts";
 import { formDialog } from "../ui/form-dialog.tsx";
 import { hoverCard } from "../ui/HoverCard.tsx";
-import { deferredSurface } from "../ui/lazy-chunk.tsx";
+import { deferredSurface, SurfacePending } from "../ui/lazy-chunk.tsx";
 import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import { ActivitySlot } from "./ActivitySection.tsx";
 import { ExecChip } from "./AgentPicker.tsx";
 import { writeClipboardText } from "./actions.tsx";
 import { formatContextTokens } from "./CarriedContextCard.tsx";
 import { ChristmasTrim } from "./ChristmasTrim.tsx";
-import { type AttachMenuAction, type ComposerAttachMenuProps, openComposerAttachMenu } from "./ComposerAttachMenu.tsx";
+import {
+  type AttachMenuAction,
+  type ComposerAttachMenuProps,
+  composerControlVisible,
+  openComposerAttachMenu,
+} from "./ComposerAttachMenu.tsx";
 import { ComposerModeBar, useExpandedSurfaceMotion } from "./ComposerModeBar.tsx";
 import { ComposerTriggerPop } from "./ComposerTriggerPop.tsx";
 import { ContextRing } from "./ContextRing.tsx";
@@ -172,13 +177,17 @@ import { useSlashCommands } from "./use-slash-commands.ts";
 import { useVoiceDictation } from "./use-voice-dictation.ts";
 import { VoiceDictationBar, VoiceDictationButton } from "./VoiceDictationBar.tsx";
 
-const ComposerOrchChip = deferredSurface(() =>
-  import("./DraftOrchPickers.tsx").then((m) => ({ default: m.ComposerOrchChip })),
+const ComposerOrchChip = deferredSurface(
+  () => import("./DraftOrchPickers.tsx").then((m) => ({ default: m.ComposerOrchChip })),
+  <SurfacePending variant="inline" />,
 );
 const BuiltinSkillsPopover = deferredSurface(() =>
   import("./BuiltinSkillsPicker.tsx").then((m) => ({ default: m.BuiltinSkillsPopover })),
 );
-const QuestionQueue = deferredSurface(() => import("./QuestionDock.tsx").then((m) => ({ default: m.QuestionQueue })));
+const QuestionQueue = deferredSurface(
+  () => import("./QuestionDock.tsx").then((m) => ({ default: m.QuestionQueue })),
+  <SurfacePending variant="inline" />,
+);
 
 /** Preloads lazy QuestionDock surface so queued/question dock renders synchronously on frame 0. */
 export const preloadQuestionDock = (): Promise<void> => QuestionQueue.preload();
@@ -283,7 +292,13 @@ export interface ComposerProps {
   onReview?: (target: ReviewTarget) => Promise<string | null> | void;
   onFork?: ((title?: string) => Promise<string | null> | void) | undefined;
   onWorktreeTransfer?: (() => void) | undefined;
-  beforeSend?: ((text: string) => Promise<{ workspaceId?: string; cancel?: boolean } | null>) | undefined;
+  beforeSend?:
+    | {
+        run: (text: string) => Promise<{ workspaceId?: string; cancel?: boolean } | null>;
+        icon: IconName;
+        label: string;
+      }
+    | undefined;
   onResetSession?: (() => Promise<string | null> | void) | undefined;
   onRename?: (title: string) => Promise<string | null> | void;
   prepareSend: (r: SendRequest, commandId: string) => DraftCommand;
@@ -634,6 +649,8 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   const preparingTarget = useRef<AbortController | null>(null);
   const [preparingWorkspace, setPreparingWorkspace] = useState(false);
   const sending = preparingWorkspace || submission.pending?.sending;
+  const preparation = preparingWorkspace ? p.beforeSend : undefined;
+  const showPreparation = useDelayedPending(!!preparation);
   const queued = useOutboxForAgent(p.agentId);
   const outboxScope = useHostTree(() => {
     const scope = queued.length ? api.host.scopeForResource?.(p.agentId) : null;
@@ -2017,7 +2034,7 @@ export const Composer = memo(function Composer(p: ComposerProps) {
           );
           updateMaterials(() => sendMaterials);
         }
-        const pre = await p.beforeSend?.(composedText);
+        const pre = await p.beforeSend?.run(composedText);
         if (pre?.cancel) return;
         overrideWorkspaceId = pre?.workspaceId;
         if (!unchanged()) return;
@@ -2478,6 +2495,11 @@ export const Composer = memo(function Composer(p: ComposerProps) {
   const showExpandToggle = editorExpanded || draft.split("\n").length >= 4 || draft.length > 260;
   const primaryKbd = sendKeyPref === "mod-enter" ? "⌘↵" : "↵";
   const altKbd = sendKeyPref === "mod-enter" ? "⇧⌘↵" : "⌘↵";
+  const sendLabel = preparing
+    ? t("composer.preparing")
+    : armedCommand
+      ? t("composer.slash.runCmd", { cmd: `/${armedCommand.name}` })
+      : (p.startLabel ?? t("composer.send"));
 
   return (
     <div className="dock" data-target={p.target}>
@@ -2493,6 +2515,11 @@ export const Composer = memo(function Composer(p: ComposerProps) {
           />
         ) : null}
         {p.followUps}
+        {p.beforeSend ? (
+          <span className="sr-only" role="status">
+            {showPreparation ? preparation?.label : null}
+          </span>
+        ) : null}
         {outboxItems.length > 0 && p.agentId ? (
           <section className="outbox-bar" aria-label={t(outboxLabel)}>
             <div className="outbox-head">
@@ -3351,12 +3378,17 @@ export const Composer = memo(function Composer(p: ComposerProps) {
                   dismissedTriggerRef.current = null;
                   editorRef.current?.triggerSymbol("@");
                 }}
-                insertHash={() => {
-                  dismissedTriggerRef.current = null;
-                  editorRef.current?.triggerSymbol("#");
-                }}
+                insertHash={
+                  currentWsObj?.git && !currentWsObj.unavailable
+                    ? () => {
+                        dismissedTriggerRef.current = null;
+                        editorRef.current?.triggerSymbol("#");
+                      }
+                    : undefined
+                }
                 goal={
                   exec &&
+                  !goalMode &&
                   !/^\s*\//.test(draft) &&
                   !hardBlocked &&
                   (exec.capabilities.goals || exec.capabilities.slashCommands)
@@ -3703,24 +3735,17 @@ export const Composer = memo(function Composer(p: ComposerProps) {
                         type="button"
                         className="send morph"
                         disabled={!canSend}
-                        aria-label={
-                          preparing
-                            ? t("composer.preparing")
-                            : armedCommand
-                              ? t("composer.slash.runCmd", { cmd: `/${armedCommand.name}` })
-                              : (p.startLabel ?? t("composer.send"))
-                        }
-                        data-tip={
-                          preparing
-                            ? t("composer.preparing")
-                            : armedCommand
-                              ? t("composer.slash.runCmd", { cmd: `/${armedCommand.name}` })
-                              : (p.startLabel ?? t("composer.send"))
-                        }
+                        aria-busy={preparation ? true : undefined}
+                        aria-label={preparation?.label ?? sendLabel}
+                        data-tip={preparation ? undefined : sendLabel}
                         data-kbd={isVirtualKb ? undefined : primaryKbd}
                         onClick={() => void send()}
                       >
-                        {sending ? (
+                        {preparation && showPreparation ? (
+                          <span className="send-progress" aria-hidden="true">
+                            <Icon name={preparation.icon} />
+                          </span>
+                        ) : sending && !preparation ? (
                           <span className="spin" />
                         ) : (
                           <span className="sg">
@@ -3845,7 +3870,7 @@ function AttachChip(p: {
   pickFile: (anchor: HTMLElement) => void;
   captureScreen?: ((mode: "screen" | "window") => void) | undefined;
   insertAt: () => void;
-  insertHash: () => void;
+  insertHash: (() => void) | undefined;
   insertSlash: () => void;
   goal?: ComposerAttachMenuProps["goal"];
 }) {
@@ -3930,21 +3955,56 @@ function AttachChip(p: {
         ]
       : [];
 
+    const insert: AttachMenuAction[] = [
+      {
+        id: "mention",
+        label: t("composer.attach.ref"),
+        detail: t("composer.attach.refDetail"),
+        icon: "at",
+        shortcutOnly: composerControlVisible(anchor, "[data-composer-mention]"),
+        ...(p.virtualKb ? {} : { kbd: "@" }),
+        run: p.insertAt,
+      },
+    ];
+    if (p.insertHash) {
+      insert.push({
+        id: "changes",
+        label: t("composer.attach.changes"),
+        detail: t("composer.attach.changesDetail"),
+        icon: "commit",
+        ...(p.virtualKb ? {} : { kbd: "#" }),
+        run: p.insertHash,
+      });
+    }
+    const tools: AttachMenuAction[] = [
+      {
+        id: "slash",
+        label: t("composer.attach.slash"),
+        detail: t("composer.attach.slashDetail"),
+        icon: "term",
+        ...(p.virtualKb ? {} : { kbd: "/" }),
+        run: p.insertSlash,
+      },
+    ];
+
     if (p.studio) {
       // Reopening a minimized editor preserves its original workspace.
-      const owner = studioOutlet(api).workspace() ?? p.workspaceId;
+      const existing = studioOutlet(api).workspace();
+      const owner = existing ?? p.workspaceId;
       const workspace = api.host.getState().workspaces.find((w) => w.id === owner);
-      capture.push({
+      (existing ? insert : tools).push({
         id: "video-studio",
         icon: "film",
         label: t("studio.title"),
-        ...(workspace ? { detail: t("studio.entry.workspace", { workspace: workspace.name }) } : {}),
+        ...(workspace && owner !== p.workspaceId
+          ? { value: t("studio.entry.workspace", { workspace: workspace.name }) }
+          : {}),
         hasPopup: "dialog",
         run: p.studio,
       });
     }
     if (p.liveEntry) {
-      capture.push({
+      (p.liveEntry.count ? insert : tools).push({
         id: "computer-live",
         icon: "sparkles",
         label: t(liveEntryLabel(p.liveEntry.count)),
@@ -3957,41 +4017,14 @@ function AttachChip(p: {
         },
       });
     }
-    const insert: AttachMenuAction[] = [
-      {
-        id: "mention",
-        label: t("composer.attach.ref"),
-        detail: t("composer.attach.refDetail"),
-        icon: "at",
-        ...(p.virtualKb ? {} : { kbd: "@" }),
-        run: p.insertAt,
-      },
-      {
-        id: "changes",
-        label: t("composer.attach.changes"),
-        detail: t("composer.attach.changesDetail"),
-        icon: "commit",
-        ...(p.virtualKb ? {} : { kbd: "#" }),
-        run: p.insertHash,
-      },
-      {
-        id: "slash",
-        label: t("composer.attach.slash"),
-        detail: t("composer.attach.slashDetail"),
-        icon: "term",
-        ...(p.virtualKb ? {} : { kbd: "/" }),
-        run: p.insertSlash,
-      },
-    ];
     if (p.savedDraft) {
       insert.push(
         { id: "restore-local-draft", label: t("draft.restoreSaved"), icon: "edit", run: p.savedDraft.restore },
         { id: "discard-local-draft", label: t("draft.discardSaved"), icon: "trash", run: p.savedDraft.discard },
       );
     }
-    const settings: AttachMenuAction[] = [];
     if (p.builtinSkills) {
-      settings.push({
+      tools.push({
         id: "builtins",
         label: t("draft.builtins.title"),
         detail: t("composer.attach.skillsDetail"),
@@ -4029,7 +4062,7 @@ function AttachChip(p: {
       attachments: [...files, ...capture],
       insert,
       goal: p.goal,
-      settings,
+      tools,
     });
   };
 

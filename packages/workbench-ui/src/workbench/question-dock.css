@@ -556,7 +556,7 @@
 .qdock-back {
   padding-inline-start: 6px;
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .qdock :is(.qdock-skip, .qdock-back, .qdock-collapse-btn):hover:not(:disabled) {
     background: var(--hover);
     color: var(--text);

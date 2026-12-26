@@ -40,8 +40,8 @@ describe("Settings layout, spacing & visual craft invariants", () => {
     expect(shell).toMatch(/\.set-nav\s*\{[^}]*grid-column:\s*1;[^}]*grid-row:\s*2;/);
   });
 
-  it("centers lazy Settings loading inside the available page surface", () => {
-    expect(settingsCss).toMatch(
+  it("reserves the Settings page before the first import and during page switches", () => {
+    expect(readSrc("styles/shell.css")).toMatch(
       /\.set-page\s*\{[\s\S]*?box-sizing:\s*border-box;[\s\S]*?min-height:\s*100%;[\s\S]*?display:\s*flex;[\s\S]*?flex-direction:\s*column;/,
     );
     expect(settingsCss).toMatch(

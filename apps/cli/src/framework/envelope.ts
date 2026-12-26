@@ -8,6 +8,7 @@ import {
 } from "@ramulus/client/errors";
 import type { Receipt } from "@ramulus/core";
 import { ZodError } from "zod";
+import { cliText } from "../i18n.ts";
 
 export const EXIT_OK = 0;
 export const EXIT_ERROR = 1;
@@ -196,7 +197,26 @@ export function formatSuccessEnvelope(options: {
 }
 
 export function formatErrorEnvelope(command: string, err: unknown): { exitCode: number; envelope: ErrorEnvelope } {
-  const info = classifyError(err);
+  // A pre-feature Host falls through its /api/* handler. A missing live target has a different diagnostic.
+  const unavailable =
+    /^(?:settings |agent (?:config|resolve|workspace-defaults)|library |executors )/.test(command) &&
+    err instanceof HostRequestError &&
+    err.status === 404 &&
+    err.code === "not_found" &&
+    err.message === "Endpoint not found";
+  const info = classifyError(
+    unavailable
+      ? new CliError({
+          code: "unsupported",
+          exitCode: EXIT_NOT_FOUND,
+          message: cliText("This Host does not support the requested operation.", "当前 Host 不支持此操作。"),
+          hint: cliText(
+            "Check Host and Workbench versions or use the corresponding settings page.",
+            "请检查 Host 和工作台版本，或前往对应设置页。",
+          ),
+        })
+      : err,
+  );
   return {
     exitCode: info.exitCode,
     envelope: {
@@ -245,6 +265,8 @@ export function assertReceiptAccepted(receipt: Receipt, commandName: string): Re
           : code === "busy" ||
               code === "workspace_busy" ||
               code === "command_conflict" ||
+              code === "library_changed" ||
+              code === "preferences_changed" ||
               code.includes("conflict") ||
               code.includes("fenced") ||
               code.includes("quota")

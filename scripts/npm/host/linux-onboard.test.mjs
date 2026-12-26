@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { decodeQrFromImageData } from "../../../packages/workbench-ui/src/ui/qr-decode.ts";
-import { defaultProfile, deviceInvitation, serviceUnit, terminalQr } from "./linux-onboard.mjs";
+import { connectAccount, defaultProfile, deviceInvitation, serviceUnit, terminalQr } from "./linux-onboard.mjs";
 import { parseCommand, target } from "./start.mjs";
 
 const relay = { kind: "relay", origin: "wss://relay.ramulus.app" };
@@ -228,4 +228,127 @@ test("the user unit starts one selected mode without sending invitations from th
   assert.doesNotMatch(light, /virtual-desktop/);
   assert.doesNotMatch(full + light, /invite|connect|relay|pair/);
   assert.throws(() => serviceUnit("unrelated", "ramulus-host", true));
+});
+
+function accountFixture({ bound = false, routes = [], configured = false } = {}) {
+  const calls = [];
+  const account = { enabled: true, bound, user: { id: "owner" } };
+  const options = {
+    t: (en) => en,
+    command: "./ramulus-host",
+    verified: () => true,
+    login: () => {
+      calls.push("login");
+      account.bound = true;
+      return true;
+    },
+    cloud: (cmd) => {
+      calls.push(cmd);
+      return {
+        hostId: "linux",
+        data: cmd === "hosts" ? { hosts: [{ hostId: "linux", online: true, routes }] } : { ...account },
+      };
+    },
+    request: (cmd, ...args) => {
+      assert.equal(cmd, "relay");
+      calls.push([cmd, ...args].join(" "));
+      if (args.includes("--provision")) configured = true;
+      return { data: configured ? active : { relayMode: "off", relayConfigured: false } };
+    },
+  };
+  return { options, calls };
+}
+
+test("account setup signs in once, asks before enabling Relay and confirms the Linux directory entry", async () => {
+  const { options, calls } = accountFixture({ routes: [{ ...relay, hostPublicKey: "test", accessToken: "test" }] });
+  const result = await connectAccount(
+    options,
+    async (question) => {
+      assert.match(question, /official encrypted Relay/);
+      assert.deepEqual(calls, ["status", "login", "status", "relay"]);
+      return "y";
+    },
+    pause,
+  );
+  assert.equal(result, true);
+  assert.deepEqual(calls.slice(4), ["status", "relay", "relay --provision --mode official", "sync", "hosts"]);
+});
+
+test("an existing login and a declined Relay stay local without an invitation or a write to access settings", async () => {
+  const { options, calls } = accountFixture({ bound: true });
+  assert.equal(await connectAccount(options, async () => "", pause), true);
+  assert.deepEqual(calls, ["status", "relay", "sync", "hosts"]);
+});
+
+test("account setup preserves a configured Relay and does not report success before publication", async () => {
+  const { options, calls } = accountFixture({ bound: true, configured: true });
+  assert.equal(await connectAccount(options, async () => assert.fail("already configured"), pause), false);
+  assert.deepEqual(calls, ["status", "relay", "sync", "hosts", "hosts", "hosts"]);
+});
+
+test("account setup rejects a changed owner or failed sign-in before provisioning", async () => {
+  const { options, calls } = accountFixture();
+  const previous = options.cloud;
+  let changed = false;
+  options.cloud = (cmd) =>
+    changed ? { hostId: "linux", data: { bound: true, user: { id: "replacement" } } } : previous(cmd);
+  assert.equal(
+    await connectAccount(
+      options,
+      async () => {
+        changed = true;
+        return "yes";
+      },
+      pause,
+    ),
+    false,
+  );
+  assert.equal(
+    calls.some((c) => c.includes("--provision")),
+    false,
+  );
+  const failed = accountFixture();
+  failed.options.login = () => false;
+  assert.equal(await connectAccount(failed.options, async () => assert.fail("no login"), pause), false);
+  assert.deepEqual(failed.calls, ["status"]);
+});
+
+test("account setup rejects incomplete Relay routes and a stale listing for a disconnected Relay", async () => {
+  const missing = accountFixture({ bound: true, configured: true, routes: [relay] });
+  assert.equal(await connectAccount(missing.options, async () => assert.fail("no prompt"), pause), false);
+  const stale = accountFixture({
+    bound: true,
+    configured: true,
+    routes: [{ ...relay, hostPublicKey: "key", accessToken: "token" }],
+  });
+  stale.options.request = () => ({ data: { ...active, relay: { connected: false } } });
+  assert.equal(await connectAccount(stale.options, async () => assert.fail("no prompt"), pause), false);
+});
+
+test("account setup accepts a valid LAN and rejects a changed account at sync", async () => {
+  const { options, calls } = accountFixture({
+    bound: true,
+    routes: [{ kind: "lan", origin: "http://192.168.1.2:14317" }],
+  });
+  assert.equal(await connectAccount(options, async () => "n", pause), true);
+  const previous = options.cloud;
+  calls.length = 0;
+  options.cloud = (cmd) =>
+    cmd === "sync" ? { hostId: "linux", data: { bound: true, user: { id: "replacement" } } } : previous(cmd);
+  assert.equal(await connectAccount(options, async () => "n", pause), false);
+  assert.deepEqual(calls, ["status", "relay"]);
+});
+
+test("late directory publication retries the read without repeating sign-in, provisioning or sync", async () => {
+  const routes = [];
+  const { options, calls } = accountFixture({ bound: true, configured: true, routes });
+  const ready = await connectAccount(
+    options,
+    async () => assert.fail("already configured"),
+    async () => {
+      routes.push({ ...relay, hostPublicKey: "key", accessToken: "token" });
+    },
+  );
+  assert.equal(ready, true);
+  assert.deepEqual(calls, ["status", "relay", "sync", "hosts", "hosts"]);
 });

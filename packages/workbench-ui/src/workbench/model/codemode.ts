@@ -45,7 +45,7 @@ const FULL_OUTPUT_RE = /\[Full output:\s*([^\]]+?)(?:\s*\(read with offset\/limi
 const SAVED_IMAGE_RE = /\[Image saved to\s+([^\s\]]+)\s+\(([^)]+)\)\]/g;
 
 function normalizeToolName(raw: string): string {
-  const head = raw.trim().split(/[\s:(]/)[0] ?? "";
+  const head = raw.trimStart().split(/[\s:(]/, 1)[0] ?? "";
   return head.replace(TOOL_NAMESPACE_PREFIX_RE, "").toLowerCase();
 }
 
@@ -118,7 +118,11 @@ export function extractCodemodeInput(input: unknown): ParsedCodemodeInput {
 /** Extracts a concise single-line preview from JS script source when no nested calls are present. */
 export function extractScriptSummary(code: string | null, maxLen = 90): string | null {
   if (!code) return null;
-  for (const rawLine of code.split("\n")) {
+  let start = 0;
+  while (start < code.length) {
+    const end = code.indexOf("\n", start);
+    const rawLine = code.slice(start, end === -1 ? code.length : end);
+    start = end === -1 ? code.length : end + 1;
     const trimmed = rawLine.trim();
     if (!trimmed || OPTIONS_LINE_RE.test(trimmed)) continue;
     const clean = trimmed
@@ -131,30 +135,23 @@ export function extractScriptSummary(code: string | null, maxLen = 90): string |
   return null;
 }
 
+/** Read timing without scanning or normalizing a potentially large output body. */
+export function codemodeOutputHeader(raw: string) {
+  const match = SCRIPT_HEADER_RE.exec(raw);
+  if (!match) return { statusHeader: null, wallTimeSec: null, offset: 0 };
+  const statusHeader = match[1] === "failed" ? "failed" : "completed";
+  const time = Number(match[2]);
+  return {
+    statusHeader,
+    wallTimeSec: Number.isFinite(time) && time >= 0 ? time : null,
+    offset: match[0].length,
+  } as const;
+}
+
 /** Strips Pi's protocol envelope (`Script completed / Wall time / Output:`) and structures console/error/paths. */
 export function parseCodemodeOutput(raw: string): ParsedCodemodeOutput {
-  if (!raw) {
-    return {
-      statusHeader: null,
-      wallTimeSec: null,
-      mainOutput: "",
-      consoleOutput: null,
-      scriptError: null,
-      fullOutputPath: null,
-      savedImages: [],
-    };
-  }
-  let body = raw.replace(/\r\n/g, "\n");
-  let statusHeader: "completed" | "failed" | null = null;
-  let wallTimeSec: number | null = null;
-
-  const headerMatch = SCRIPT_HEADER_RE.exec(body);
-  if (headerMatch) {
-    statusHeader = headerMatch[1] === "failed" ? "failed" : "completed";
-    const parsedTime = Number(headerMatch[2]);
-    if (Number.isFinite(parsedTime) && parsedTime >= 0) wallTimeSec = parsedTime;
-    body = body.slice(headerMatch[0].length);
-  }
+  const { statusHeader, wallTimeSec, offset } = codemodeOutputHeader(raw);
+  let body = raw.slice(offset).replace(/\r\n/g, "\n");
 
   let scriptError: string | null = null;
   const errMatch = SCRIPT_ERROR_RE.exec(body);

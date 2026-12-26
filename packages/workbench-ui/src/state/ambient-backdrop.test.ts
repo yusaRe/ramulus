@@ -55,6 +55,24 @@ describe("ambient backdrop storage & mobile floating header routing", () => {
     await expect(saveWorkbenchCustomBackdrop(oversized)).rejects.toThrow(/12 MiB/i);
   });
 
+  it("does not publish temporary or stale CLI images over a session-only photo", async () => {
+    vi.stubGlobal("indexedDB", undefined);
+    const decode = vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);
+    const original = new Blob(["original"], { type: "image/png" });
+    const replacement = new Blob(["next"], { type: "image/png" });
+    await saveWorkbenchCustomBackdrop(original);
+    expect(await saveWorkbenchCustomBackdrop(replacement, { durable: true, current: () => true })).toBe(false);
+    expect(await clearWorkbenchCustomBackdrop(true)).toBe(false);
+    await expect(
+      saveWorkbenchCustomBackdrop(replacement, { durable: true, current: () => false }),
+    ).rejects.toMatchObject({ name: "AbortError" });
+    decode.mockRejectedValueOnce(new Error("bad image"));
+    await expect(saveWorkbenchCustomBackdrop(replacement, { durable: true, current: () => true })).rejects.toThrow(
+      "bad image",
+    );
+    expect(await loadWorkbenchCustomBackdrop()).toBe(original);
+  });
+
   it("hands the same wallpaper URL to the first Workbench render and releases it on unmount", async () => {
     vi.stubGlobal("indexedDB", undefined);
     vi.spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue(undefined);

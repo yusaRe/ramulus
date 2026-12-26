@@ -1,8 +1,12 @@
+import { deviceMessages } from "./device-messages.ts";
 // Russian (ru) catalog. Same keys as zh-CN (typechecked); ICU message syntax.
 import { libraryMessages } from "./ru-library.ts";
 import type { zhCN } from "./zh-CN.ts";
 
 export const ru: Record<keyof typeof zhCN, string> = {
+  ...deviceMessages,
+  "management.partial":
+    "{count, plural, one {Записан # файл} few {Записано # файла} many {Записано # файлов} other {Записано # файла}}. Доступ завершён. Проверьте оставшиеся файлы ещё раз.",
   "window.new": "Новое окно",
   "window.close": "Закрыть окно",
   "window.reopen": "Открыть закрытое окно",
@@ -831,6 +835,7 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "agent.restoredWithAncestors": "Восстановлены «{title}» и родительский агент",
   "ws.primary": "Основная копия",
   "ws.worktree": "Worktree",
+  "ws.personalSpace": "Личное пространство",
   "ws.companionSpace": "Пространство компаньона",
   "ws.actions": "Действия с рабочей областью",
   "ws.newAgentIn": "Новый агент в «{name}»",
@@ -1767,6 +1772,7 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "composer.mentionBadgeGit": "Изменён",
   "composer.attach.tip": "Добавить файлы, ссылки или команды",
   "composer.attach.label": "Добавить",
+  "composer.attach.tools": "Инструменты и команды",
   "composer.attach.image": "Добавить изображение…",
   "composer.attach.imageUnsupported": "Этот исполнитель не поддерживает ввод изображений",
   "composer.attach.missing":
@@ -5549,6 +5555,7 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "Подробнее",
   "graph.inspector.close": "Свернуть подробности",
   "graph.inspector.objective": "Цель",
+  "graph.inspector.taskDetails": "Подробности задачи",
   "graph.inspector.criteria": "Критерии приёмки",
   "graph.inspector.constraints": "Ограничения",
   "graph.inspector.refs": "Ссылки и контекст",
@@ -6676,6 +6683,13 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "keys.cheatsheet.emptyContext": "В этом представлении действуют глобальные сочетания.",
   "set.editor": "Код и инструменты",
   "set.rootSub.editor": "Редактор кода, просмотр изменений, Терминал и встроенный Браузер",
+  "set.control.section": "Доступ CLI и агентов к настройкам",
+  "set.control.allow": "Разрешить узлу {host} настраивать это окно?",
+  "set.control.review":
+    "Узел сможет читать настройки оформления и редактора. Удалённые изменения нужно подтверждать здесь. При повторном открытии окна доступ прекращается. Синхронизация не меняется.",
+  "set.control.active": "Подключено · Окно {id}",
+  "set.control.waiting": "Ожидание подключения",
+  "set.control.off": "Доступ выключен",
   "set.sync.section": "Синхронизация между устройствами",
   "set.sync.shareBothWays":
     "Синхронизировать переносимые настройки с {host} в обе стороны? Другие клиенты этого хоста получат ваши изменения.",
@@ -7378,6 +7392,8 @@ export const ru: Record<keyof typeof zhCN, string> = {
     "{n, plural, =0 {Нет рабочих областей} one {# рабочая область} few {# рабочие области} many {# рабочих областей} other {# рабочей области}}",
   "host.detail.open": "Просмотреть {name}",
   "host.detail.identitySection": "Идентификация и псевдоним",
+  "host.detail.editAlias": "Изменить псевдоним хоста",
+  "host.detail.aliasResetHint": "Оставьте поле пустым, чтобы восстановить имя хоста по умолчанию.",
   "host.detail.aliasLabel": "Локальный псевдоним",
   "host.detail.aliasPlaceholder": "напр., Studio Mac, Office Linux",
   "host.detail.aliasSaved": "Псевдоним сохранён",
@@ -7394,6 +7410,14 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "host.detail.routeStatusRejected": "Отклонён",
   "host.detail.routeStatusUntested": "Ещё не проверялся",
   "host.detail.routeMissing": "Пока нет адреса",
+  "host.detail.lanNotGranted": "Нет разрешения",
+  "host.detail.lanOff": "Отключено на хосте",
+  "host.detail.lanPair":
+    "Разрешите подключения по локальной сети на хосте и заново подключите устройство по новому приглашению.",
+  "host.detail.lanRefresh":
+    "Убедитесь, что хост разрешает подключения по локальной сети, и проверьте все маршруты, чтобы обновить адрес.",
+  "host.detail.lanUnreachable":
+    "Убедитесь, что устройства находятся в одной сети и могут обмениваться данными. Снова проверьте маршруты.",
   "host.detail.addTailscale":
     "Подключите оба устройства к одной сети Tailscale. Включите Tailscale HTTPS на хосте и проверьте права в разделе авторизованных устройств. Повторите проверку маршрутов.",
   "host.detail.allowTailscale": "Передать этому устройству адрес Tailscale HTTPS хоста без повторного сопряжения.",
@@ -11589,6 +11613,22 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "cloudAccount.directoryFailed": "Не удалось обновить каталог. Показаны последние доступные данные.",
   "cloudAccount.hostOnline": "В сети",
   "cloudAccount.hostOffline": "Не в сети",
+  "cloudAccount.setupNeeded": "Нужна настройка",
+  "cloudAccount.setupOther":
+    "На том компьютере откройте «Настройки → Аккаунт Ramulus» и разрешите доступ из других сетей. Затем повторите проверку здесь.",
+  "cloudAccount.setupLinux":
+    "В портативной версии для Linux выполните эту команду в папке установки и выберите «Моя учётная запись Ramulus».",
+  "cloudAccount.wakeOther": "Запустите Ramulus на том компьютере и повторите проверку.",
+  "cloudAccount.checkHost": "Проверить снова",
+  "cloudAccount.checkingHost": "Проверка…",
+  "cloudAccount.checkNamed": "Проверить {name}",
+  "cloudAccount.readyToConnect": "Можно подключиться к {name}.",
+  "cloudAccount.routePending": "Доступ настроен. Подключение ещё не подтверждено в аккаунте. Проверьте чуть позже.",
+  "cloudAccount.deviceReview":
+    "Подтверждайте только начатый вами вход на другом компьютере. Убедитесь, что коды совпадают.",
+  "cloudAccount.deviceSignIn": "Войдите здесь, чтобы проверить запрос с другого компьютера.",
+  "cloudAccount.deviceDenied": "Вход на устройстве отклонён.",
+  "cloudAccount.deviceRetry": "Не удалось проверить подтверждение. Повторная попытка…",
   "cloudAccount.hostConnected": "Подключён",
   "cloudAccount.hostConnect": "Подключить",
   "cloudAccount.hostConnecting": "Подключение…",
@@ -12160,6 +12200,8 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "builtin.skill.ramulus-workspace-ops.desc": "Просмотр изменений файлов и управляемые Host терминалы",
   "builtin.skill.ramulus-history.title": "Поиск по истории",
   "builtin.skill.ramulus-history.desc": "Полнотекстовый поиск только для чтения по прошлым диалогам",
+  "builtin.skill.ramulus-settings.title": "Настройки рабочей среды",
+  "builtin.skill.ramulus-settings.desc": "Проверка и настройка оформления, редактора и диалогов",
   "builtin.skill.ramulus-library.title": "Пакеты Библиотеки",
   "builtin.skill.ramulus-library.desc": "Проверка, экспорт и импорт Skills, Profiles и Suites",
   "builtin.skill.ramulus-core.title": "Базовый CLI и ссылки",
@@ -12684,6 +12726,11 @@ export const ru: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.tierRealtime": "Realtime",
   "computer.liveBar.state.idle": "Готово",
   "computer.liveBar.state.connecting": "Подключение",
+  "computer.liveBar.sharedControl": "Общее управление",
+  "computer.liveBar.yourInput": "Вы управляете",
+  "computer.liveBar.resumeControl": "Продолжить вместе",
+  "computer.liveBar.onlyMe": "Только я",
+  "computer.liveBar.sharedHint": "Нажимайте, прокручивайте или вводите текст. Во время паузы агент сможет продолжить.",
   "computer.liveBar.state.sharing": "Идёт показ",
   "computer.liveBar.state.listening": "Слушает",
   "computer.liveBar.state.speaking": "Говорит",

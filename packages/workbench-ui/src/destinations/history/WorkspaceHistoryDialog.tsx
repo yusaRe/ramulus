@@ -16,6 +16,7 @@ import { useLocale, useT } from "../../i18n.tsx";
 import { ExecLogo, Glyph, Icon } from "../../icons.tsx";
 import { useShell } from "../../shell/context.ts";
 import { useDeviceEnvironment } from "../../shell/environment.ts";
+import { LoadMoreButton } from "../../ui/LoadMoreButton.tsx";
 import { type MenuItem, useOverlays } from "../../ui/overlays.tsx";
 import { useDelayedPending } from "../../ui/use-delayed-pending.ts";
 import { WizardFooter, WizardHead, WizardStep } from "../../ui/Wizard.tsx";
@@ -767,10 +768,14 @@ export function WorkspaceHistoryDialog({
 
             {nextCursor ? (
               <div className="whist-load-more">
-                <button type="button" className="btn sm" disabled={loadingMore} onClick={() => void loadMore()}>
-                  {loadingMore ? <span className="spin" /> : <Icon name="down" cls="xs" />}
-                  <span>{t("history.loadMore")}</span>
-                </button>
+                <LoadMoreButton
+                  className="sm"
+                  pending={loadingMore}
+                  disabled={effectiveLoading}
+                  icon="down"
+                  label={t("history.loadMore")}
+                  onClick={() => void loadMore()}
+                />
               </div>
             ) : null}
           </div>

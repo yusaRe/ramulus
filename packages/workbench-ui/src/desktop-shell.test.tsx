@@ -337,6 +337,7 @@ describe("Desktop Live shortcut", () => {
       const editor = button.closest(".composer")!.querySelector(".composer-editor")!;
       fireEvent(editor, new CustomEvent("ramulus:set-value", { detail: "Private draft text" }));
       fireEvent.click(button);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "工具与命令" }, { timeout: 5000 }));
       fireEvent.click(await screen.findByRole("menuitem", { name: "实时协同" }, { timeout: 5000 }));
       fireEvent.click(await screen.findByRole("radio", { name: /Ramulus Preview/ }, { timeout: 5000 }));
       const title = live.store.getState().agents.find((a) => a.id === "a-wiki")?.title;

@@ -85,7 +85,7 @@ describe("Mobile/H5 parity & anti-drift static audit", () => {
     expect(frame).toContain("var(--glass-chrome)");
     expect(frame).toMatch(/\[data-settings="on"\]::before\s*\{\s*grid-column-end: -1/);
     expect(shell).toMatch(/\.pane\s*\{[^}]*background: var\(--pane-fill, var\(--stage-fill\)\)/);
-    expect(settings).toMatch(/\.set-main\s*\{[^}]*background: var\(--pane-fill, var\(--stage-fill\)\)/);
+    expect(shell).toMatch(/\.set-main\s*\{[^}]*background: var\(--pane-fill, var\(--stage-fill\)\)/);
     expect(settings).toMatch(/\.set-veil\[data-state="closing"\]\s*\{\s*display: none/);
     const miniature = preview.slice(
       preview.indexOf(".disp-prev-wrap {"),

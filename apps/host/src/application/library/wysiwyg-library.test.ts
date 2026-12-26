@@ -19,7 +19,7 @@ import {
   McpRouterConnectInfo,
   Routes,
 } from "@ramulus/core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createHost } from "../../host.ts";
 import { createApp } from "../../server.ts";
 import { createControlledAdapter } from "../../testing/controlled-adapter.ts";
@@ -51,6 +51,59 @@ function makeIsolatedHost(prefix: string) {
   };
   return { root, home, host, send, cleanup };
 }
+
+it("checks file creation, replacement and deletion at the Host and compensates failed metadata saves", async () => {
+  const { host, send, cleanup } = makeIsolatedHost("ramulus-reviewed-files-");
+  try {
+    const added = await send({
+      type: "library.add",
+      commandId: "review-files",
+      resource: { kind: "skill", name: "demo", description: "Example", text: "# Demo" },
+    });
+    const id = added.result?.entryId ?? "";
+    const app = createApp(host);
+    const path = "references/demo.md";
+    const request = (input: object) =>
+      app.request(Routes.librarySkillFileChange(id), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${host.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ path, ...input }),
+      });
+    const file = join(host.skillStore.skillDirPath("demo"), path);
+    const write = { action: "write", text: "first" };
+    expect(await (await request(write)).json()).toMatchObject({ result: "preview", hash: null });
+    expect(existsSync(file)).toBe(false);
+    const created = (await (await request({ ...write, expectedHash: null })).json()) as { hash: string };
+    const rev = host.repo.libraryEntry(id)?.revision;
+    expect((await request({ ...write, expectedHash: null })).status).toBe(409);
+    expect(await (await request({ ...write, expectedHash: created.hash })).json()).toMatchObject({
+      result: "unchanged",
+    });
+    expect(host.repo.libraryEntry(id)?.revision).toBe(rev);
+    const remove = { action: "delete", expectedHash: created.hash };
+    writeFileSync(file, "local edit");
+    expect((await request(remove)).status).toBe(409);
+    expect((await request({ ...write, expectedHash: created.hash })).status).toBe(409);
+    expect(readFileSync(file, "utf8")).toBe("local edit");
+    const review = (await (await request({ action: "delete" })).json()) as { hash: string };
+    const current = { ...remove, expectedHash: review.hash };
+    const spy = vi.spyOn(host.repo, "saveLibraryEntry").mockImplementationOnce(() => {
+      throw new Error("fail save");
+    });
+    expect((await request(current)).status).toBe(400);
+    spy.mockRestore();
+    expect(readFileSync(file, "utf8")).toBe("local edit");
+    expect(host.repo.libraryEntry(id)?.revision).toBe(rev);
+    expect((await request(current)).status).toBe(200);
+    expect(existsSync(file)).toBe(false);
+    expect((await request({ ...write, expectedHash: review.hash })).status).toBe(409);
+    expect((await request({ action: "delete", path: "SKILL.md" })).status).toBe(400);
+    expect((await request({ action: "delete", expectedHash: null })).status).toBe(400);
+  } finally {
+    vi.restoreAllMocks();
+    await cleanup();
+  }
+});
 
 it("WYSIWYG default-on sync, full-directory SkillStore, ~/.agents/skills deduplication, and Copy-mode takeEdits pull-back", async () => {
   const { home, host, send, cleanup } = makeIsolatedHost("ramulus-wysiwyg-skills-");
@@ -412,6 +465,74 @@ it("Claude Plugin Bundle importer expands CLAUDE_PLUGIN_ROOT, keeps hooks untarg
   }
 });
 
+it("reviews plugin changes against both revisions, keeps target pins and rolls back staged files and the registry", async () => {
+  const { home, root, host, send, cleanup } = makeIsolatedHost("plugin-safety-");
+  try {
+    const dir = join(root, "incoming");
+    const skills = join(dir, "skills", "sample");
+    const manifest = join(dir, ".claude-plugin", "plugin.json");
+    mkdirSync(join(dir, ".claude-plugin"), { recursive: true });
+    mkdirSync(skills, { recursive: true });
+    const publish = (v: number) => {
+      writeFileSync(manifest, JSON.stringify({ name: "example", version: String(v) }));
+      writeFileSync(join(skills, "SKILL.md"), `---\nname: sample\ndescription: Example\n---\n\nRelease ${v}\n`);
+    };
+    publish(1);
+    const record = (await host.libraryPlugins.install({ source: dir, executors: ["codex"] })).installed[0]!;
+    const id = record.entryIds[0]!;
+    const disk = join(host.skillStore.skillDirPath("sample"), "SKILL.md");
+    const entry = () => host.repo.libraryEntry(id)!;
+    const target = { workspaceId: null, executor: "codex", pinnedRevision: 1 };
+    expect(
+      (await send({ type: "library.target", entryId: id, enabled: true, target, revision: 1, commandId: "plugin-pin" }))
+        .status,
+    ).toBe("accepted");
+    const op = { name: "example", action: "update" as const };
+    publish(2);
+    const preview = await host.libraryPlugins.review(op);
+    expect(preview.changes).toMatchObject([{ id, revision: 2, action: "update", targets: [target], edited: false }]);
+    expect(readFileSync(disk, "utf8")).toContain("Release 1");
+    publish(3);
+    await expect(host.libraryPlugins.review({ ...op, version: preview.version })).rejects.toMatchObject({
+      code: "command_conflict",
+    });
+    const current = await host.libraryPlugins.review(op);
+    const fail = vi.spyOn(host.repo, "saveLibraryEntry").mockImplementationOnce(() => {
+      throw new Error("Injected failure");
+    });
+    await expect(host.libraryPlugins.review({ ...op, version: current.version })).rejects.toThrow("Injected failure");
+    fail.mockRestore();
+    expect(readFileSync(disk, "utf8")).toContain("Release 1");
+    expect(host.libraryPlugins.list()[0]?.version).toBe("1");
+    expect(entry().revision).toBe(2);
+    expect((await host.libraryPlugins.review({ ...op, version: current.version })).status).toBe("applied");
+    expect(entry()).toMatchObject({ id, revision: 3, targets: [target], resource: { text: "Release 3" } });
+    expect(host.repo.libraryEntryRevision(id, 1)).toMatchObject({ text: "Release 1" });
+    expect((await host.libraryPlugins.review(op)).status).toBe("unchanged");
+    const before = entry().revision;
+    host.libraryPlugins.toggle("example", true);
+    expect(entry()).toMatchObject({ disabled: true, revision: before + 1 });
+    publish(4);
+    expect((await host.libraryPlugins.update("example")).disabled).toBe(true);
+    expect(entry()).toMatchObject({ id, disabled: true, targets: [target] });
+    host.libraryPlugins.toggle("example", false);
+    expect(entry().disabled).toBe(false);
+    writeFileSync(disk, "Local changes");
+    const conflict = await host.libraryPlugins.review(op);
+    expect(conflict.changes[0]?.edited).toBe(true);
+    await expect(host.libraryPlugins.update("example")).rejects.toMatchObject({ code: "command_conflict" });
+    expect(() => host.libraryPlugins.remove("example")).toThrow(/Local edits/);
+    expect(readFileSync(disk, "utf8")).toBe("Local changes");
+    await host.libraryPlugins.review({ ...op, version: conflict.version, replaceLocal: true });
+    expect(readFileSync(disk, "utf8")).toContain("Release 4");
+    expect(host.libraryPlugins.remove("example")).toEqual({ removedEntries: 1 });
+    expect(existsSync(join(home, ".claude", "skills", "sample"))).toBe(false);
+  } finally {
+    vi.restoreAllMocks();
+    await cleanup();
+  }
+});
+
 it("lists a useful plugin market catalog and installs only the selected marketplace plugin", async () => {
   const { root, host, cleanup } = makeIsolatedHost("ramulus-wysiwyg-plugin-market-");
   try {
@@ -710,6 +831,7 @@ it("Enforces Ramulus-Agent 403 security redlines across all new WYSIWYG Library 
       { method: "GET", path: Routes.libraryPlugins },
       { method: "POST", path: Routes.libraryPluginsInstall, body: JSON.stringify({ source: "foo/bar" }) },
       { method: "GET", path: Routes.librarySkillFiles("fake-id") },
+      { method: "POST", path: Routes.librarySkillFileChange("fake-id"), body: "{}" },
       { method: "GET", path: `${Routes.librarySkillsMarketPreview}?repo=foo/bar&name=baz` },
     ];
 

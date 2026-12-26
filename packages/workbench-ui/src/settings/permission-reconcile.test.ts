@@ -66,6 +66,18 @@ describe("reconcileSystemPermissions", () => {
     expect(res.computerRestartNeeded).toBe(true);
     expect(res.verifiableGranted).toBe(5);
     expect(res.verifiableMissing).toEqual([]);
+    expect(res.guidedPending).toEqual(["automation", "local_network"]);
+  });
+
+  it("skips unavailable probes and successful LAN tests without counting them as grants", () => {
+    const snap = makeSnapshot();
+    snap.lastLocalNetworkTest = { ok: true, target: "printer.local:80", latencyMs: 3, checkedAt: snap.checkedAt };
+    snap.permissions = snap.permissions.map((entry) =>
+      entry.id === "automation" ? { ...entry, canRequest: false } : entry,
+    );
+    expect(reconcileSystemPermissions(snap, null).guidedPending).toEqual(["accessibility", "screen_recording"]);
+    const other = makeSnapshot({ platform: "linux" });
+    expect(reconcileSystemPermissions(other, null).guidedPending).toEqual(["accessibility", "screen_recording"]);
   });
 
   it("overrides stale Electron positive caches when live Computer daemon detects revocation", () => {

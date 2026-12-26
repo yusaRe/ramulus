@@ -69,12 +69,13 @@ function expandMcpPathVars(value: string, env: NodeJS.ProcessEnv): string {
 export interface ResolvedMcpLaunch {
   config: McpServerConfig;
   baseEnv: NodeJS.ProcessEnv;
+  httpFetch?: typeof fetch;
 }
 
 export async function resolveLibraryMcpConfig(
   entry: LibraryEntry,
   server: LibraryMcp,
-  deps: { vault: SecretVault; oauth?: McpOAuthService; env: NodeJS.ProcessEnv },
+  deps: { vault: SecretVault; oauth?: McpOAuthService; env: NodeJS.ProcessEnv; httpFetch?: typeof fetch | undefined },
 ): Promise<ResolvedMcpLaunch> {
   const shellEnv = deps.env === process.env ? await loadLoginShellEnv(deps.env) : {};
   const mergedEnv: NodeJS.ProcessEnv = { ...shellEnv, ...deps.env };
@@ -116,6 +117,7 @@ export async function resolveLibraryMcpConfig(
   const activeAcct = server.activeHeaderAccountId
     ? server.headerAccounts?.find((a) => a.id === server.activeHeaderAccountId)
     : undefined;
+  if (server.activeHeaderAccountId && !activeAcct) throw new Error("MCP header account is unavailable");
   const effectiveHeaders = activeAcct && activeAcct.headers.length > 0 ? activeAcct.headers : (server.headers ?? []);
   const effectiveBearerEnv =
     activeAcct && activeAcct.bearerTokenEnv !== undefined ? activeAcct.bearerTokenEnv : server.bearerTokenEnv;
@@ -141,10 +143,18 @@ export async function resolveLibraryMcpConfig(
     }
   }
 
-  if (!headers.Authorization) {
+  let httpFetch = deps.httpFetch;
+  if (!Object.keys(headers).some((name) => name.toLowerCase() === "authorization")) {
     if (server.oauth && deps.oauth) {
-      const token = await deps.oauth.getAccessToken(entry.id);
-      if (token) headers.Authorization = `Bearer ${token}`;
+      const token = await deps.oauth.getAccessToken(entry.id, false, server.url);
+      if (!token) {
+        if (deps.oauth.listAccounts(entry.id).some((a) => a.active && !a.expired))
+          throw new Error("MCP authorization refresh is temporarily unavailable");
+        throw new McpSignInRequired();
+      }
+      if (server.transport === "http")
+        httpFetch = deps.oauth.authorizedHttpFetch(entry.id, server.url, token, httpFetch);
+      headers.Authorization = `Bearer ${token}`;
     } else if (effectiveBearerCredId) {
       const rec = deps.vault.readSecrets(effectiveBearerCredId);
       const val = rec?.secrets.bearerToken ?? rec?.secrets.apiKey ?? Object.values(rec?.secrets ?? {})[0];
@@ -160,7 +170,42 @@ export async function resolveLibraryMcpConfig(
   return {
     config: { transport: server.transport, url: server.url, headers },
     baseEnv: mergedEnv,
+    ...(httpFetch ? { httpFetch } : {}),
   };
+}
+
+/** A connection cannot outlive its selected account, access token or Vault revision. */
+export function mcpConnectionIdentity(
+  repo: Pick<CommandStore, "vaultCredential">,
+  oauth: McpOAuthService,
+  entry: LibraryEntry,
+) {
+  if (entry.resource.kind !== "mcp") return "";
+  const s = entry.resource.server;
+  const revisions: string[] = [];
+  function credential(id?: string | null) {
+    if (!id) return;
+    const row = repo.vaultCredential(id);
+    revisions.push(id, row?.configRevision ?? String(row?.updatedAt ?? "unavailable"));
+  }
+  if (s.transport === "stdio") {
+    for (const item of s.localOverride?.env ?? s.env) credential(item.credentialId);
+  } else {
+    if (s.oauth) {
+      const account = oauth.listAccounts(entry.id).find((a) => a.active);
+      revisions.push("oauth", account?.id ?? "none", String(account?.expired));
+    }
+    const selected = s.headerAccounts?.find((a) => a.id === s.activeHeaderAccountId);
+    credential(selected?.bearerCredentialId ?? s.bearerCredentialId);
+    for (const item of selected?.headers.length ? selected.headers : (s.headers ?? [])) credential(item.credentialId);
+  }
+  return revisions.length ? JSON.stringify(revisions) : "";
+}
+
+class McpSignInRequired extends Error {
+  constructor() {
+    super("Sign in to the MCP server before checking its tools");
+  }
 }
 
 function headerAccountSummary(entry: LibraryEntry): Pick<McpHealthReport, "headerAccounts"> {
@@ -209,9 +254,7 @@ export class McpHealthService {
   }
 
   private cacheKey(entry: LibraryEntry): string {
-    const oauthAccounts = this.#oauth.listAccounts(entry.id);
-    const oauthSig = oauthAccounts.map((a) => `${a.id}:${a.active}:${a.expired}`).join(",");
-    if (entry.resource.kind !== "mcp") return `${entry.revision}:${oauthSig}`;
+    if (entry.resource.kind !== "mcp") return String(entry.revision);
     const srv = entry.resource.server;
     const connSig =
       srv.transport === "stdio"
@@ -234,23 +277,53 @@ export class McpHealthService {
             o: srv.oauth,
             s: srv.startupTimeoutSec,
           });
-    return `${connSig}:${oauthSig}`;
+    return `${connSig}:${mcpConnectionIdentity(this.#repo, this.#oauth, entry)}`;
+  }
+
+  private projectTools(entry: LibraryEntry, report: McpHealthReport): McpHealthReport {
+    if (entry.resource.kind !== "mcp") return report;
+    const disabled = new Set(entry.resource.server.disabledTools ?? []);
+    const availability = entry.disabled ? "paused" : entry.offHere ? "disabled_here" : "enabled";
+    return {
+      ...report,
+      name: entry.resource.name,
+      availability,
+      disabledToolNames: [...disabled],
+      enabledToolNames:
+        availability !== "enabled"
+          ? []
+          : report.status === "ok"
+            ? report.tools.map((t) => t.name).filter((name) => !disabled.has(name))
+            : null,
+    };
   }
 
   getAllHealth(): McpHealthReport[] {
-    const entries = this.#repo.library().filter((e) => e.resource.kind === "mcp");
+    const entries = this.#repo
+      .library()
+      .filter(
+        (e): e is LibraryEntry & { resource: Extract<LibraryEntry["resource"], { kind: "mcp" }> } =>
+          e.resource.kind === "mcp",
+      );
     return entries.map((entry) => {
       const key = this.cacheKey(entry);
       const cached = this.#cache.get(entry.id);
       const oauthAccounts = this.#oauth.listAccounts(entry.id);
       const extra = headerAccountSummary(entry);
       if (cached && cached.key === key) {
-        return { ...cached.report, oauthAccounts, ...extra };
+        return this.projectTools(entry, { ...cached.report, oauthAccounts, ...extra });
       }
-      return {
+      const server = entry.resource.server;
+      const expired =
+        server.transport !== "stdio" &&
+        server.oauth &&
+        !entry.disabled &&
+        !entry.offHere &&
+        oauthAccounts.some((account) => account.active && account.expired);
+      return this.projectTools(entry, {
         entryId: entry.id,
         name: entry.resource.name,
-        status: this.#inFlight.get(entry.id)?.key === key ? "checking" : "unchecked",
+        status: this.#inFlight.get(entry.id)?.key === key ? "checking" : expired ? "needs_auth" : "unchecked",
         step: null,
         latencyMs: null,
         checkedAt: null,
@@ -258,7 +331,7 @@ export class McpHealthService {
         error: null,
         oauthAccounts,
         ...extra,
-      };
+      });
     });
   }
 
@@ -272,18 +345,29 @@ export class McpHealthService {
     if (!entry || entry.resource.kind !== "mcp") {
       throw new Error(`MCP entry not found: ${entryId}`);
     }
+    if (entry.disabled || entry.offHere)
+      return this.projectTools(entry, {
+        entryId,
+        name: entry.resource.name,
+        status: "unchecked",
+        step: null,
+        latencyMs: null,
+        checkedAt: null,
+        tools: [],
+        error: null,
+      });
     const key = this.cacheKey(entry);
     const existing = this.#inFlight.get(entryId);
     if (existing?.key === key) return existing.promise;
 
+    const srv = entry.resource;
     const promise = (async (): Promise<McpHealthReport> => {
-      const oauthAccounts = this.#oauth.listAccounts(entry.id);
-      const srv = entry.resource as Extract<LibraryEntry["resource"], { kind: "mcp" }>;
       try {
         const resolved = await resolveLibraryMcpConfig(entry, srv.server, {
           vault: this.#vault,
           oauth: this.#oauth,
           env: this.#getEnv(),
+          httpFetch: this.#httpFetch,
         });
         const timeoutMs = srv.server.startupTimeoutSec
           ? srv.server.startupTimeoutSec * 1000
@@ -292,7 +376,7 @@ export class McpHealthService {
             : 60_000;
         const probe = await probeMcpServer(srv.name, resolved.config, {
           baseEnv: resolved.baseEnv,
-          httpFetch: this.#httpFetch,
+          httpFetch: resolved.httpFetch,
           timeoutMs,
           signal,
         });
@@ -310,8 +394,8 @@ export class McpHealthService {
             description: t.description.split(/\n\s*\n/)[0]?.slice(0, 300) ?? "",
             inputSchema: t.inputSchema,
           })),
-          error: probe.error,
-          oauthAccounts,
+          error: probe.httpStatus ? `MCP HTTP ${probe.httpStatus}` : probe.error,
+          oauthAccounts: this.#oauth.listAccounts(entry.id),
           ...headerAccountSummary(entry),
         };
         // Don't cache transient timeouts so the next check retries fresh.
@@ -324,20 +408,32 @@ export class McpHealthService {
         ) {
           this.#cache.set(entry.id, { key, report });
         }
-        return report;
+        if (!latest || this.cacheKey(latest) !== key)
+          return this.projectTools(latest ?? entry, {
+            ...report,
+            status:
+              probe.status === "needs_auth" && report.oauthAccounts?.some((a) => a.active && a.expired)
+                ? "needs_auth"
+                : "unchecked",
+            tools: [],
+            enabledToolNames: null,
+            oauthAccounts: [],
+            error: null,
+          });
+        return this.projectTools(latest, report);
       } catch (err) {
         const report: McpHealthReport = {
           entryId: entry.id,
           name: srv.name,
-          status: "error",
+          status: err instanceof McpSignInRequired ? "needs_auth" : "error",
           step: "connect",
           latencyMs: 0,
           checkedAt: this.#now(),
           tools: [],
           error: err instanceof Error ? err.message : String(err),
-          oauthAccounts,
+          oauthAccounts: this.#oauth.listAccounts(entry.id),
         };
-        return report;
+        return this.projectTools(entry, report);
       }
     })();
 

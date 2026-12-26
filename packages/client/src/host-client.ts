@@ -1,8 +1,11 @@
 // Typed transport to one Host: commands, reads and SSE observation.
 import {
+  type AccountChange,
+  AccountImpact,
   AccountPool,
   type AccountPoolCreateInput,
   type AccountPoolUpdateInput,
+  AccountReadback,
   AccountVaultRoutes,
   AcpRegistryCatalogResponse,
   type AcpRegistryInstallRequest,
@@ -30,6 +33,7 @@ import {
   BackupExportResult,
   type BackupRestoreRequest,
   BackupRestoreResult,
+  BackupReview,
   BackupScheduleConfig,
   BackupScheduleRunResult,
   type BackupScheduleUpdate,
@@ -43,6 +47,7 @@ import {
   ChangesCommitResult,
   type ChatImportRequest,
   ChatImportResult,
+  ChatImportReview,
   type CheckpointRevertInput,
   CheckpointRevertResult,
   CheckpointRoutes,
@@ -93,8 +98,10 @@ import {
   CompanionTriggerRunOutcome,
   CompanionTurn,
   CompanionWorkerSession,
+  type ComposioApiKeyInput,
   ComposioConnectAppResult,
   ComposioConnectOAuthResult,
+  type ComposioOAuthInput,
   ComposioStatus,
   ConnectivityRoutes,
   type ContextCarryPreset,
@@ -132,6 +139,8 @@ import {
   GitPrStatusResult,
   GlobalAgentFileContent,
   GlobalAgentFileEntry,
+  type GlobalFileChange,
+  GlobalFileResult,
   GraphDag,
   GraphImpact,
   GraphLineage,
@@ -169,11 +178,16 @@ import {
   HostProof,
   HostWorktreeDiscoverySettings,
   type HostWorktreeDiscoverySettingsUpdate,
+  type IdentityRequest,
   InstructionSetPreview,
   type InviteRequest,
   Item,
+  type LaunchOptions,
+  LaunchResolution,
+  LibraryConsumers,
   LibraryPluginEntry,
   LibraryPluginProbeResult,
+  LibraryResolution,
   LibraryRevisionItem,
   type LibrarySyncKind,
   type LibraryTarget,
@@ -184,12 +198,16 @@ import {
   LocalVoiceStatus,
   MAX_BUFFERED_DOWNLOAD_BYTES,
   MAX_WORKSPACE_DOWNLOAD_BYTES,
+  type ManagementRequest,
+  ManagementResult,
+  type ManagementReview,
   MarketMcpItem,
   MarketMcpPage,
   MarketPluginItem,
   MarketSkillItem,
   MarketSkillPreview,
   McpHealthReport,
+  McpLoginStatus,
   type McpMarketView,
   McpOAuthAccountSummary,
   McpOAuthStreamEvent,
@@ -217,6 +235,9 @@ import {
   PairCode,
   PeerHostRoutes,
   PeerHostSummary,
+  PendingSignIn,
+  type PluginChange,
+  PluginImpact,
   ProfileDiscoverResponse,
   type ProfileImportPreviewRequest,
   ProfileImportPreviewResponse,
@@ -254,9 +275,18 @@ import {
   ScheduleForecast,
   type ScheduleForecastInput,
   SchedulingRecommendation,
+  SessionConfig,
+  SessionIdentity,
+  SettingsMessage,
+  type SettingsQuery,
+  SettingsReply,
+  SettingsRoutes,
+  SettingsTarget,
   SherpaRuntimeStatus,
+  type SkillFileChange,
   SkillFileContent,
   SkillFileList,
+  SkillFileResult,
   SkillPackage,
   SkillSourceProbeResult,
   SkillUpdateReport,
@@ -913,6 +943,7 @@ export interface CompanionClient {
 }
 
 export interface AgentAuthClient {
+  pending?(executor: ExecutorId, profile?: string, signal?: AbortSignal): Promise<{ pending: PendingSignIn | null }>;
   start(input: AuthSessionStartRequest, signal?: AbortSignal): Promise<AuthSessionView>;
   get(id: string, signal?: AbortSignal): Promise<AuthSessionView>;
   events(id: string, signal: AbortSignal): AsyncGenerator<AuthSessionEvent>;
@@ -928,13 +959,13 @@ export interface AgentAuthClient {
       workspaceAccountId?: string | null;
       profileId?: string | null;
     },
-  ): Promise<{ ok: boolean; executor?: ExecutorInfo }>;
+  ): Promise<{ ok: boolean; executor?: ExecutorInfo; readback?: AccountReadback }>;
   logout(
     executor: ExecutorId,
     provider?: string | null,
     accountId?: string | null,
     profileId?: string | null,
-  ): Promise<{ ok: boolean; executor?: ExecutorInfo }>;
+  ): Promise<{ ok: boolean; executor?: ExecutorInfo; readback?: AccountReadback }>;
 }
 
 export interface VaultClient {
@@ -958,6 +989,7 @@ export interface AgentProfilesClient {
 }
 
 export interface ExecutorBindingsClient {
+  review?(input: AccountChange, signal?: AbortSignal): Promise<AccountImpact>;
   list(executor?: ExecutorId, signal?: AbortSignal): Promise<ExecutorBinding[]>;
   upsert(input: ExecutorBindingUpsertInput): Promise<ExecutorBinding>;
   remove(id: string): Promise<void>;
@@ -1055,7 +1087,9 @@ export interface HostClient {
   readonly companion?: CompanionClient;
   /** Machine-specific. Use directory.clientForHost(key), never the default Host of a merged directory. */
   maintenance?(command: HostMaintenanceCommand, signal?: AbortSignal): Promise<HostMaintenanceStatus>;
+  deviceManagement?(input: ManagementRequest, signal?: AbortSignal): Promise<ManagementResult>;
   readonly deviceAccess?: {
+    reviewManagement?(id: string, input: ManagementReview, signal?: AbortSignal): Promise<ManagementResult>;
     invite(request: InviteRequest): Promise<HostInvitation>;
     list(signal?: AbortSignal): Promise<DeviceGrant[]>;
     update?(id: string, input: UpdateDeviceGrant): Promise<DeviceGrant>;
@@ -1098,6 +1132,34 @@ export interface HostClient {
     options?: { overwriteExisting?: boolean },
     signal?: AbortSignal,
   ): Promise<CapabilityRoutingRecommendResponse>;
+  settingsTargets?(signal?: AbortSignal): Promise<SettingsTarget[]>;
+  settingsQuery?(query: SettingsQuery, signal?: AbortSignal): Promise<SettingsReply>;
+  stagePhoto?(target: string, image: Blob): Promise<{ ref: string }>;
+  watchSettings?(
+    target: SettingsTarget,
+    signal: AbortSignal,
+    handler: (
+      message: SettingsMessage,
+      photo: () => Promise<Blob>,
+      authorize: () => Promise<boolean>,
+    ) => Promise<SettingsReply>,
+    onReady?: () => void,
+  ): Promise<void>;
+  resolveLaunch?(
+    workspaceId: string,
+    executor: string,
+    surface: string,
+    options?: LaunchOptions,
+  ): Promise<LaunchResolution>;
+  agentIdentity?(id: string, request: IdentityRequest, signal?: AbortSignal): Promise<SessionIdentity>;
+  agentConfig?(id: string, signal?: AbortSignal): Promise<SessionConfig>;
+  libraryConsumers?(entryId: string, signal?: AbortSignal): Promise<LibraryConsumers>;
+  libraryResolution?(
+    workspaceId: string,
+    executor: string,
+    agentId?: string,
+    signal?: AbortSignal,
+  ): Promise<LibraryResolution>;
   libraryEffective?(workspaceId: string, executor: ExecutorId, signal?: AbortSignal): Promise<EffectiveLibraryPreview>;
   libraryRevisions?(entryId: string, signal?: AbortSignal): Promise<LibraryRevisionItem[]>;
   getPreferences?(signal?: AbortSignal, options?: { hostId?: string }): Promise<UserPreferencesDocument | null>;
@@ -1164,6 +1226,11 @@ export interface HostClient {
     items: ReadonlyArray<{ executor: NativeInventorySource; kind: LibrarySyncKind; name: string }>,
     signal?: AbortSignal,
   ): Promise<{ removed: number; skipped: number }>;
+  libraryGlobalFileChange?(
+    executor: ExecutorId,
+    change: GlobalFileChange,
+    signal?: AbortSignal,
+  ): Promise<GlobalFileResult>;
   libraryGlobalFiles?(signal?: AbortSignal): Promise<GlobalAgentFileEntry[]>;
   libraryGlobalFileRead?(executor: ExecutorId, signal?: AbortSignal): Promise<GlobalAgentFileContent>;
   libraryGlobalFileWrite?(executor: ExecutorId, text: string, signal?: AbortSignal): Promise<GlobalAgentFileContent>;
@@ -1183,27 +1250,8 @@ export interface HostClient {
     options?: { view?: McpMarketView | undefined; cursor?: string | undefined },
   ): Promise<MarketMcpPage>;
   libraryComposioStatus?(options?: { refresh?: boolean; signal?: AbortSignal }): Promise<ComposioStatus>;
-  libraryComposioConnectOAuth?(
-    input?: {
-      label?: string;
-      targets?: LibraryTarget[];
-      replaceGlobalTargets?: boolean;
-      companionId?: string | null;
-      companionTarget?: "host_shared" | "companion_scoped" | "none";
-    },
-    signal?: AbortSignal,
-  ): Promise<ComposioConnectOAuthResult>;
-  libraryComposioConnectApiKey?(
-    input: {
-      apiKey: string;
-      userId?: string;
-      targets?: LibraryTarget[];
-      replaceGlobalTargets?: boolean;
-      companionId?: string | null;
-      companionTarget?: "host_shared" | "companion_scoped" | "none";
-    },
-    signal?: AbortSignal,
-  ): Promise<ComposioStatus>;
+  libraryComposioConnectOAuth?(input?: ComposioOAuthInput, signal?: AbortSignal): Promise<ComposioConnectOAuthResult>;
+  libraryComposioConnectApiKey?(input: ComposioApiKeyInput, signal?: AbortSignal): Promise<ComposioStatus>;
   libraryComposioDisconnect?(input?: { removeEntry?: boolean }, signal?: AbortSignal): Promise<ComposioStatus>;
   libraryComposioAppConnect?(
     input: { toolkit: string; callbackUrl?: string },
@@ -1216,11 +1264,13 @@ export interface HostClient {
     entryId: string,
     signal?: AbortSignal,
   ): Promise<{ ok: boolean; packageSpec: string | null; binPath: string | null; message: string }>;
+  libraryMcpOAuthStatus?(entryId: string, flowId: string, signal?: AbortSignal): Promise<McpLoginStatus>;
+  libraryMcpOAuthCancel?(entryId: string, flowId: string): Promise<{ cancelled: boolean }>;
   libraryMcpOAuthStart?(
     entryId: string,
     label?: string,
     signal?: AbortSignal,
-  ): Promise<{ authUrl: string; state: string; expiresAt: number; redirectUri: string }>;
+  ): Promise<{ authUrl: string; state: string; flowId?: string | undefined; expiresAt: number; redirectUri: string }>;
   libraryMcpOAuthAccounts?(entryId: string, signal?: AbortSignal): Promise<McpOAuthAccountSummary[]>;
   libraryMcpOAuthUseAccount?(
     entryId: string,
@@ -1272,6 +1322,7 @@ export interface HostClient {
     signal?: AbortSignal,
   ): Promise<SkillFileContent>;
   librarySkillFileDelete?(entryId: string, path: string, signal?: AbortSignal): Promise<{ ok: boolean }>;
+  librarySkillFileChange?(entryId: string, change: SkillFileChange, signal?: AbortSignal): Promise<SkillFileResult>;
   libraryProjects?(signal?: AbortSignal): Promise<ProjectNativeStatus[]>;
   libraryProjectSync?(workspaceId: string, signal?: AbortSignal): Promise<ProjectNativeStatus>;
   libraryProjectExport?(workspaceId: string, signal?: AbortSignal): Promise<ProjectExportBundle>;
@@ -1285,6 +1336,7 @@ export interface HostClient {
     input: { items: readonly ProjectImportItemSpec[]; scope: "workspace" | "global" },
     signal?: AbortSignal,
   ): Promise<ProjectImportResult>;
+  libraryPluginChange?(change: PluginChange, signal?: AbortSignal): Promise<PluginImpact>;
   libraryPlugins?(signal?: AbortSignal): Promise<LibraryPluginEntry[]>;
   libraryPluginsMarket?(signal?: AbortSignal): Promise<MarketPluginItem[]>;
   libraryPluginsProbe?(
@@ -1584,6 +1636,9 @@ export interface HostClient {
   getUsageSummary?(query?: UsageRange | UsageSummaryQuery, signal?: AbortSignal): Promise<UsageSummaryReport>;
   getUsageQuotas?(signal?: AbortSignal): Promise<UsageExecutorQuota[]>;
   updateUsageBudget?(config: UsageBudgetConfig, signal?: AbortSignal): Promise<UsageBudgetConfig>;
+  previewChats?(input: ChatImportRequest, signal?: AbortSignal): Promise<ChatImportReview>;
+  previewBackup?(input: BackupRestoreRequest, signal?: AbortSignal): Promise<BackupReview>;
+  restoreReviewed?(input: BackupRestoreRequest, version: string, signal?: AbortSignal): Promise<BackupRestoreResult>;
   importChats?(input: ChatImportRequest, signal?: AbortSignal): Promise<ChatImportResult>;
   exportBackup?(input: BackupExportRequest, signal?: AbortSignal): Promise<BackupExportResult>;
   restoreBackup?(input: BackupRestoreRequest, signal?: AbortSignal): Promise<BackupRestoreResult>;
@@ -1921,7 +1976,11 @@ const BackupScheduleRunResultResponse = z.union([
   z.object({ result: BackupScheduleRunResult }).transform((res) => res.result),
   BackupScheduleRunResult,
 ]);
-const AccountActionResponse = z.object({ ok: z.boolean(), executor: ExecutorInfo.optional() });
+const AccountActionResponse = z.object({
+  ok: z.boolean(),
+  executor: ExecutorInfo.optional(),
+  readback: AccountReadback.optional(),
+});
 const TerminalExit = z.number().int().nullable();
 type AccessInit = RequestInit & {
   operator?: boolean;
@@ -1939,6 +1998,7 @@ const LIBRARY_CLONE_TIMEOUT_MS = 5 * 60_000;
 const LONG_OP_HEADERS = { "x-ramulus-long-op": "1" } as const;
 
 function commandRequestBudget(type: CommandType, input: unknown): { timeoutMs: number; longOp: boolean } {
+  if (type === "settings.apply") return { timeoutMs: 50000, longOp: true };
   if (type === "workspace.create") {
     const mode = (input as { mode?: { kind?: string } } | null | undefined)?.mode;
     if (mode?.kind === "clone") {
@@ -2124,6 +2184,7 @@ function isValidStreamDeltaBatch(value: unknown): value is StreamDeltaBatch {
 }
 
 export function createHostClient(options: HostClientOptions): HostClient {
+  let settingsWindowKey: string | undefined;
   let nextExecutorCheck = 0;
   const stripSlashes = (value: string) => {
     let end = value.length;
@@ -3083,11 +3144,22 @@ export function createHostClient(options: HostClientOptions): HostClient {
       },
     }),
     ...(options.device && {
+      deviceManagement: (input: ManagementRequest, signal?: AbortSignal) =>
+        json(ManagementResult, HostAccessRoutes.management, {
+          ...operator(signal, "POST", input),
+          retry: false,
+          timeoutMs: 60_000,
+        }),
       deviceGrant: (signal?: AbortSignal) =>
         json(DeviceGrant, HostAccessRoutes.sessionGrant, { signal: signal ?? null }),
     }),
     ...((operatorAvailable || browserStepUpCapable) && {
       deviceAccess: {
+        reviewManagement: (id, input, signal) =>
+          json(ManagementResult, HostAccessRoutes.managementReview(id), {
+            ...operator(signal, "POST", input),
+            retry: false,
+          }),
         invite: (input) => json(HostInvitation, HostAccessRoutes.invitations, operator(undefined, "POST", input)),
         list: (signal) => json(z.array(DeviceGrant), HostAccessRoutes.devices, operator(signal)),
         update: (id, input) => json(DeviceGrant, HostAccessRoutes.device(id), operator(undefined, "PUT", input)),
@@ -3704,6 +3776,87 @@ export function createHostClient(options: HostClientOptions): HostClient {
         body: JSON.stringify({ overwriteExisting: Boolean(opts?.overwriteExisting) }),
         signal: signal ?? null,
       }),
+    settingsTargets: (signal) => json(z.array(SettingsTarget), SettingsRoutes.list, { signal: signal ?? null }),
+    settingsQuery: (query, signal) =>
+      json(SettingsReply, SettingsRoutes.query, {
+        method: "POST",
+        body: JSON.stringify(query),
+        signal: signal ?? null,
+      }),
+    stagePhoto: (target, image) =>
+      json(z.object({ ref: z.string() }), `${SettingsRoutes.photo}?target=${encodeURIComponent(target)}`, {
+        method: "POST",
+        body: image,
+        headers: { "content-type": image.type },
+      }),
+    async watchSettings(target, signal, handler, onReady) {
+      const key = `${newCommandId()}-${newCommandId()}`;
+      const stream = await openStream(SettingsRoutes.stream, signal, {
+        method: "POST",
+        body: JSON.stringify({ key, target }),
+        timeoutMs: 0,
+      });
+      try {
+        for await (const frame of readSse(stream, signal, { readTimeoutMs: 60000 })) {
+          if (frame.data === "ready") {
+            settingsWindowKey = key;
+            onReady?.();
+            continue;
+          }
+          const requestData = SettingsMessage.parse(JSON.parse(frame.data));
+          const { requestId, query } = requestData;
+          const reply = await handler(
+            requestData,
+            async () => {
+              const response = await request(`${SettingsRoutes.photo}/take`, {
+                method: "POST",
+                body: JSON.stringify({ requestId, key, ref: query.ref }),
+                signal,
+              });
+              if (!response.ok) throw new Error("Photo unavailable");
+              return response.blob();
+            },
+            async () =>
+              (
+                await json(z.object({ ok: z.boolean() }), SettingsRoutes.authorize, {
+                  method: "POST",
+                  body: JSON.stringify({ key, requestId }),
+                  signal,
+                })
+              ).ok,
+          ).catch((): SettingsReply => ({ result: "outcome_unknown" }));
+          await json(z.object({ ok: z.boolean() }), SettingsRoutes.reply, {
+            method: "POST",
+            body: JSON.stringify({ requestId, key, reply }),
+            signal,
+          });
+        }
+      } finally {
+        if (settingsWindowKey === key) settingsWindowKey = undefined;
+      }
+    },
+    resolveLaunch: (workspaceId, executor, surface, options) => {
+      const params = new URLSearchParams({ workspaceId, executor, surface });
+      for (const [key, value] of Object.entries(options ?? {})) if (value !== undefined) params.set(key, value);
+      return json(LaunchResolution, `${Routes.launchResolution}?${params}`);
+    },
+    agentIdentity: (id, input, signal) =>
+      json(SessionIdentity, Routes.agentIdentity(id), {
+        method: "POST",
+        body: JSON.stringify(input),
+        signal: signal ?? null,
+      }),
+    agentConfig: (id, signal) => json(SessionConfig, Routes.agentConfig(id), { signal: signal ?? null }),
+    libraryConsumers: (entryId, signal) =>
+      json(LibraryConsumers, Routes.libraryConsumers(entryId), { signal: signal ?? null, cache: "no-store" }),
+    libraryResolution: (workspaceId, executor, agentId, signal) =>
+      json(
+        LibraryResolution,
+        Routes.libraryResolution +
+          "?" +
+          new URLSearchParams({ workspaceId, executor, ...(agentId ? { agentId } : {}) }),
+        { signal: signal ?? null },
+      ),
     libraryEffective: (workspaceId, executor, signal) =>
       json(
         EffectiveLibraryPreview,
@@ -3806,6 +3959,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
       }),
     libraryGlobalFiles: (signal) =>
       json(z.array(GlobalAgentFileEntry), Routes.libraryGlobalFiles, { signal: signal ?? null }),
+    libraryGlobalFileChange: (executor, change, signal) =>
+      json(GlobalFileResult, Routes.libraryGlobalFileChange(executor), {
+        method: "POST",
+        body: JSON.stringify(change),
+        signal: signal ?? null,
+      }),
     libraryGlobalFileRead: (executor, signal) =>
       json(GlobalAgentFileContent, Routes.libraryGlobalFile(executor), { signal: signal ?? null }),
     libraryGlobalFileWrite: (executor, text, signal) =>
@@ -3909,9 +4068,25 @@ export function createHostClient(options: HostClientOptions): HostClient {
         Routes.libraryMcpPreinstall(entryId),
         { method: "POST", body: "{}", signal: signal ?? null },
       ),
+    libraryMcpOAuthStatus: (entryId, flowId, signal) =>
+      json(McpLoginStatus, Routes.libraryMcpOAuthStatus(entryId, flowId), {
+        signal: signal ?? null,
+        cache: "no-store",
+      }),
+    libraryMcpOAuthCancel: (entryId, flowId) =>
+      json(z.object({ cancelled: z.boolean() }), Routes.libraryMcpOAuthCancel(entryId), {
+        method: "POST",
+        body: JSON.stringify({ flowId }),
+      }),
     libraryMcpOAuthStart: (entryId, label, signal) =>
       json(
-        z.object({ authUrl: z.string(), state: z.string(), expiresAt: z.number(), redirectUri: z.string() }),
+        z.object({
+          authUrl: z.string(),
+          state: z.string(),
+          flowId: z.string().optional(),
+          expiresAt: z.number(),
+          redirectUri: z.string(),
+        }),
         Routes.libraryMcpOAuthStart(entryId),
         { method: "POST", body: JSON.stringify(label ? { label } : {}), signal: signal ?? null },
       ),
@@ -3999,6 +4174,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
       json(SkillFileContent, `${Routes.librarySkillFile(entryId)}?path=${encodeURIComponent(path)}`, {
         signal: signal ?? null,
       }),
+    librarySkillFileChange: (entryId, change, signal) =>
+      json(SkillFileResult, Routes.librarySkillFileChange(entryId), {
+        method: "POST",
+        body: JSON.stringify(change),
+        signal: signal ?? null,
+      }),
     librarySkillFileWrite: (entryId, input, signal) =>
       json(SkillFileContent, Routes.librarySkillFile(entryId), {
         method: "PUT",
@@ -4030,6 +4211,14 @@ export function createHostClient(options: HostClientOptions): HostClient {
         method: "POST",
         body: JSON.stringify(input),
         signal: signal ?? null,
+      }),
+    libraryPluginChange: (change, signal) =>
+      json(PluginImpact, Routes.libraryPluginChange, {
+        method: "POST",
+        body: JSON.stringify(change),
+        headers: LONG_OP_HEADERS,
+        signal: signal ?? null,
+        timeoutMs: LIBRARY_CLONE_TIMEOUT_MS,
       }),
     libraryPlugins: (signal) => json(z.array(LibraryPluginEntry), Routes.libraryPlugins, { signal: signal ?? null }),
     libraryPluginsMarket: (signal) =>
@@ -4718,6 +4907,21 @@ export function createHostClient(options: HostClientOptions): HostClient {
     getUsageQuotas: (signal) => json(z.array(UsageExecutorQuota), UsageRoutes.quotas, operator(signal)),
     updateUsageBudget: (config, signal) =>
       json(UsageBudgetResponse, UsageRoutes.budget, operator(signal, "PUT", config)),
+    previewChats: (input, signal) =>
+      json(ChatImportReview, DataPortabilityRoutes.previewChats, {
+        ...operator(signal, "POST", input),
+        timeoutMs: 120000,
+      }),
+    previewBackup: (input, signal) =>
+      json(BackupReview, DataPortabilityRoutes.previewBackup, {
+        ...operator(signal, "POST", input),
+        timeoutMs: 120000,
+      }),
+    restoreReviewed: (input, version, signal) =>
+      json(BackupRestoreResult, DataPortabilityRoutes.restoreReviewed, {
+        ...operator(signal, "POST", { ...input, version }),
+        timeoutMs: 120000,
+      }),
     importChats: (input, signal) =>
       json(ChatImportResult, DataPortabilityRoutes.importChats, {
         ...operator(signal, "POST", input),
@@ -4827,6 +5031,12 @@ export function createHostClient(options: HostClientOptions): HostClient {
           ),
       },
       agentAuth: {
+        pending: (executor, profile, signal) =>
+          json(
+            z.object({ pending: PendingSignIn.nullable() }),
+            `${AuthSessionRoutes.pending}?${new URLSearchParams({ executor, ...(profile ? { profile } : {}) })}`,
+            operator(signal),
+          ),
         start: (input, signal) => json(AuthSessionView, AuthSessionRoutes.create, operator(signal, "POST", input)),
         get: (id, signal) => json(AuthSessionView, AuthSessionRoutes.get(id), operator(signal)),
         async *events(id, signal) {
@@ -4869,7 +5079,11 @@ export function createHostClient(options: HostClientOptions): HostClient {
             AccountVaultRoutes.executorAccountSwitch(executor),
             operator(undefined, "POST", payload),
           );
-          return res.executor ? { ok: res.ok, executor: res.executor } : { ok: res.ok };
+          return {
+            ok: res.ok,
+            ...(res.executor ? { executor: res.executor } : {}),
+            ...(res.readback ? { readback: res.readback } : {}),
+          };
         },
         logout: async (executor, provider, accountId, profileId) => {
           const payload: { provider?: string; accountId?: string; profileId?: string } = {};
@@ -4881,7 +5095,11 @@ export function createHostClient(options: HostClientOptions): HostClient {
             AccountVaultRoutes.executorAccountLogout(executor),
             operator(undefined, "POST", payload),
           );
-          return res.executor ? { ok: res.ok, executor: res.executor } : { ok: res.ok };
+          return {
+            ok: res.ok,
+            ...(res.executor ? { executor: res.executor } : {}),
+            ...(res.readback ? { readback: res.readback } : {}),
+          };
         },
       },
       vault: {
@@ -4924,6 +5142,8 @@ export function createHostClient(options: HostClientOptions): HostClient {
           json(ProfileImportResult, AccountVaultRoutes.profileImport, operator(signal, "POST", input)),
       },
       bindings: {
+        review: (input, signal) =>
+          json(AccountImpact, AccountVaultRoutes.accountChange, operator(signal, "POST", input)),
         list: (executor, signal) =>
           json(
             z.array(ExecutorBinding),
@@ -5096,6 +5316,9 @@ export function createHostClient(options: HostClientOptions): HostClient {
         const receipt = await json(Receipt, Routes.commands, {
           method: "POST",
           ...(longOp ? { headers: LONG_OP_HEADERS } : {}),
+          ...(settingsWindowKey && (type === "agent.create" || type === "agent.send")
+            ? { headers: { ...(longOp ? LONG_OP_HEADERS : {}), "x-ramulus-window": settingsWindowKey } }
+            : {}),
           body,
           signal: controller.signal,
           timeoutMs: 0,

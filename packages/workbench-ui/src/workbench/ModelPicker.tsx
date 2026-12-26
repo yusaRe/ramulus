@@ -1,5 +1,6 @@
 // Model picker with a searchable catalog and a live reasoning-effort readout.
 // On phones the slider dots are the steps, so the value stays above the finger.
+
 import {
   type ExecutorInfo,
   type ModelOption,
@@ -27,6 +28,8 @@ import { useDeviceEnvironment } from "../shell/environment.ts";
 import { MotionLabel } from "../ui/MotionLabel.tsx";
 import { useOverlays } from "../ui/overlays.tsx";
 import { ReloadButton, useReloadFeedback } from "../ui/ReloadButton.tsx";
+import { LoadingDots, SurfacePending } from "../ui/SurfacePending.tsx";
+import { usePickerCursor } from "../ui/use-picker-cursor.ts";
 import { catalogStatus } from "./model/catalog-status.ts";
 import {
   matchCatalogEffort,
@@ -203,10 +206,9 @@ export const ModelChip = forwardRef<ModelChipHandle, ModelChipProps>(function Mo
     }
   }, [p.workspaceId, p.exec.id, p.modelId, confirmed, sameSelection]);
   const loading = p.loading || p.exec.readiness.modelsOmitted || p.exec.readiness.status === "probing";
-  const label =
-    confirmed ??
-    (sameSelection ? previous.label : null) ??
-    t(loading ? "agents.store.probing" : p.modelId ? "model.unknown" : "model.defaultBadge");
+  const knownName = confirmed ?? (sameSelection ? previous.label : null);
+  const probing = loading && !knownName && !p.compactLabel;
+  const label = knownName ?? t(loading ? "agents.store.probing" : p.modelId ? "model.unknown" : "model.defaultBadge");
   const [preview, setPreview] = useState<string | null>(null);
   const { label: eff, tier, badge } = modelEffortBadge(t, m, preview ?? resolved.effort);
   const fastActive = p.fast !== undefined && modelSupportsFast(p.exec, m) && p.fast;
@@ -265,11 +267,12 @@ export const ModelChip = forwardRef<ModelChipHandle, ModelChipProps>(function Mo
       data-fast={fastActive ? "true" : undefined}
       aria-haspopup="dialog"
       aria-label={tip}
+      aria-busy={probing || undefined}
       data-tip={tip}
       data-kbd={p.effortShortcut}
       onClick={() => openWith()}
     >
-      <MotionLabel className="mn" value={p.compactLabel || label} />
+      {probing ? <LoadingDots /> : <MotionLabel className="mn" value={p.compactLabel || label} />}
       {fastActive ? (
         <span className="chip-fast" role="img" aria-label={t("model.fastAria")}>
           <Icon name="bolt" cls="xs" />
@@ -549,9 +552,8 @@ function ModelPopover(props: ModelPopoverProps) {
     const idx = rows.findIndex((x) => x.id === model);
     return Math.max(idx, 0);
   }, [rows, model]);
-  const [focusedId, setFocusedId] = useState<string | null>(null);
-  const focusedIndex = focusedId ? rows.findIndex((row) => row.id === focusedId) : -1;
-  const focusIdx = focusedIndex < 0 ? selectedRowIdx : focusedIndex;
+  const [focusedId, setFocusedId] = usePickerCursor(rows[selectedRowIdx]?.id ?? null, null);
+  const focusIdx = focusedId === null ? -1 : rows.findIndex((row) => row.id === focusedId);
   // Position once per visit or search. A catalog refresh can move the checked
   // row while the user is reading elsewhere in the list.
   const positionedQuery = useRef<string | null>(null);
@@ -627,7 +629,7 @@ function ModelPopover(props: ModelPopoverProps) {
         if (!rows.length) return;
         e.preventDefault();
         const delta = e.key === "ArrowDown" ? 1 : -1;
-        const next = (focusIdx + delta + rows.length) % rows.length;
+        const next = focusIdx < 0 && delta < 0 ? rows.length - 1 : (focusIdx + delta + rows.length) % rows.length;
         setFocusedId(rows[next]?.id ?? null);
         if (windowed) virtualizer.scrollToIndex(next);
         else listRef.current?.querySelectorAll<HTMLElement>(".mi.opt")[next]?.scrollIntoView({ block: "nearest" });
@@ -650,7 +652,7 @@ function ModelPopover(props: ModelPopoverProps) {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [view, q, setQ, hasEffortView, rows, focusIdx, windowed, virtualizer]);
+  }, [view, q, setQ, hasEffortView, rows, focusIdx, setFocusedId, windowed, virtualizer]);
 
   const renderRow = (row: ModelOption, idx: number) => {
     const x = reasoningOptions(row);
@@ -668,8 +670,12 @@ function ModelPopover(props: ModelPopoverProps) {
         aria-posinset={idx + 1}
         aria-setsize={rows.length}
         data-active={highlighted ? "true" : undefined}
-        onMouseEnter={() => setFocusedId(x.id)}
-        onFocus={() => setFocusedId(x.id)}
+        onPointerMove={(e) => {
+          if (e.pointerType === "mouse" && idx !== focusIdx) setFocusedId(x.id);
+        }}
+        onFocus={(e) => {
+          if (e.currentTarget.matches(":focus-visible")) setFocusedId(x.id);
+        }}
         onClick={() => pickModel(x)}
       >
         <span className="ot">
@@ -1047,7 +1053,7 @@ function ModelPopover(props: ModelPopoverProps) {
           aria-label={t("model.search")}
           onChange={(e) => {
             setQ(e.target.value);
-            setFocusedId(null);
+            setFocusedId(undefined);
           }}
         />
         {q ? (
@@ -1111,7 +1117,11 @@ function ModelPopover(props: ModelPopoverProps) {
         )}
         {rows.length ? null : (
           <div className="mv-empty">
-            <span role="status">{t(emptyMessage)}</span>
+            {emptyMessage === "common.loading" ? (
+              <SurfacePending variant="lines" />
+            ) : (
+              <span role="status">{t(emptyMessage)}</span>
+            )}
             {canClearOverrides && canUseDefault ? (
               <button type="button" className="link-btn" onClick={clearOverrides}>
                 {t("model.useAgentDefault")}

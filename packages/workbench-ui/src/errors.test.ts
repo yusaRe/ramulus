@@ -13,6 +13,16 @@ const zh = (key: MessageKey) => catalogs["zh-CN"][key];
 const en = (key: MessageKey) => catalogs.en[key];
 
 describe("formatUserError & classifyUserError", () => {
+  it("shows local setup guidance when the directory has no usable routes", () => {
+    const err = new HostRequestError(503, "no_routes", "This Host has not published any reachable routes yet");
+    expect(formatUserError(err, zh)).toBe(zh("cloudAccount.setupOther"));
+    expect(formatUserError(err, en)).toBe(en("cloudAccount.setupOther"));
+    const legacy = new Error(
+      "Error invoking remote method 'ramulus:pair': Error: This Host has not published any reachable routes yet",
+    );
+    expect(formatUserError(legacy, zh)).toBe(zh("cloudAccount.setupOther"));
+  });
+
   it("identifies unreadable Studio imports without leaking probe details", () => {
     const err = new HostRequestError(400, "studio_invalid_media", "studio_invalid_media");
     expect(classifyUserError(err, en).kind).toBe("invalid_input");

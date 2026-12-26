@@ -10,6 +10,7 @@ import type { ShellApi } from "../shell/api.ts";
 import { useShell } from "../shell/context.ts";
 import { useWindowTrafficLights } from "../shell/window-actions.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { WizardStep } from "../ui/Wizard.tsx";
 import { saveMediaFile } from "../workbench/rich/media-actions.ts";
 import { CameraSettings, useCameras } from "./CameraSettings.tsx";
@@ -996,7 +997,7 @@ function StudioDialog({
                   </button>
                 </div>
               ) : null}
-              {!caps && !error ? <p role="status">{t("common.loading")}</p> : null}
+              {!caps && !error ? <SurfacePending variant="inline" /> : null}
               {pending ? (
                 <div className="vs-stack vs-recovery">
                   <div className="vs-row">
@@ -1288,7 +1289,7 @@ function StudioDialog({
                   )}
                 </>
               ) : null}
-              {busy && !pending ? <small role="status">{t("common.loading")}</small> : null}
+              {busy && !pending ? <SurfacePending variant="inline" /> : null}
             </div>
           </div>
         </section>

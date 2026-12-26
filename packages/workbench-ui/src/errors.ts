@@ -290,6 +290,8 @@ export function classifyUserError(err: unknown, translator?: T): FormattedUserEr
         return { kind: "payload_too_large", message: t("err.payloadTooLarge"), retryable: false };
       case "relay_large_media":
         return { kind: "payload_too_large", message: t("preview.relayLargeMediaBody"), retryable: false };
+      case "no_routes":
+        return { kind: "domain", message: t("cloudAccount.setupOther"), retryable: false };
       case "no_reachable_routes":
       case "invitation_unavailable":
         return { kind: "domain", message: t("err.noReachableRoutes"), retryable: false };
@@ -427,6 +429,11 @@ export function classifyUserError(err: unknown, translator?: T): FormattedUserEr
 
   if (msg === "\u4e0e Host \u7684\u8fde\u63a5\u5df2\u65ad\u5f00" || msg === "\u6b64 Host \u5df2\u65ad\u5f00") {
     return { kind: "host_disconnected", message: t("err.hostDisconnected"), retryable: true };
+  }
+
+  // A desktop bridge can forward just the message from claimCloudHost.
+  if (msg === "This Host has not published any reachable routes yet") {
+    return { kind: "domain", message: t("cloudAccount.setupOther"), retryable: false };
   }
 
   const hostBindingKey = matchHostBindingMessage(msg);

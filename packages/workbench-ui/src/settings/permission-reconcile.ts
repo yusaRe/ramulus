@@ -16,6 +16,9 @@ export const VERIFIABLE_SYSTEM_PERMISSION_IDS = new Set<SystemPermissionId>([
 export const GUIDED_SYSTEM_PERMISSION_ORDER: readonly SystemPermissionId[] = [
   "microphone",
   "camera",
+  // Complete direct prompts before handing the remaining panes to the native drag guide.
+  "automation",
+  "local_network",
   "accessibility",
   "screen_recording",
   "full_disk_access",
@@ -32,6 +35,7 @@ export interface ReconciledSystemPermissions {
   verifiableTotal: number;
   verifiableGranted: number;
   verifiableMissing: SystemPermissionId[];
+  guidedPending: SystemPermissionId[];
 }
 
 function reconcileTccEntry(
@@ -143,10 +147,16 @@ export function reconcileSystemPermissions(
 
   const verifiableEntries = entries.filter((entry) => VERIFIABLE_SYSTEM_PERMISSION_IDS.has(entry.id));
   const verifiableGranted = verifiableEntries.filter((entry) => entry.status === "granted").length;
-  const verifiableMissing = GUIDED_SYSTEM_PERMISSION_ORDER.filter((id) => {
+  const guidedPending = GUIDED_SYSTEM_PERMISSION_ORDER.filter((id) => {
     const entry = entriesById.get(id);
-    return entry && entry.status !== "granted" && entry.status !== "unsupported";
+    if (!entry || entry.status === "granted" || entry.status === "unsupported") return false;
+    if (id === "automation") return isMac && entry.canRequest && entry.detail !== "system_events_ok";
+    if (id === "local_network") {
+      return isMac && entry.canRequest && entry.detail !== "probe_sent" && !snapshot?.lastLocalNetworkTest?.ok;
+    }
+    return true;
   });
+  const verifiableMissing = guidedPending.filter((id) => VERIFIABLE_SYSTEM_PERMISSION_IDS.has(id));
 
   return {
     entries,
@@ -159,5 +169,6 @@ export function reconcileSystemPermissions(
     verifiableTotal: verifiableEntries.length,
     verifiableGranted,
     verifiableMissing,
+    guidedPending,
   };
 }

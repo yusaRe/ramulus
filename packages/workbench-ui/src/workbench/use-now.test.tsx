@@ -14,6 +14,22 @@ function Reading() {
   return <output>{useNow(true)}</output>;
 }
 
+it("leaves finished timers asleep through tab and native visibility changes", () => {
+  const seen = vi.fn();
+  function Finished() {
+    seen(useNow(false));
+    return null;
+  }
+  const row = <Finished />;
+  const view = (hidden: boolean) => <TabVisibilityContext.Provider value={hidden}>{row}</TabVisibilityContext.Provider>;
+  const { rerender } = render(view(false));
+  rerender(view(true));
+  act(() => setWindowInactive(true));
+  rerender(view(false));
+  act(() => setWindowInactive(false));
+  expect(seen).toHaveBeenCalledOnce();
+});
+
 it("only wakes streaming rows on tab switches", () => {
   const seen = vi.fn();
   function Row({ active }: { active: boolean }) {
@@ -47,6 +63,29 @@ function Readings({ hidden }: { hidden: boolean }) {
     </TabVisibilityContext.Provider>
   );
 }
+
+it("leaves inactive rows asleep across tab, window and page visibility changes", () => {
+  vi.useFakeTimers();
+  const renders = vi.fn();
+  function Row() {
+    renders(useNow(false));
+    return null;
+  }
+  const row = <Row />;
+  const view = (hidden: boolean) => <TabVisibilityContext.Provider value={hidden}>{row}</TabVisibilityContext.Provider>;
+  const { rerender } = render(view(false));
+  renders.mockClear();
+  rerender(view(true));
+  rerender(view(false));
+  act(() => setWindowInactive(true));
+  act(() => setWindowInactive(false));
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  act(() => {
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  expect(renders).not.toHaveBeenCalled();
+  expect(vi.getTimerCount()).toBe(0);
+});
 
 it("shares one clock and stops ticking when all its views are hidden", () => {
   vi.useFakeTimers();

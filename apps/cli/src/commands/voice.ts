@@ -1,11 +1,21 @@
 // Operator CLI commands for inspecting and maintaining Host speech vocabulary.
 
 import type { HostClient } from "@ramulus/client";
-import { DEFAULT_VOICE_TERMS, VoiceTerm, VoiceTerms } from "@ramulus/core";
-import { flagList, flagStr } from "../framework/args.ts";
-import { isAgentMode, resolveSingleTarget } from "../framework/client.ts";
+import {
+  DEFAULT_VOICE_TERMS,
+  LocalSttModelId,
+  LocalTtsModelId,
+  VoiceConfigUpdate,
+  VoiceDownloadMirror,
+  VoiceTerm,
+  VoiceTerms,
+} from "@ramulus/core";
+import { flagList, flagStr, readJsonInput } from "../framework/args.ts";
+import { isAgentMode, requireHostMethod, resolveSingleTarget } from "../framework/client.ts";
 import { CliError, EXIT_AUTH, EXIT_NOT_FOUND, EXIT_USAGE } from "../framework/envelope.ts";
 import type { CommandRegistry } from "../framework/registry.ts";
+import { cliText } from "../i18n.ts";
+import { checked, invalid, management, switches, values } from "./manage.ts";
 
 function formatTerm(term: {
   term: string;
@@ -76,6 +86,54 @@ function parseNewTerm(args: readonly string[], aliases: readonly string[], pronu
 }
 
 export function registerVoiceCommands(registry: CommandRegistry): void {
+  const add = management(registry, "voice");
+  add(
+    "config",
+    cliText("Inspect or change recognition and playback settings", "查看或调整语音识别与朗读"),
+    [...values("input"), ...switches("dry-run")],
+    async ({ client, parsed, value, dry }) => {
+      const before = (await requireHostMethod(client, "getVoiceStatus")()).config;
+      if (!value("input")) return { data: before };
+      const patch = checked(VoiceConfigUpdate.strict(), readJsonInput(parsed));
+      return {
+        data: dry
+          ? { before, after: { ...before, ...patch } }
+          : await requireHostMethod(client, "updateVoiceConfig")(patch),
+      };
+    },
+    { operatorOnly: true, mutating: true, inputSchema: VoiceConfigUpdate },
+  );
+  for (const action of ["download", "remove"]) {
+    add(
+      `models ${action}`,
+      cliText("Download or remove a local speech model", "下载或移除本地语音模型"),
+      [...values("mirror"), ...switches("dry-run")],
+      async ({ client, args, value, dry }) => {
+        const [kind, id] = args;
+        if (args.length !== 2 || (kind !== "stt" && kind !== "tts")) invalid("stt | tts");
+        const mirror = checked(VoiceDownloadMirror, value("mirror") ?? "official");
+        if (kind === "stt") {
+          const model = checked(LocalSttModelId, id);
+          return {
+            data: dry
+              ? { action, model }
+              : action === "download"
+                ? await requireHostMethod(client, "downloadVoiceModel")(model, mirror)
+                : await requireHostMethod(client, "deleteVoiceModel")(model),
+          };
+        }
+        const model = checked(LocalTtsModelId, id);
+        return {
+          data: dry
+            ? { action, model }
+            : action === "download"
+              ? await requireHostMethod(client, "downloadTtsModel")(model, mirror)
+              : await requireHostMethod(client, "deleteTtsModel")(model),
+        };
+      },
+      { operatorOnly: true, mutating: true },
+    );
+  }
   registry.register({
     family: "voice",
     subcommand: "status",

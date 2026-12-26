@@ -222,9 +222,11 @@ export function ProjectSyncSection({
     return (
       <div role="alert" className="notice err">
         {loadError}
-        <button type="button" className="btn sm" disabled={loading} onClick={() => void load()}>
-          {t("common.retry")}
-        </button>
+        {query.retryable ? (
+          <button type="button" className="btn sm" disabled={loading} onClick={() => void load()}>
+            {t("common.retry")}
+          </button>
+        ) : null}
       </div>
     );
   if ((!loading && visible.length === 0) || (filterKind && visible.length === 0)) return null;

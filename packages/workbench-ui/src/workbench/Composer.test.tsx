@@ -272,7 +272,10 @@ describe("Step 7 Tiptap ComposerEditor, triggers, ContextRing & QueueDock conver
       await waitFor(() => expect(composer.querySelector(".send-alt")).toBeTruthy());
       expect(composer.querySelector(".composer-live-btn")).toBeNull();
       fireEvent.click(composer.querySelector<HTMLButtonElement>("[data-composer-add]")!);
+      fireEvent.click(await screen.findByRole("menuitem", { name: "工具与命令" }));
       expect(await screen.findByRole("menuitem", { name: "实时协同" })).toBeTruthy();
+      fireEvent.keyDown(document, { key: "Escape" });
+      expect(screen.getByRole("menuitem", { name: "工具与命令" })).toBeTruthy();
       fireEvent.keyDown(document, { key: "Escape" });
       expect(composer.querySelector(".cbar > .r .voice-btn")).toBeTruthy();
       expect(composer.querySelectorAll(".voice-btn")).toHaveLength(1);
@@ -867,7 +870,7 @@ describe("Step 7 Tiptap ComposerEditor, triggers, ContextRing & QueueDock conver
     }
   });
 
-  it("opens conversation skills from Add without a separate toolbar button", async () => {
+  it("opens conversation skills through Tools & commands without a separate toolbar button", async () => {
     const client = createFixtureClient({ script: false, latencyMs: 0 });
     const store = createHostStore(client);
     const view = render(<Workbench store={store} platform={webPlatform()} storageKey={null} synthetic />);
@@ -877,8 +880,12 @@ describe("Step 7 Tiptap ComposerEditor, triggers, ContextRing & QueueDock conver
       expect(document.querySelector('.cbar [data-ic="puzzle"]')).toBeNull();
       fireEvent.click(add);
       const menu = await screen.findByRole("menu");
+      const tools = within(menu).getByRole("menuitem", { name: "工具与命令" });
+      fireEvent.keyDown(menu.querySelector(".att-view")!, { key: "End" });
+      expect(document.activeElement).toBe(tools);
+      fireEvent.keyDown(tools, { key: "ArrowRight" });
       const item = await within(menu).findByRole("menuitem", { name: "内置能力 Skill" });
-      fireEvent.keyDown(item, { key: "End" });
+      item.focus();
       expect(document.activeElement).toBe(item);
       fireEvent.keyDown(item, { key: "Enter" });
       const picker = await screen.findByRole("dialog", {}, { timeout: 5000 });

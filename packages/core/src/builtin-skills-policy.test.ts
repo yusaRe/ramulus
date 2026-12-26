@@ -88,7 +88,7 @@ describe("BuiltinSkillsPolicy", () => {
   });
 
   it("registers ramulus-computer-live right after ramulus-computer and supports independent policy toggling", () => {
-    expect(BUILTIN_GENERAL_SKILL_SLUGS).toHaveLength(14);
+    expect(BUILTIN_GENERAL_SKILL_SLUGS).toHaveLength(15);
     const computerIdx = BUILTIN_GENERAL_SKILL_SLUGS.indexOf("ramulus-computer");
     const liveIdx = BUILTIN_GENERAL_SKILL_SLUGS.indexOf("ramulus-computer-live");
     expect(computerIdx).toBeGreaterThanOrEqual(0);
@@ -102,7 +102,9 @@ describe("BuiltinSkillsPolicy", () => {
     );
     expect(isBuiltinSkillEnabled("ramulus-computer-live", disabledLive)).toBe(false);
     expect(isBuiltinSkillEnabled("ramulus-computer", disabledLive)).toBe(true);
-    expect(countEnabledBuiltinSkills(BUILTIN_GENERAL_SKILL_SLUGS, disabledLive)).toBe(13);
+    expect(countEnabledBuiltinSkills(BUILTIN_GENERAL_SKILL_SLUGS, disabledLive)).toBe(
+      BUILTIN_GENERAL_SKILL_SLUGS.length - 1,
+    );
 
     const reEnabledLive = toggleBuiltinSkillInPolicy(
       disabledLive,

@@ -476,6 +476,20 @@ export const GlobalAgentFileContent = z.object({
 });
 export type GlobalAgentFileContent = z.infer<typeof GlobalAgentFileContent>;
 
+/** The review token covers both the source on disk and the proposed text. */
+export const GlobalFileChange = z.strictObject({
+  text: z.string().optional(),
+  version: z.string().length(64).optional(),
+});
+export type GlobalFileChange = z.infer<typeof GlobalFileChange>;
+export const GlobalFileResult = z.object({
+  version: z.string(),
+  result: z.enum(["preview", "unchanged", "applied"]),
+  before: GlobalAgentFileContent,
+  after: GlobalAgentFileContent,
+});
+export type GlobalFileResult = z.infer<typeof GlobalFileResult>;
+
 // ── MCP Health, Tools, OAuth & Market ──
 
 export const McpToolSummary = z.object({
@@ -492,6 +506,7 @@ export const McpOAuthAccountSummary = z.object({
   expiresAt: z.number().int().nullable(),
   active: z.boolean(),
   expired: z.boolean(),
+  endpointMatches: z.boolean().optional(),
 });
 export type McpOAuthAccountSummary = z.infer<typeof McpOAuthAccountSummary>;
 
@@ -505,6 +520,10 @@ export const McpHealthReport = z.object({
   serverTitle: z.string().nullable().optional(),
   serverDescription: z.string().nullable().optional(),
   tools: z.array(McpToolSummary),
+  /** Local selection applied to the remote inventory. Unknown until a successful probe. */
+  enabledToolNames: z.array(z.string()).nullable().optional(),
+  disabledToolNames: z.array(z.string()).optional(),
+  availability: z.enum(["enabled", "paused", "disabled_here"]).optional(),
   error: z.string().nullable(),
   oauthAccounts: z.array(McpOAuthAccountSummary).optional(),
   /** Static header account profiles configured on this server. */
@@ -643,7 +662,40 @@ export const ComposioToolkitItem = z.object({
 });
 export type ComposioToolkitItem = z.infer<typeof ComposioToolkitItem>;
 
+const connectorAssignment = {
+  targets: z.array(LibraryTarget).optional(),
+  replaceGlobalTargets: z.boolean().optional(),
+  companionId: Id.nullable().optional(),
+  companionTarget: z.enum(["host_shared", "companion_scoped", "none"]).optional(),
+};
+function validAssignment(value: {
+  targets?: LibraryTarget[] | undefined;
+  replaceGlobalTargets?: boolean | undefined;
+  companionId?: string | null | undefined;
+  companionTarget?: string | undefined;
+}) {
+  if (value.companionTarget === "companion_scoped" && !value.companionId) return false;
+  if (value.replaceGlobalTargets && (!value.targets || value.targets.some((item) => item.workspaceId !== null)))
+    return false;
+  const keys = value.targets?.map((t) => JSON.stringify([t.workspaceId, t.executor])) ?? [];
+  return new Set(keys).size === keys.length;
+}
+export const ComposioOAuthInput = z
+  .strictObject({ ...connectorAssignment, label: z.string().max(120).optional() })
+  .refine(validAssignment);
+export type ComposioOAuthInput = z.infer<typeof ComposioOAuthInput>;
+export const ComposioApiKeyInput = z
+  .strictObject({
+    ...connectorAssignment,
+    apiKey: z.string().trim().min(1).max(512),
+    userId: z.string().trim().max(120).optional(),
+  })
+  .refine(validAssignment);
+export type ComposioApiKeyInput = z.infer<typeof ComposioApiKeyInput>;
+
 export const ComposioStatus = z.object({
+  disabled: z.boolean().optional(),
+  offHere: z.boolean().optional(),
   connected: z.boolean(),
   mode: z.enum(["oauth", "api_key"]).nullable(),
   entryId: Id.nullable(),
@@ -658,7 +710,14 @@ export const ComposioStatus = z.object({
 });
 export type ComposioStatus = z.infer<typeof ComposioStatus>;
 
+export const McpLoginStatus = z.object({
+  flowId: z.string(),
+  expiresAt: z.number().int(),
+  state: z.enum(["pending", "exchanging", "connected", "failed", "cancelled", "expired"]),
+});
+export type McpLoginStatus = z.infer<typeof McpLoginStatus>;
 export const ComposioConnectOAuthResult = z.object({
+  flowId: z.string().optional(),
   entryId: Id,
   authUrl: z.string().url(),
   state: z.string(),
@@ -762,6 +821,28 @@ export const SkillFileContent = z.object({
 });
 export type SkillFileContent = z.infer<typeof SkillFileContent>;
 
+// Omit expectedHash to preview. A null hash only permits creation.
+const skillFileHash = z.string().regex(/^[0-9a-f]{64}$/);
+export const SkillFileChange = z.discriminatedUnion("action", [
+  z.strictObject({
+    action: z.literal("write"),
+    path: z.string().min(1),
+    text: z.string(),
+    expectedHash: skillFileHash.nullable().optional(),
+  }),
+  z.strictObject({ action: z.literal("delete"), path: z.string().min(1), expectedHash: skillFileHash.optional() }),
+]);
+export type SkillFileChange = z.infer<typeof SkillFileChange>;
+export const SkillFileResult = z.object({
+  entryId: Id,
+  path: z.string(),
+  result: z.enum(["preview", "written", "deleted", "unchanged"]),
+  previousHash: skillFileHash.nullable(),
+  hash: skillFileHash.nullable(),
+  bytes: z.number().int().nonnegative(),
+});
+export type SkillFileResult = z.infer<typeof SkillFileResult>;
+
 // ── Plugin Bundles (Claude Code / Codex / Pi) ──
 
 export const LibraryPluginFormat = z.enum(["claude", "codex", "pi"]);
@@ -798,6 +879,40 @@ export const LibraryPluginEntry = z.object({
   nativeDoubleLoadWarning: z.string().nullable().default(null),
 });
 export type LibraryPluginEntry = z.infer<typeof LibraryPluginEntry>;
+
+/** A bounded operator review. The opaque version includes the installed files, incoming
+ * package and every affected Library revision. No resource bodies or paths are returned. */
+export const PluginChange = z.strictObject({
+  action: z.enum(["enable", "disable", "update", "remove"]),
+  name: z.string().trim().min(1).max(128),
+  version: z.string().length(64).optional(),
+  replaceLocal: z.boolean().optional(),
+});
+export type PluginChange = z.infer<typeof PluginChange>;
+export const PluginImpact = z.object({
+  name: z.string(),
+  action: PluginChange.shape.action,
+  version: z.string(),
+  status: z.enum(["preview", "applied", "unchanged"]),
+  before: z.string().nullable(),
+  after: z.string().nullable(),
+  disabled: z.boolean(),
+  nativeSync: z.boolean(),
+  bundleEdited: z.boolean(),
+  changes: z.array(
+    z.object({
+      id: Id.nullable(),
+      name: z.string(),
+      kind: LibraryKind,
+      revision: z.number().nullable(),
+      action: z.enum(["add", "update", "remove", "keep", "enable", "disable"]),
+      targets: z.array(LibraryTarget),
+      edited: z.boolean(),
+      approvalReset: z.boolean(),
+    }),
+  ),
+});
+export type PluginImpact = z.infer<typeof PluginImpact>;
 
 export const LibraryPluginCandidate = z.object({
   name: z.string(),

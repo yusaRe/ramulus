@@ -62,6 +62,41 @@ describe("ChangesPanel simplified UX, smart commit, and inline Commits history",
     }
   });
 
+  it("keeps commits visible during paging and discards a superseded page on refresh", async () => {
+    const fixture = createFixtureClient({ script: false, latencyMs: 0 });
+    const read = fixture.workspaceCommits!.bind(fixture);
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let signal: AbortSignal | undefined;
+    vi.spyOn(fixture, "workspaceCommits").mockImplementation(async (ws, opts, current) => {
+      const page = await read(ws, opts);
+      if (!opts?.skip) return { ...page, hasMore: true };
+      signal = current;
+      await delayed;
+      return { ...page, hasMore: false };
+    });
+    try {
+      await openChangesSidebar(fixture);
+      const group = screen.getByRole("group", { name: /变更范围|Change scope/i });
+      fireEvent.click(within(group).getByRole("button", { name: /提交|Commits/i }));
+      const more = await screen.findByRole("button", { name: /加载更早的提交|Load older commits/i });
+      fireEvent.click(more);
+      await waitFor(() => expect(more.querySelector(".loading-dots")).toBeTruthy());
+      expect(screen.getByRole("button", { name: /feat: simplify workspace changes/i })).toBeTruthy();
+      fireEvent.click(document.querySelector(".ctoolbar .ftoolbar-acts button")!);
+      expect(signal?.aborted).toBe(true);
+      await act(async () => release());
+      expect(screen.getByRole("button", { name: /加载更早的提交|Load older commits/i }).hasAttribute("disabled")).toBe(
+        false,
+      );
+    } finally {
+      release();
+      fixture.dispose();
+    }
+  });
+
   it("renders a unified Changes list (no Staged/Unstaged tabs or sections), only Refresh in toolbar, and inline Commits history", async () => {
     const { fixture } = await openChangesSidebar();
     try {

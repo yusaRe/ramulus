@@ -7,8 +7,6 @@
 .companion-tab-av {
   display: inline-grid;
   place-items: center;
-  width: 18px;
-  height: 18px;
   flex: none;
 }
 
@@ -261,31 +259,14 @@
 .companion-list > .sb-filter.lead {
   --filter-h: var(--tab-h);
   --companion-tab-row: calc(var(--base-workspace-header-h) * var(--stage-scale, 1) + 1px);
-  --workspace-header-height: max(var(--companion-tab-min, 42px), var(--companion-tab-row));
+  --workspace-header-height: max(42px, var(--companion-tab-row));
 }
 
 /* Match .grp[data-multi] .tabs: the pane gap and rim consume 7px of the
    header, but the scaled tab still needs both insets and the two hairlines. */
 .app:has(> .stage > [data-stage-active="true"] > [data-split-layout]) .companion-list > .sb-filter.lead {
   --companion-tab-content: calc(var(--tab-h) * var(--stage-scale, 1) + 2 * var(--space-1) + 2px);
-  --workspace-header-height: max(
-    var(--companion-tab-min, 42px),
-    var(--companion-tab-content),
-    var(--companion-tab-row) -
-    7px
-  );
-}
-
-/* The touch tab actions are taller. Tablet scroll bodies also drop the
-   two-pixel inset that .sb-filter.lead expects. */
-:root[data-pointer="coarse"] .companion-list > .sb-filter.lead {
-  --filter-h: 44px;
-  --companion-tab-min: 50px;
-  min-height: var(--filter-h);
-}
-
-:root[data-form-factor="tablet"][data-pointer="coarse"] .companion-list:has(> .sb-filter.lead) {
-  padding-top: 2px;
+  --workspace-header-height: max(42px, var(--companion-tab-content), var(--companion-tab-row) - 7px);
 }
 
 .companion-star-svg {

@@ -23,7 +23,6 @@ import {
   type NativeRef,
   PERMISSION_MODE_RANK,
   type PendingNativeFork,
-  permissionModeAvailable,
   type Schedule,
   type StartOptions,
   type Turn,
@@ -39,6 +38,7 @@ import { buildCarriedContextBundle } from "./context-bundle.ts";
 import { collectWorkspaceEnvContext, type EnvContextStore } from "./env-context.ts";
 import { readComposerMemory, resolveSuitePreview } from "./execution-defaults.ts";
 import type { Executors } from "./executors.ts";
+import { transferPermission } from "./launch-permission.ts";
 import { RuntimeError } from "./runtime.ts";
 
 type ForkRequestMode = "auto" | "native" | "context_carry";
@@ -452,24 +452,6 @@ export function resolveForkPlan(params: ResolveForkPlanParams): ForkPlan {
   };
 }
 
-function resolvePermissionModeForTarget(
-  src: Agent,
-  targetInfo: ExecutorInfo | null | undefined,
-): Agent["permissionMode"] {
-  if (!targetInfo) return src.permissionMode;
-  if (permissionModeAvailable(targetInfo.capabilities, src.permissionMode)) {
-    return src.permissionMode;
-  }
-  if (src.permissionMode === "read-only") {
-    throw new CommandError("unsupported", `${targetInfo.name} does not support read-only permission mode`);
-  }
-  const order = ["auto", "ask", "full", "read-only"] as const;
-  for (const fallback of order) {
-    if (permissionModeAvailable(targetInfo.capabilities, fallback)) return fallback;
-  }
-  return targetInfo.capabilities.permissionModes[0] ?? "ask";
-}
-
 function isSessionExpiredError(err: unknown): boolean {
   return (err instanceof AgentFailure || err instanceof RuntimeError) && err.code === "session_expired";
 }
@@ -527,7 +509,7 @@ export async function executeAgentFork(
 
   const rawPermissionMode =
     plan.effectiveExecutor !== src.executor
-      ? resolvePermissionModeForTarget(src, targetExecutorInfo)
+      ? transferPermission(src.permissionMode, targetExecutorInfo)
       : src.permissionMode;
   const effectivePermissionMode =
     callerPrincipal && PERMISSION_MODE_RANK[rawPermissionMode] > PERMISSION_MODE_RANK[callerPrincipal.permissionMode]

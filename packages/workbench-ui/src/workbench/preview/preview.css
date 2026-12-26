@@ -1834,7 +1834,10 @@
 .preview-video-center-play .i {
   width: 16px;
   height: 16px;
-  margin-left: 2px;
+}
+/* Center the play path's y=11.5 axis in the 24-unit viewBox. */
+:is(.preview-video-center-play, .preview-video-flash) .i[data-ic="play"] path {
+  transform: translateY(0.5px);
 }
 /* Only one play affordance at a time. The picture itself remains tappable. */
 .preview-video-shell:not([data-resting]) .preview-video-center-play:not(:focus-visible) {
@@ -1862,6 +1865,18 @@
   pointer-events: none;
 }
 .preview-video-status-pill.is-loading {
+  width: 34px;
+  padding: 0;
+  justify-content: center;
+  border: 0;
+  border-radius: var(--radius-round);
+  .spin {
+    width: var(--icon-md);
+    height: var(--icon-md);
+  }
+}
+/* Buffering already waits for sustained playback stalls in the player. */
+.preview-video-status-pill.is-loading:where(:not(.is-buffering)) {
   animation: preview-skel-reveal var(--motion-feedback) var(--ease-standard) var(--motion-surface) both;
 }
 .preview-video-flash {
@@ -3096,6 +3111,9 @@
   color: var(--brand-accent);
   font-weight: 600;
 }
+.preview-pdf {
+  overflow-anchor: none;
+}
 .preview-pdf-stack {
   display: flex;
   flex-direction: column;
@@ -3176,7 +3194,7 @@
   inset-inline: 0;
   color: #424247;
 }
-.preview-pdf-sheet[data-status="loading"] > .textLayer {
+.preview-pdf-sheet[data-status="loading"] > .preview-pdf-text {
   visibility: hidden;
 }
 .preview-password {

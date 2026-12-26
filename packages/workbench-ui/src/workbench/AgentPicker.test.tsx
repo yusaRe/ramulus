@@ -7,6 +7,7 @@ import { createFixtureClient } from "../fixtures/index.ts";
 import { HostProvider } from "../host.tsx";
 import { I18nProvider } from "../i18n.tsx";
 import { ShellContext } from "../shell/context.ts";
+import { buildDeviceEnvironment, DeviceEnvironmentContext } from "../shell/environment.ts";
 import { OverlayLayer, OverlayProvider, useOverlays } from "../ui/overlays.tsx";
 import { ExecChip } from "./AgentPicker.tsx";
 
@@ -196,6 +197,37 @@ describe("<ExecChip> & AgentPickerPopover", () => {
     measure.mockRestore();
   });
 
+  it.each(["touch", "pen"] as const)("keeps the first %s search result neutral until navigation", (lastInput) => {
+    const phone = buildDeviceEnvironment("mobile", "web", {
+      primaryPointer: "coarse",
+      canHover: false,
+      lastInput,
+      keyboardMode: "virtual",
+    });
+    const onPick = vi.fn();
+    render(
+      <DeviceEnvironmentContext.Provider value={phone}>
+        <Harness onPick={onPick} />
+      </DeviceEnvironmentContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "执行器：Codex" }));
+    expect(document.querySelector('.ap-row[aria-checked="true"]')?.textContent).toContain("Codex");
+    const search = screen.getByRole("textbox", { name: "搜索 Agent" });
+    fireEvent.change(search, { target: { value: "claude" } });
+    const result = screen.getByRole("menuitemradio", { name: /Claude Code/ });
+    expect(result.getAttribute("aria-checked")).toBe("false");
+    expect(result.hasAttribute("data-active")).toBe(false);
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onPick).not.toHaveBeenCalled();
+    fireEvent.pointerMove(result, { pointerType: lastInput });
+    expect(result.hasAttribute("data-active")).toBe(false);
+    if (lastInput === "touch") fireEvent.keyDown(search, { key: "ArrowDown" });
+    else fireEvent.pointerMove(result, { pointerType: "mouse" });
+    expect(result.getAttribute("data-active")).toBe("true");
+    fireEvent.keyDown(search, { key: "Enter" });
+    expect(onPick.mock.calls[0]?.[0]?.id).toBe("claude");
+  });
+
   it("supports search filtering, keyboard navigation skipping disabled rows, and staged Escape", () => {
     const onPick = vi.fn();
     render(<Harness onPick={onPick} />);
@@ -216,6 +248,7 @@ describe("<ExecChip> & AgentPickerPopover", () => {
 
     // ArrowDown moves highlight from Codex (0) to Claude Code (1), Enter selects it
     fireEvent.keyDown(search, { key: "ArrowDown" });
+    expect(document.querySelector('.ap-row[data-active="true"]')?.textContent).toContain("Claude Code");
     fireEvent.keyDown(search, { key: "Enter" });
     expect(onPick).toHaveBeenCalledTimes(1);
     expect(onPick.mock.calls[0]?.[0]?.id).toBe("claude");

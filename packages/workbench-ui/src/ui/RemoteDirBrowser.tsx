@@ -1,5 +1,6 @@
 // Visual remote Host directory browser backed by `client.listDirectories` (`GET /api/host/fs/list`).
 // Used on Phone, Tablet, Web/H5, and remote Host targets whenever native `platform.pickFolder` is absent.
+import { SurfacePending } from "./SurfacePending.tsx";
 import "../workbench/creation-dialogs.css";
 import type { HostClient } from "@ramulus/client";
 import type { HostDirectoryListing } from "@ramulus/core";
@@ -154,7 +155,7 @@ export function RemoteDirBrowser({
           </button>
         </div>
       ) : loading && !listing ? (
-        <div className="rdir-empty">{t("dir.loading")}</div>
+        <SurfacePending variant="sidebar" labelKey="dir.loading" />
       ) : listing && listing.entries.length === 0 ? (
         <div className="rdir-empty">{t("dir.empty")}</div>
       ) : (

@@ -1371,13 +1371,19 @@ describe("M0/M1/M2 Worktree, Recursive Orchestration, Graph & AgentAccess securi
     const { host, app, adapter, client, workspaceId } = await setupHostWithGitRepo();
 
     // 1. Create coordinator parent with explicit model, effort, fast, and authBindingOverride
+    const credential = host.vault.create({
+      label: "Coordinator",
+      kind: "api_key",
+      provider: "openai",
+      secrets: { apiKey: "fixture-coordinator" },
+    });
     const parentRes = await client.command("agent.create", {
       workspaceId,
       executor: "fake",
       model: "gpt-6.2-sol",
       effort: "xhigh",
       fast: true,
-      authBindingOverride: { kind: "host_credential", credentialId: "cred-test" },
+      authBindingOverride: { kind: "host_credential", credentialId: credential.id },
       permissionMode: "full",
       parentId: null,
       text: "Coordinate inheritance test",
@@ -1388,6 +1394,7 @@ describe("M0/M1/M2 Worktree, Recursive Orchestration, Graph & AgentAccess securi
     expect(parentRes.status).toBe("accepted");
     const parentId = parentRes.result!.agentId!;
     const parentSession = await adapter.waitForSend(1);
+    expect(parentSession.options.env?.OPENAI_API_KEY).toBe("fixture-coordinator");
 
     // 2. GET /api/context with Ramulus-Agent token returns active executor/model/effort/fast/profile/suite
     const parentToken = host.agentAccess.issueSessionToken(parentId)!;
@@ -1522,7 +1529,7 @@ describe("M0/M1/M2 Worktree, Recursive Orchestration, Graph & AgentAccess securi
       model: "gpt-6.2-sol",
       effort: "xhigh",
       fast: true,
-      authBindingOverride: { kind: "host_credential", credentialId: "cred-test" },
+      authBindingOverride: { kind: "host_credential", credentialId: credential.id },
     });
 
     const childCreateRes = await client.command("agent.create", {
@@ -1540,7 +1547,7 @@ describe("M0/M1/M2 Worktree, Recursive Orchestration, Graph & AgentAccess securi
       model: "gpt-6.2-sol",
       effort: "xhigh",
       fast: true,
-      authBindingOverride: { kind: "host_credential", credentialId: "cred-test" },
+      authBindingOverride: { kind: "host_credential", credentialId: credential.id },
     });
 
     // 6. Non-cascade stop (Workbench Stop button path): while stop is in-flight AND once interrupted,

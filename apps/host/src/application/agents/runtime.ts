@@ -103,6 +103,7 @@ import {
 import type { Executors } from "./executors.ts";
 import { type ExecuteAgentForkResult, executeAgentFork, type ForkRequest } from "./fork.ts";
 import { formatInterruptedPriorTurnsEnvelope, selectPriorInterruptedTurns } from "./interrupted-carry.ts";
+import { importedPermission } from "./launch-permission.ts";
 import { type DelegationUpdates, delegationMessage, delegationPrompt } from "./parent-wake.ts";
 import { expireMessageQuestions, resolveQuestion, sameQuestionSession } from "./questions.ts";
 
@@ -804,6 +805,10 @@ export class AgentRuntime {
     return verify;
   }
 
+  activeTurnId(agentId: string) {
+    return this.runs.get(agentId)?.turn?.turn.id;
+  }
+
   hasActiveTurn(agentId: string): boolean {
     return Boolean(this.runs.get(agentId)?.turn);
   }
@@ -1191,6 +1196,19 @@ export class AgentRuntime {
     return `All accounts in pool "${poolName}" are currently unavailable or cooling down.`;
   }
 
+  previewPoolMember(agent: Agent, poolId: string, memberId?: string) {
+    const pools = this.agentHooks?.accountPools;
+    const pool = pools?.get(poolId);
+    if (!pools || !pool || pool.executor !== agent.executor) return null;
+    const excluded = memberId ? pool.members.filter((m) => m.id !== memberId).map((m) => m.id) : [];
+    return pools.selectMember(poolId, {
+      currentLease: agent.poolLease,
+      excludeMemberIds: excluded,
+      activeLeaseCounts: this.activePoolLeaseCounts(poolId, agent.id),
+      now: this.now(),
+    });
+  }
+
   private activePoolLeaseCounts(poolId: string, excludeAgentId: string): Map<string, number> {
     const counts = new Map<string, number>();
     for (const [id, run] of this.runs) {
@@ -1209,13 +1227,14 @@ export class AgentRuntime {
   private resolvePoolLeaseBeforeTurn(agentId: string, active: ActiveTurn): void {
     const pools = this.agentHooks?.accountPools;
     const poolId = this.agentHooks?.effectivePoolIdForAgent?.(this.agent(agentId));
-    if (!pools || !poolId) {
+    if (!poolId) {
       active.poolId = null;
       active.poolMemberId = null;
       active.poolMemberLabel = null;
       return;
     }
 
+    if (!pools) throw new AgentFailure("auth_required", "Account pool support is unavailable", false);
     const currentAgent = this.agent(agentId);
     const activeCounts = this.activePoolLeaseCounts(poolId, agentId);
     const selection = pools.selectMember(poolId, {
@@ -1224,12 +1243,8 @@ export class AgentRuntime {
       activeLeaseCounts: activeCounts,
       now: this.now(),
     });
-    if (!selection) {
-      active.poolId = null;
-      active.poolMemberId = null;
-      active.poolMemberLabel = null;
-      return;
-    }
+    if (!selection || selection.pool.executor !== currentAgent.executor)
+      throw new AgentFailure("auth_required", "The bound account pool is unavailable", false);
     if (selection.kind === "exhausted") {
       const msg = this.formatPoolExhaustedMessage(
         selection.pool.name,
@@ -4968,12 +4983,7 @@ export class AgentRuntime {
 
     const now = this.now();
     const agentId = newId("a");
-    const resolvedMode =
-      permissionMode && info.capabilities.permissionModes.includes(permissionMode)
-        ? permissionMode
-        : info.capabilities.permissionModes.includes("auto")
-          ? "auto"
-          : (info.capabilities.permissionModes[0] ?? "ask");
+    const resolvedMode = importedPermission(info, permissionMode);
     const importedNativeTitle = sanitizeNativeTitle(title) ?? sanitizeNativeTitle(historyPageTitle);
     const fallbackHistoryTitle = history[0]?.userText
       ? stripInjectedPromptEnvelopes(history[0].userText).replace(/\s+/gu, " ").trim().slice(0, 60)

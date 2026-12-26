@@ -21,6 +21,8 @@ export interface TabInfo {
   dirty?: boolean;
   /** Optional tab-specific context menu items (shown before shared tab actions). */
   menu?: (api: ShellApi, paneId: string) => MenuItem[];
+  /** A selected tab may double as the menu for its visible panel. */
+  activeMenu?: { label?: ReactNode; open: (anchor: HTMLElement) => void };
   /** Optional double-click handler on the tab label (e.g. rename terminal). */
   onDoubleClick?: (api: ShellApi) => void;
 }

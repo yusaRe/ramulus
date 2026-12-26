@@ -6,11 +6,12 @@
 //! may run on a Tokio worker or keep Tokio's blocking pool alive on shutdown.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
-use std::time::Duration;
+use std::sync::{mpsc, Arc, OnceLock};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Result};
 use objc2::rc::autoreleasepool;
+use screencapturekit::error::SCStreamErrorCode;
 use tokio::sync::{oneshot, Notify};
 
 use crate::capture::NativeCaptureGate;
@@ -24,16 +25,51 @@ pub(super) const START_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) struct StartSignal {
     cancelled: AtomicBool,
     interrupted: Notify,
+    connection_lost: OnceLock<Instant>,
+    terminal: AtomicBool,
 }
 
 impl StartSignal {
-    pub(super) fn interrupt(&self) {
+    pub(super) fn interrupt(&self, code: Option<SCStreamErrorCode>) {
+        if matches!(code, Some(SCStreamErrorCode::FailedApplicationConnectionInterrupted)) {
+            self.connection_lost.get_or_init(Instant::now);
+        } else {
+            // Includes user stop, permission denial, a vanished target and unknown errors.
+            self.terminal.store(true, Ordering::Release);
+        }
         self.cancelled.store(true, Ordering::Release);
         self.interrupted.notify_one();
     }
 
     pub(super) fn cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+/// Carry the budget across replacement streams. A start that succeeds and immediately
+/// loses its connection must consume an attempt too.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Recovery {
+    attempts: usize,
+    last_attempt: Option<Instant>,
+}
+
+impl Recovery {
+    fn due(&self, signal: &StartSignal, now: Instant) -> bool {
+        let Some(&lost) = signal.connection_lost.get() else {
+            return false;
+        };
+        let Some(&delay) = [250, 1_000, 4_000].get(self.attempts) else {
+            return false;
+        };
+        !signal.terminal.load(Ordering::Acquire)
+            && now.saturating_duration_since(self.last_attempt.unwrap_or(lost).max(lost))
+                >= Duration::from_millis(delay)
+    }
+
+    pub(super) fn begin(&mut self) {
+        self.attempts += 1;
+        self.last_attempt = Some(Instant::now());
     }
 }
 
@@ -46,6 +82,18 @@ pub(super) struct Owner {
 }
 
 impl Owner {
+    pub(super) fn interrupted(&self) -> bool {
+        self.signal.cancelled()
+    }
+
+    pub(super) fn signal_terminated(&self) -> bool {
+        self.signal.terminal.load(Ordering::Acquire)
+    }
+
+    pub(super) fn recovery_due(&self, recovery: &Recovery) -> bool {
+        recovery.due(&self.signal, Instant::now())
+    }
+
     fn release(&mut self) {
         self.signal.cancelled.store(true, Ordering::Release);
         self.adopt.take();
@@ -141,6 +189,32 @@ mod tests {
     // Blocking fakes have their own wall-clock watchdog independent of Tokio.
     const WATCHDOG: Duration = Duration::from_secs(4);
 
+    #[test]
+    fn recovery_only_retries_transient_disconnects_with_a_bounded_backoff() {
+        let signal = StartSignal::default();
+        let mut recovery = Recovery::default();
+        let later = Instant::now() + Duration::from_secs(30);
+        assert!(!recovery.due(&signal, later));
+        signal.interrupt(Some(SCStreamErrorCode::FailedApplicationConnectionInterrupted));
+        for delay in [250, 1_000, 4_000] {
+            let start = recovery.last_attempt.unwrap_or(*signal.connection_lost.get().unwrap());
+            assert!(!recovery.due(&signal, start + Duration::from_millis(delay - 1)));
+            assert!(recovery.due(&signal, start + Duration::from_millis(delay)));
+            recovery.begin();
+        }
+        assert!(!recovery.due(&signal, later));
+        for code in [
+            Some(SCStreamErrorCode::UserStopped),
+            Some(SCStreamErrorCode::UserDeclined),
+            None,
+        ] {
+            let signal = StartSignal::default();
+            signal.interrupt(code);
+            signal.interrupt(Some(SCStreamErrorCode::FailedApplicationConnectionInterrupted));
+            assert!(!Recovery::default().due(&signal, later));
+        }
+    }
+
     async fn wait_for_slot(gates: &'static [NativeCaptureGate]) {
         timeout(WATCHDOG, async {
             while gates[0].try_acquire().is_err() {
@@ -218,7 +292,7 @@ mod tests {
             ));
             let signal = entered.await.unwrap();
             if interrupt {
-                signal.interrupt();
+                signal.interrupt(None);
                 let result = timeout(Duration::from_secs(2), launch).await.unwrap().unwrap();
                 assert!(result.is_err_and(|e| e.to_string().contains("interrupted")));
             } else {

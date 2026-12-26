@@ -101,11 +101,8 @@
   flex: none;
 }
 .new-composer-tray .new-orch-aux {
-  flex: 0 0 auto;
-  min-width: 0;
-}
-.new-composer-tray .new-orch-aux.is-active {
   flex: 0 1 auto;
+  min-width: 0;
 }
 .new-composer-tray .new-orch-aux.is-peer {
   flex: 0 0 auto;
@@ -135,6 +132,13 @@
   box-shadow: none;
   background: color-mix(in oklab, var(--brand-accent) 12%, transparent);
   border-color: color-mix(in oklab, var(--brand-accent) 26%, transparent);
+}
+.new-tray-row .tray-lbl-branch {
+  max-width: 72px;
+}
+.dock:has(.send[aria-busy="true"]) + .new-composer-tray .new-target-wt.is-active {
+  opacity: 1;
+  cursor: progress;
 }
 @media (hover: hover) and (pointer: fine) {
   .new-composer-tray .new-target-wt:hover:not(:disabled):not(.is-active),
@@ -189,8 +193,7 @@
   .new-tray-row .new-orch-chip .orch-chip-v {
     max-width: 84px;
   }
-  .new-tray-row .new-target-wt .tray-lbl-short,
-  .new-tray-row .new-target-wt .tray-lbl-branch {
+  .new-tray-row .new-target-wt .tray-lbl-short {
     max-width: 72px;
   }
 }

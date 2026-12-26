@@ -4,13 +4,20 @@
   --settings-card: var(--glass-composer);
   --settings-label: var(--draft-label, var(--secondary));
   --settings-edge: inset 0 1px 0 var(--stage-rim), var(--elevation-raised);
-  animation: fade var(--motion-surface) var(--ease-standard);
+  /* Keep the frame visible when the navigation takes over from SettingsPending. */
+  @media (prefers-reduced-motion: no-preference) {
+    transition: opacity var(--motion-surface) var(--ease-standard);
+    @starting-style {
+      opacity: 0.82;
+    }
+  }
 }
-/* Prevent occluded/background tabs from pausing the one-shot entrance fade at opacity 0. */
-:root:is([data-page-hidden="true"], [data-window-inactive="true"]) .set-veil,
-:root:is([data-page-hidden="true"], [data-window-inactive="true"])
-  :is(.set-sheet, .set-sheet-backdrop):not([data-state="closing"]) {
+/* The first docked page continues the skeleton already in the opening frame. */
+.set-veil[data-seat="dock"] .set-page[data-initial] .surface-pending {
   animation: none;
+}
+:root:is([data-page-hidden="true"], [data-window-inactive="true"]) :is(.set-veil, .set-sheet, .set-sheet-backdrop) {
+  transition: none;
 }
 .set-veil > * {
   pointer-events: auto;
@@ -301,17 +308,6 @@
 .set-nav .row:active {
   background: var(--hover-strong);
 }
-.set-stage {
-  grid-column: 2;
-  grid-row: 2;
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  padding: 0 calc(8px + var(--sar)) calc(8px + var(--inset-bottom, max(var(--sab-eff), var(--kb-inset, 0px)))) 0;
-  background: transparent;
-  position: relative;
-}
 .set-stage > .set-sheet {
   top: 1px;
   right: calc(9px + var(--sar));
@@ -345,32 +341,6 @@
 .app[data-compact="true"] .set-veil {
   grid-column: 1 / -1;
   grid-template-rows: calc(46px + var(--sat)) minmax(0, 1fr);
-}
-.set-main {
-  flex: 1;
-  overflow: auto;
-  min-width: 0;
-  min-height: 0;
-  background: var(--pane-fill, var(--stage-fill));
-  border: 1px solid var(--stage-border);
-  border-radius: var(--radius-menu);
-  box-shadow: var(--stage-shadow);
-  container-type: inline-size;
-  container-name: settings;
-}
-@media (hover: hover) and (pointer: fine) {
-  .set-main {
-    scrollbar-gutter: stable;
-  }
-}
-.set-page {
-  max-width: 852px;
-  margin: 0 auto;
-  padding: 28px 36px 64px;
-  box-sizing: border-box;
-  min-height: 100%;
-  display: flex;
-  flex-direction: column;
 }
 .set-page > .rm-ka-stack {
   flex: 1 1 auto;
@@ -1305,7 +1275,10 @@ button.set-row.hit:focus-visible {
   z-index: 7;
   border-radius: calc(var(--radius-menu) - 1px);
   background: color-mix(in oklab, var(--text) 7%, transparent);
-  animation: fade var(--motion-feedback) var(--ease-standard);
+  transition: opacity var(--motion-feedback) var(--ease-standard);
+  @starting-style {
+    opacity: 0;
+  }
 }
 :root[data-appearance="dark"] .set-sheet-backdrop {
   background: color-mix(in oklab, var(--inset) 48%, transparent);
@@ -1411,7 +1384,13 @@ button.set-row.hit:focus-visible {
   contain: layout style;
   z-index: 8;
   outline: none;
-  animation: sheet-in var(--motion-overlay, 220ms) var(--ease-expo, ease-out);
+  transition:
+    transform var(--motion-overlay) var(--ease-expo),
+    opacity var(--motion-overlay) var(--ease-expo);
+  @starting-style {
+    opacity: 0.84;
+    transform: translateX(24px);
+  }
 }
 .set-sheet.wide {
   --set-sheet-w: 520px;
@@ -2451,11 +2430,6 @@ button.set-row.hit:focus-visible {
 }
 .app[data-compact="true"][data-lights="on"] .set-veil[data-seat="push"] .set-root-in {
   padding-top: calc(var(--set-hd-h, 50px) + var(--sat-eff) + 4px);
-}
-@container settings (max-width: 640px) {
-  .set-page {
-    padding: 26px 24px 64px;
-  }
 }
 @container setveil (max-width: 420px) {
   .set-root-in {

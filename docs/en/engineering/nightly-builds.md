@@ -23,7 +23,7 @@ flowchart TD
 
 ### Singapore schedule
 
-Check every eight hours at **03:23, 11:23 and 19:23 SGT**. GitHub Actions uses the UTC expression `23 3,11,19 * * *`. Pin the upstream revision for each run and keep UTC timestamps in build records.
+Check once per eight-hour window starting at **03:23, 11:23 and 19:23 SGT**. GitHub Actions keeps the UTC schedule `23 3,11,19 * * *` and adds `7 6,14,22 * * *` and `47 0,8,16 * * *` to cover delays. Only the earliest scheduled run created in each window can select work. Pin its upstream revision and keep UTC timestamps in build records.
 
 [GitHub Actions schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule) can slip or be missed. The 14-day report tracks scheduling delay, regression, packaging and public checks separately. It measures punctuality at 08:00, 16:00 and midnight the following day in Singapore. The [watchdog](nightly-recovery.md#scheduled-checks) checks for missing results at 12:53, 20:53 and 04:53 the following day.
 
@@ -33,7 +33,7 @@ Each scheduled run can trigger packaging after a full pass. [PR checks](../../..
 
 An unchanged verified revision normally needs only the audits. If the build history confirms that the scheduled regression never triggered packaging, the next slot runs a full regression again. Existing builds keep their own recovery path. An unavailable history is insufficient evidence to repeat a delivery.
 
-For scheduled full runs the gate records `Record independent Nightly iOS verification`. The [Nightly iOS workflow](../../../.github/workflows/nightly-ios.yml) checks the same source SHA and mobile bundle in parallel with packaging. It has read-only access and no signing credentials. No iOS package ships through Nightly. A Simulator failure remains visible in its own workflow. A manual regression still needs the inline iOS checks to qualify for packaging.
+For scheduled full runs the gate records `Record independent Nightly iOS verification`. The [Nightly iOS workflow](../../../.github/workflows/nightly-ios.yml) checks the same source SHA and mobile bundle in parallel with packaging. Before requesting a Simulator runner, an automatic check gives the matching Apple silicon Desktop job up to four minutes to acquire a runner. It proceeds immediately on assignment, a terminal result or an unavailable queue. Manual checks skip this wait. The workflow has read-only access and no signing credentials. No iOS package ships through Nightly. A Simulator failure remains visible in its own workflow. A manual regression still needs the inline iOS checks to qualify for packaging.
 
 If both hosted Mac pools are unavailable, use the [maintainer Mac fallback](verification.md#maintainer-mac-fallback). A separate Nightly iOS dispatch can reuse an eligible run while its bundle is available. It cannot satisfy a failed inline check or authorize packaging.
 
@@ -58,7 +58,7 @@ The [planner](../../../scripts/ci/nightly-plan.mjs) can select dependency audits
 3. **Share packaging.** Extract platform builds, native smoke tests, signature checks and checksum generation into `package.yml`, callable only through `workflow_call`. Callers supply the verified commit, version, app identity, target matrix and signing policy. Rebuild from the pinned source so jobs with signing access never execute files uploaded by regression jobs. Scope permissions to each job. Callers own distribution and draft creation.
 4. **Retry independently.** Record separate run links, the commit and the failing stage for regression and packaging. A packaging retry can reference the original regression run even when the main branch has no new commits. Repeat full regression if the evidence has expired. A packaging failure leaves the regression result intact and does not block an official release.
 
-Before reserving a version, automatic Nightly packaging checks whether a full release is waiting for a macOS runner. If so, it checks again every 20 seconds for up to two minutes. It proceeds when the queue clears, the wait expires or the queue cannot be read. Manual builds go straight to reservation. This check never cancels a run.
+Before reserving a version, automatic Nightly packaging checks both queued and running full, Host-only and mobile release workflows for unassigned hosted macOS jobs. If so, it checks again every 20 seconds for up to two minutes. It proceeds when the queue clears, the wait expires or the queue cannot be read. Manual builds go straight to reservation. This check never cancels a run. Automatic cleanup of older builds requires successful distribution and a successful public check. When main advances during a failed build, the alert identifies the new tip and explains why the old source cannot retry automatically.
 
 Nightly uses the same macOS Computer driver profile as [Stable and Beta](releases.md#release-scopes). Compare the build time and unsigned driver size in the job summaries separately for arm64 and x64, taking the Rust cache result into account.
 

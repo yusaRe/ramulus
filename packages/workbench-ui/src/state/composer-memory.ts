@@ -3,6 +3,7 @@
 // Settings › General, Settings › Agents, and Host cross-device preferences sync.
 import {
   type ExecutorInfo,
+  forgetExecutorSelections,
   type ModelOption,
   matchCatalogEffort,
   preferredModelSelection,
@@ -627,37 +628,7 @@ export function forgetExecutorComposerMemory(
 ): ComposerMemoryPrefs {
   const rawExec = rawExecutorKey(executorId);
   if (!rawExec) return prefs;
-  const nextByExecutor = { ...prefs.byExecutor };
-  delete nextByExecutor[rawExec];
-  const prefix = `${rawExec}${MODEL_KEY_SEP}`;
-  const nextByModel: Record<string, ModelTierMemory> = {};
-  for (const [k, v] of Object.entries(prefs.byModel)) {
-    if (!k.startsWith(prefix)) nextByModel[k] = v;
-  }
-  const nextByWorkspace: Record<string, WorkspaceComposerMemory> = {};
-  for (const [wsId, entry] of Object.entries(prefs.byWorkspace)) {
-    let wsByExec = entry.byExecutor;
-    if (wsByExec && rawExec in wsByExec) {
-      const trimmed = { ...wsByExec };
-      delete trimmed[rawExec];
-      wsByExec = Object.keys(trimmed).length > 0 ? trimmed : undefined;
-    }
-    const nextExec = entry.executor === rawExec ? null : entry.executor;
-    if (nextExec || wsByExec) {
-      nextByWorkspace[wsId] = {
-        executor: nextExec,
-        ...(wsByExec ? { byExecutor: wsByExec } : {}),
-        updatedAt: entry.updatedAt,
-      };
-    }
-  }
-  return {
-    ...prefs,
-    lastExecutor: prefs.lastExecutor === rawExec ? null : prefs.lastExecutor,
-    byExecutor: nextByExecutor,
-    byModel: nextByModel,
-    byWorkspace: nextByWorkspace,
-  };
+  return { ...prefs, ...forgetExecutorSelections(prefs, rawExec) };
 }
 
 /** Clears all learned memory (lastExecutor, byExecutor, byModel, byWorkspace) while preserving policy settings. */

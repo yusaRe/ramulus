@@ -1,0 +1,55 @@
+.device-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-stack :is(p, h3) {
+  margin: 0;
+}
+.device-stack .input {
+  min-width: 0;
+  max-width: 100%;
+}
+.device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.device-row > * {
+  min-width: 0;
+  max-width: 100%;
+}
+.device-row + .device-row {
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-2);
+}
+.device-code {
+  font-size: var(--text-heading);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.18em;
+  align-self: center;
+}
+.device-section {
+  max-width: 48rem;
+}
+.device-section .wiz-sec {
+  margin-block: var(--space-3);
+}
+.device-row .device-value {
+  flex: 1 1 12rem;
+}
+.device-row .btn {
+  white-space: normal;
+  height: auto;
+}
+@media (pointer: coarse) {
+  .device-stack .btn {
+    min-height: 40px;
+  }
+}

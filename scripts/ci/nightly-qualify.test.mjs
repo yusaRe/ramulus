@@ -9,8 +9,9 @@ import {
   runNightlyAlert,
   syncNightlyIssue,
 } from "./nightly-alert.mjs";
-import { yieldToRelease } from "./nightly-capacity.mjs";
-import { selectNightlyPlan } from "./nightly-plan.mjs";
+import { yieldToDesktop, yieldToRelease } from "./nightly-capacity.mjs";
+import { verifyNightlyGate } from "./nightly-gate.mjs";
+import { confirmScheduledOwner, formatNightlyPlanSummary, scheduledOwner, selectNightlyPlan } from "./nightly-plan.mjs";
 import {
   buildAttemptEvidence,
   findLastSuccessfulNightlySha,
@@ -31,13 +32,14 @@ const now = Date.parse("2026-12-20T00:00:00Z");
 const workflow = { id: 11, path: ".github/workflows/nightly.yml" };
 const buildWorkflow = { id: 22, path: ".github/workflows/nightly-build.yml" };
 
-test("automatic packaging waits only for queued official macOS jobs and resumes as soon as assigned", async () => {
+test("automatic packaging sees both queued and running releases, including the native Host and iOS jobs", async () => {
   const full = { id: 4, head_branch: "main", display_title: "Release · full · stable · v1.2.3" };
   const queued = { status: "queued", runner_id: 0, labels: ["macos-15-intel"] };
-  async function elapsed(runs, jobs) {
+  async function elapsed(runs, jobs, workflow = "release.yml", status = "in_progress") {
     let time = 0;
     const api = (path) => {
-      if (path.startsWith("actions/workflows/release.yml/runs?status=in_progress")) return { workflow_runs: runs };
+      if (path === `actions/workflows/${workflow}/runs?status=${status}&per_page=20`) return { workflow_runs: runs };
+      if (path.startsWith("actions/workflows/")) return { workflow_runs: [] };
       if (path.startsWith("actions/runs/4/jobs?")) return { jobs: jobs(time) };
       throw new Error("unexpected endpoint");
     };
@@ -49,16 +51,95 @@ test("automatic packaging waits only for queued official macOS jobs and resumes 
     return time;
   }
   assert.equal(await elapsed([], () => [queued]), 0);
-  for (const scope of ["host-npm", "rehearsal"]) {
-    assert.equal(await elapsed([{ ...full, display_title: `Release · ${scope} · stable` }], () => [queued]), 0);
-  }
+  assert.equal(await elapsed([{ ...full, display_title: "Release · rehearsal · stable" }], () => [queued]), 0);
+  assert.equal(await elapsed([{ ...full, head_branch: "topic" }], () => [queued]), 0);
   assert.equal(await elapsed([full], () => [{ ...queued, labels: ["ubuntu-24.04"] }]), 0);
   assert.equal(await elapsed([full], () => [{ ...queued, status: "in_progress" }]), 0);
-  assert.equal(await elapsed([full], (time) => [{ ...queued, runner_id: time ? 12 : 0 }]), 20_000);
+  const assignedNextPoll = (time) => [{ ...queued, runner_id: time ? 12 : 0 }];
+  assert.equal(await elapsed([full], assignedNextPoll), 20_000);
+  assert.equal(await elapsed([full], assignedNextPoll, "release.yml", "queued"), 20_000);
+  assert.equal(await elapsed([{ ...full, display_title: "Release · host-npm · stable" }], assignedNextPoll), 20_000);
+  assert.equal(
+    await elapsed([{ ...full, display_title: "Release Mobile" }], assignedNextPoll, "release-mobile.yml", "queued"),
+    20_000,
+  );
   assert.equal(await elapsed([{ ...full, head_branch: "release/1.2" }], () => [queued]), 120_000);
   await yieldToRelease(() => {
     throw new Error("API unavailable");
   });
+});
+
+test("the independent Simulator gives the exact Desktop matrix a bounded head start", async () => {
+  const run = { id: 8, status: "queued", display_title: "Nightly Build regression 1234.2" };
+  const desktop = { name: "package / Desktop (mac-arm64)", status: "queued", runner_id: 0 };
+  async function elapsed(history, jobs) {
+    let time = 0;
+    const reads = [];
+    const api = (path) => {
+      reads.push(path);
+      if (path === "actions/workflows/nightly-build.yml/runs?event=workflow_run&branch=main&per_page=20")
+        return { workflow_runs: history(time) };
+      if (path === "actions/runs/8/jobs?per_page=100") return { jobs: jobs(time) };
+      throw new Error("unexpected request");
+    };
+    await yieldToDesktop(
+      api,
+      regressionId,
+      attempt,
+      (ms) => (time += ms),
+      () => time,
+    );
+    assert.ok(reads.every((p) => p.includes("nightly-build.yml") || p.includes("/8/jobs")));
+    return time;
+  }
+  const earlier = { ...run, id: 7, display_title: "Nightly Build regression 1234.1" };
+  assert.equal(
+    await elapsed(
+      (time) => (time ? [earlier, run] : [earlier]),
+      (time) =>
+        time < 40_000
+          ? [{ ...desktop, name: "package / Host (darwin-arm64)", runner_id: 12 }]
+          : [{ ...desktop, runner_id: time >= 60_000 ? 13 : 0 }],
+    ),
+    60_000,
+  );
+  assert.equal(
+    await elapsed(
+      () => [run],
+      () => [desktop],
+    ),
+    240_000,
+  );
+  assert.equal(
+    await elapsed(
+      () => [earlier],
+      () => [],
+    ),
+    240_000,
+  );
+  assert.equal(
+    await elapsed(
+      () => [run],
+      () => [{ ...desktop, status: "completed" }],
+    ),
+    0,
+  );
+  assert.equal(
+    await elapsed(
+      () => [{ ...run, status: "completed" }],
+      () => [],
+    ),
+    0,
+  );
+  assert.equal(
+    await elapsed(
+      () => {
+        throw Error("unavailable");
+      },
+      () => [],
+    ),
+    0,
+  );
 });
 
 function passingJobs() {
@@ -142,6 +223,169 @@ function qualifyingApi({ run = makeRun(), jobs = passingJobs(), buildRuns = [], 
     throw new Error(`Unexpected API request: ${path}`);
   };
 }
+
+test("the first actual scheduled run owns the window even on delay, rerun or simultaneous creation", () => {
+  const current = makeRun();
+  const owner = (runs, total_count = runs.length, run = current) =>
+    scheduledOwner(
+      (path) => {
+        if (path === "actions/runs/1234") return run;
+        assert.equal(
+          decodeURIComponent(path),
+          "actions/workflows/11/runs?event=schedule&branch=main&created=2026-12-19T19:23:00Z..2026-12-20T03:22:59Z&per_page=100",
+        );
+        return { workflow_runs: runs, total_count };
+      },
+      regressionId,
+      sha,
+    );
+  const earlier = makeRun({ id: 987, created_at: "2026-12-19T19:23:00Z", head_sha: "b".repeat(40) });
+  const later = makeRun({ id: 2345, created_at: "2026-12-20T03:22:59Z" });
+  assert.equal(owner([later, current]), current.id);
+  assert.equal(owner([current, { ...current, id: 900 }]), 900);
+  for (const state of [
+    { status: "queued", conclusion: null },
+    { status: "in_progress", conclusion: null },
+    { conclusion: "failure" },
+    { conclusion: "cancelled" },
+    { run_attempt: 4 },
+  ]) {
+    assert.equal(owner([later, current, { ...earlier, ...state }]), earlier.id);
+  }
+  assert.throws(() => owner([current], 2), /Incomplete/);
+  assert.throws(() => owner([earlier]), /Incomplete/);
+  assert.throws(() => owner([current, current]), /Incomplete/);
+  for (const change of [
+    { event: "workflow_dispatch" },
+    { head_branch: "release/foo" },
+    { workflow_id: 12 },
+    { head_repository: null },
+    { created_at: "2026-12-20T03:23:00Z" },
+    { created_at: "unknown" },
+    { path: buildWorkflow.path },
+  ])
+    assert.throws(() => owner([current, { ...earlier, ...change }]), /Incomplete/);
+  assert.throws(() => owner([current], 1, { ...current, head_sha: "b".repeat(40) }), /mismatch/);
+});
+
+test("bounded reads wait for the current schedule to appear and stop on persistent gaps", async () => {
+  const delays = [];
+  const pause = (ms) => delays.push(ms);
+  const api = (path) => {
+    if (path === "actions/runs/1234") return makeRun();
+    if (!delays.length) throw Error("transient read failure");
+    const runs = delays.length === 2 ? [makeRun(), makeRun({ id: 1233 })] : [];
+    return { total_count: runs.length, workflow_runs: runs };
+  };
+  assert.equal(await confirmScheduledOwner(api, regressionId, sha, pause), 1233);
+  assert.deepEqual(delays, [5000, 15000]);
+  const failedDelays = [];
+  await assert.rejects(
+    confirmScheduledOwner(
+      () => {
+        throw Error("offline");
+      },
+      regressionId,
+      sha,
+      (ms) => failedDelays.push(ms),
+    ),
+    /offline/,
+  );
+  assert.deepEqual(failedDelays, [5000, 15000]);
+});
+
+test("a duplicate selects no checks and the gate rejects manual or partially executed duplicates", () => {
+  const plan = selectNightlyPlan({ event: "schedule", headSha: sha, owner: 1234 });
+  assert.equal(plan.mode, "duplicate");
+  assert.match(formatNightlyPlanSummary(plan), /1234/);
+  const results = Object.fromEntries(
+    "security audit_only check verify build tests smoke rust platform_windows platform_macos android ios"
+      .split(" ")
+      .map((name) => [name, "skipped"]),
+  );
+  results.plan = "success";
+  verifyNightlyGate(plan, results);
+  assert.throws(() => verifyNightlyGate({ ...plan, owner: null }, results));
+  assert.throws(() => verifyNightlyGate({ ...plan, event: "workflow_dispatch" }, results));
+  assert.throws(() => verifyNightlyGate(plan, { ...results, build: "success" }));
+  assert.throws(() => verifyNightlyGate({ ...plan, security: true }, { ...results, security: "success" }));
+  assert.equal(selectNightlyPlan({ event: "workflow_dispatch", headSha: sha, owner: 1234 }).mode, "full");
+});
+
+test("only a marked duplicate is ignored by automatic qualification and alerts, never promoted or counted as recovery", () => {
+  const jobs = [
+    { name: "Select Nightly scope", status: "completed", conclusion: "success" },
+    { name: "Dependency security audits", status: "completed", conclusion: "skipped" },
+    {
+      name: "Nightly gate",
+      status: "completed",
+      conclusion: "success",
+      steps: [{ name: "Record duplicate Nightly trigger", conclusion: "success" }],
+    },
+  ];
+  const build = makeRun({
+    id: 5555,
+    event: "workflow_run",
+    workflow_id: 22,
+    path: buildWorkflow.path,
+    display_title: "Nightly Build regression 1234.2",
+  });
+  const base = qualifyingApi({
+    jobs,
+    buildJobs: new Map([["5555.2", [{ name: "qualify", status: "completed", conclusion: "success" }]]]),
+  });
+  const api = (path) => (/^actions\/runs\/5555(\/attempts\/2)?$/.test(path) ? build : base(path));
+  const qualify = (event) =>
+    qualifyNightlyRegression({
+      api,
+      repository: repo,
+      ref: "refs/heads/main",
+      event,
+      runId: regressionId,
+      attempt,
+      now,
+    });
+  for (const event of ["workflow_run", "workflow_dispatch"]) {
+    assert.equal(qualify(event).eligible, false);
+    assert.equal(qualify(event).reason, "duplicate_schedule");
+  }
+  const unexpected = () => assert.fail("duplicate cannot retry or change an issue");
+  for (const id of [regressionId, build.id]) {
+    assert.match(
+      runNightlyAlert({
+        repo,
+        api,
+        now,
+        currentRunId: id,
+        currentAttempt: attempt,
+        recordFailure: unexpected,
+        recordRecovery: unexpected,
+        rerunFailedJobs: unexpected,
+      }),
+      /duplicate-schedule/,
+    );
+  }
+  jobs[1].conclusion = "success";
+  assert.equal(qualify("workflow_run").reason, "full_job_list_incomplete");
+  jobs[1].conclusion = "skipped";
+  jobs[2].steps = [];
+  assert.equal(qualify("workflow_run").reason, "full_job_list_incomplete");
+});
+
+test("a later no-op cannot mask a failed or unfinished owner at the deadline", () => {
+  const owner = makeRun({ conclusion: "failure" });
+  const second = makeRun({ id: 5555, created_at: "2026-12-20T01:00:00Z" });
+  const history = {
+    nightlyRuns: [second, owner],
+    nightlyJobsByRun: new Map(),
+    buildRunEvidence: { available: true, runs: [] },
+  };
+  const deadline = Date.parse("2026-12-20T04:53:00Z");
+  assert.equal(nightlyDeadlineStatus(history, deadline).reason, "regression failed");
+  owner.status = "in_progress";
+  owner.conclusion = null;
+  assert.equal(nightlyDeadlineStatus(history, deadline).state, "missed");
+});
 
 test("automatic retries are bounded to the same current source and never replay a successful distribution", () => {
   const run = { status: "completed", conclusion: "failure", run_attempt: 1, event: "workflow_run" };
@@ -245,6 +489,56 @@ test("automatic retries are bounded to the same current source and never replay 
     false,
     "after a successful distribution only the public probe can be retried",
   );
+});
+
+test("a blocked retry explains the change of main in the alert and the run summary", () => {
+  const delivery = makeRun({
+    id: 5555,
+    run_attempt: 1,
+    event: "workflow_run",
+    workflow_id: buildWorkflow.id,
+    path: buildWorkflow.path,
+    display_title: "Nightly Build regression 1234.2",
+    conclusion: "failure",
+  });
+  const tip = "b".repeat(40);
+  const api = qualifyingApi({
+    buildJobs: new Map([
+      [
+        "5555.1",
+        [
+          {
+            name: "package / Desktop (mac-arm64)",
+            status: "completed",
+            conclusion: "cancelled",
+            runner_id: 0,
+            steps: [],
+          },
+        ],
+      ],
+    ]),
+  });
+  let alert;
+  const summary = runNightlyAlert({
+    api(path) {
+      if (path === "commits/main") return { sha: tip };
+      if (path === "actions/runs/5555" || path === "actions/runs/5555/attempts/1") return delivery;
+      return api(path);
+    },
+    repo,
+    now,
+    currentRunId: delivery.id,
+    currentAttempt: 1,
+    recordFailure: (body) => {
+      alert = body;
+    },
+    recordRecovery: () => {},
+    rerunFailedJobs: () => assert.fail("a superseded source cannot retry"),
+  });
+  for (const message of [alert, summary]) {
+    assert.match(message, /Automatic retry withheld/);
+    assert.ok(message.includes(tip));
+  }
 });
 
 test("an audit-only morning recovers the previous failed public check using the original receipts", () => {
@@ -1075,7 +1369,7 @@ test("a delayed success cannot resolve the issue for a different scheduled revis
       currentRunId: regressionId,
       currentAttempt: attempt,
       api: (path) =>
-        path.includes("event=schedule&status=completed") ? { workflow_runs: latest ? [latest] : [] } : base(path),
+        path.includes("event=schedule&branch=main") ? { workflow_runs: latest ? [latest] : [] } : base(path),
       recordRecovery: () => recovered.push(latest),
       recordFailure: () => assert.fail("successful regression"),
     });

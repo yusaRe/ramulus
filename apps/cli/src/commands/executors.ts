@@ -11,10 +11,13 @@ import {
 } from "@ramulus/core";
 import { flagBool, flagList, flagStr, type ParsedArgs } from "../framework/args.ts";
 import { resolveSingleTarget } from "../framework/client.ts";
-import { CliError, EXIT_AUTH, EXIT_NOT_FOUND, EXIT_USAGE } from "../framework/envelope.ts";
+import { CliError, EXIT_AUTH, EXIT_ERROR, EXIT_NOT_FOUND, EXIT_USAGE } from "../framework/envelope.ts";
 import { listing } from "../framework/output.ts";
 import type { CommandRegistry } from "../framework/registry.ts";
+import { cliText as t } from "../i18n.ts";
 import { terminalText } from "../terminal-text.ts";
+import { checked, invalid } from "./manage.ts";
+import { registerOperatorExtensions } from "./operator-extensions.ts";
 
 const READINESS: Record<string, string> = {
   ready: "ready",
@@ -24,7 +27,10 @@ const READINESS: Record<string, string> = {
   error: "error",
 };
 
+import { registerExecutorConfig } from "./executor-config.ts";
 export function registerExecutorCommands(registry: CommandRegistry): void {
+  registerExecutorConfig(registry);
+  registerOperatorExtensions(registry);
   // ── executors (and legacy `agents` alias) ──
   const listExecutorsHandler: Parameters<CommandRegistry["register"]>[0]["handler"] = async ({ parsed, env }) => {
     const target = await resolveSingleTarget(parsed, env);
@@ -72,9 +78,26 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
     summary: "Re-probe installed Executors on Host",
     mutating: true,
     operatorOnly: true,
-    handler: async ({ parsed, env }) => {
+    handler: async ({ parsed, args, env }) => {
+      if (args.length > 1) invalid("executor");
       const target = await resolveSingleTarget(parsed, env);
       try {
+        const id = args[0];
+        if (id) {
+          const info = await target.client.refreshExecutor?.(id);
+          if (
+            !info ||
+            info.readiness.probeFailure ||
+            info.readiness.catalogFallback ||
+            info.readiness.status === "error"
+          )
+            throw new CliError({
+              exitCode: EXIT_ERROR,
+              code: "executor_refresh_failed",
+              message: t("Executor refresh failed.", "执行器刷新失败。"),
+            });
+          return { data: { refreshed: true, executor: id, status: info.readiness.status } };
+        }
         await target.client.refreshExecutors();
         return { data: { refreshed: true }, renderText: () => "Executors refreshed." };
       } finally {
@@ -86,15 +109,21 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
     registry.register({
       family: "executors",
       subcommand: swAction,
-      flags: [
-        { name: "strategy", type: "string", description: "Installation strategy" },
-        {
-          name: "yes",
-          aliases: ["confirm-external"],
-          type: "boolean",
-          description: "Confirm external software management",
-        },
-      ],
+      mutating: swAction !== "software",
+      flags:
+        swAction === "install"
+          ? [
+              { name: "strategy", type: "string", description: t("Installation strategy", "安装策略") },
+              {
+                name: "yes",
+                aliases: ["confirm-external"],
+                type: "boolean",
+                description: t("Confirm external software management", "确认使用外部安装程序"),
+              },
+            ]
+          : swAction === "upgrade"
+            ? [{ name: "when-idle", type: "boolean", description: t("Wait for idle", "空闲时更新") }]
+            : [],
       summary: `Managed Agent software action: ${swAction} (local operator only)`,
       operatorOnly: true,
       handler: async ({ parsed, args, env }) => {
@@ -107,6 +136,13 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
               code: "operator_required",
               message: "Software management requires local operator mode.",
             });
+          if (args.length > (swAction === "software" ? 0 : swAction === "install" || swAction === "upgrade" ? 2 : 1))
+            invalid("executor");
+          if (swAction === "check" && !args.length) return { data: await sw.checkAll(AbortSignal.timeout(60_000)) };
+          if (swAction === "upgrade" && !args.length) {
+            if (parsed.flags.has("when-idle")) invalid("executor");
+            return { data: await sw.updateAll(AbortSignal.timeout(60_000)) };
+          }
           if (swAction === "software") {
             const list = await sw.list();
             return {
@@ -139,10 +175,10 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
           let req: Exclude<AgentSoftwareRequest, { action: "cancel" }>;
           if (swAction === "check") req = { action: "check" };
           else {
-            const ver = args[1] ? AgentVersion.parse(args[1]) : undefined;
+            const ver = args[1] === undefined ? undefined : checked(AgentVersion, args[1]);
             if (swAction === "install") {
               const rawStrategy = flagStr(parsed, "strategy");
-              const strategy = rawStrategy ? InstallStrategy.parse(rawStrategy) : undefined;
+              const strategy = parsed.flags.has("strategy") ? checked(InstallStrategy, rawStrategy) : undefined;
               const confirmExternal = flagBool(parsed, "yes") || flagBool(parsed, "confirm-external");
               req = {
                 action: "install",
@@ -153,6 +189,7 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
             } else {
               req = {
                 action: "update",
+                ...(flagBool(parsed, "when-idle") ? { whenIdle: true } : {}),
                 ...(ver ? { version: ver } : {}),
               };
             }
@@ -175,7 +212,7 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
         throw new CliError({
           exitCode: EXIT_USAGE,
           code: "invalid_env",
-          message: `Invalid --env entry (expected KEY=VALUE): ${pair}`,
+          message: t("Expected --env KEY=VALUE.", "请使用 --env KEY=VALUE。"),
         });
       }
       out[pair.slice(0, idx).trim()] = pair.slice(idx + 1);
@@ -187,7 +224,12 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
     if (!raw?.trim()) return [];
     const trimmed = raw.trim();
     if (trimmed.startsWith("[")) {
-      const parsed = JSON.parse(trimmed) as unknown;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(trimmed);
+      } catch {
+        invalid("--args");
+      }
       if (!Array.isArray(parsed) || !parsed.every((v) => typeof v === "string")) {
         throw new CliError({
           exitCode: EXIT_USAGE,
@@ -595,12 +637,23 @@ export function registerExecutorCommands(registry: CommandRegistry): void {
         const cmdArgs = parseArgList(flagStr(parsed, "args"), flagList(parsed, "arg"));
         const envMap = parseEnvFlags(flagList(parsed, "env"));
         const result = await api.test({ command, args: cmdArgs, env: envMap });
+        if (!result.ok) {
+          throw new CliError({
+            exitCode: EXIT_ERROR,
+            code: "acp_handshake_failed",
+            message: t(
+              "ACP handshake failed. Check the command and its arguments.",
+              "ACP 握手失败，请检查命令及参数。",
+            ),
+            detail: { durationMs: result.durationMs },
+          });
+        }
         return {
-          data: result,
+          data: { ...result, stderrTail: null, error: null },
           renderText: () =>
-            result.ok
-              ? `ACP handshake succeeded (${result.agentName ?? command} ${result.version ?? ""} · v${result.protocolVersion ?? 1} · ${result.durationMs}ms)`
-              : `ACP handshake failed: ${result.error ?? "unknown error"}`,
+            terminalText(
+              `${t("ACP handshake succeeded", "ACP 握手成功")} (${result.agentName ?? command} ${result.version ?? ""} · v${result.protocolVersion ?? 1} · ${result.durationMs}ms)`,
+            ),
         };
       } finally {
         target.close();

@@ -1374,8 +1374,11 @@ describe("CompanionStream virtualizer, published progress & Outbox / silent reco
       const initialDots = document.querySelector(".companion-typing-bubble")!;
       tick(1999);
       expect(initialDots.textContent).toBe("");
+      expect(initialDots.querySelector(".shine")).toBeNull();
       tick(1);
       expect(initialDots.textContent).toBe("Thinking");
+      const highlight = initialDots.querySelector('.companion-typing-label .shine > [aria-hidden="true"]');
+      expect(highlight?.getAttribute("data-label")).toBe("Thinking");
       fireEvent.click(switchPhase);
       tick(500);
       fireEvent.click(switchPhase);
@@ -1384,6 +1387,7 @@ describe("CompanionStream virtualizer, published progress & Outbox / silent reco
       fireEvent.click(switchPhase);
       tick(800);
       expect(initialDots.textContent).toBe("Reading memory");
+      expect(highlight?.getAttribute("data-label")).toBe("Reading memory");
       expect(document.querySelector(".companion-typing-bubble")).toBe(initialDots);
       fireEvent.click(advance);
       vi.useRealTimers();
@@ -1630,6 +1634,13 @@ describe("CompanionStream virtualizer, published progress & Outbox / silent reco
     expect(composer.querySelector(".composer-editor")).not.toBeNull();
     expect(composer.querySelector(".companion-exec-chip")).not.toBeNull();
     expect(composer.querySelector(".companion-model-chip")).not.toBeNull();
+    const mention = composer.querySelector<HTMLElement>("[data-composer-mention]")!;
+    vi.spyOn(mention, "getBoundingClientRect").mockReturnValue(new DOMRect(44, 0, 44, 44));
+    vi.spyOn(mention.closest(".l")!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 180, 44));
+    fireEvent.click(composer.querySelector("[data-composer-add]")!);
+    expect(await screen.findByRole("menu")).toBeTruthy();
+    expect(document.querySelector('[data-attach-act="mention"]')).toBeNull();
+    expect(document.querySelector('[data-attach-act="tools"]')).toBeNull();
   });
 
   it("reuses Workbench ComposerEditor, ComposerTriggerPop, Exec/Model chips, and a single steer action while running", async () => {
@@ -1972,6 +1983,10 @@ describe("Companion mode UX overhaul regressions", () => {
     expect(toolEntries[0]?.locations?.[0]?.path).toBe("SOUL.md");
     expect(toolEntries[1]?.title).toBe("ramulus companion status --json");
 
+    let releasePage!: () => void;
+    const nextPage = new Promise<void>((resolve) => {
+      releasePage = resolve;
+    });
     // Mount CompanionTurnDetailView against fixture client (turn-1)
     const ctx = mountWithShell(
       () => (
@@ -2006,6 +2021,15 @@ describe("Companion mode UX overhaul regressions", () => {
         />
       ),
       "en",
+      (fixture) => {
+        const client = fixture.companion!;
+        const read = client.turnTrace.bind(client);
+        vi.spyOn(client, "turnTrace").mockImplementation(async (id, turn, options) => {
+          const page = await read(id, turn, options);
+          if (options?.offset) await nextPage;
+          return { ...page, hasMore: !options?.offset };
+        });
+      },
     );
     await waitFor(() => expect(ctx.host.getState().connection).toBe("live"));
     const streamRegion = await screen.findByRole("region", { name: "Execution trace" });
@@ -2014,6 +2038,15 @@ describe("Companion mode UX overhaul regressions", () => {
       expect(streamRegion.querySelector(".m.user")).not.toBeNull();
       expect(streamRegion.querySelector(".tool-wrap, .act-line, .m.prose")).not.toBeNull();
     });
+
+    const more = await screen.findByRole("button", { name: "Load more trace entries" });
+    fireEvent.click(more);
+    await waitFor(() => expect(more.querySelector(".loading-dots")).toBeTruthy());
+    expect(streamRegion.querySelector(".m.user")).not.toBeNull();
+    expect(document.querySelector(".surface-pending")).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh" }).querySelector(".spin")).toBeNull();
+    await act(async () => releasePage());
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Load more trace entries" })).toBeNull());
 
     // Raw JSON is off by default
     expect(screen.queryByRole("region", { name: "Raw JSON" })).toBeNull();

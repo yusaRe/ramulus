@@ -54,6 +54,7 @@ import {
   readJournal,
   readJson,
   readListenOverride,
+  requestSupervisor as request,
   rotateLogFileIfOversized,
   serviceDir,
   serviceId,
@@ -549,20 +550,6 @@ export function createLocalHostControl(
 
   // Accommodate the candidate's bounded 15s database check, idle handshake and final observation.
   const replacementReviewTimeout = 23_000;
-  async function request<T>(found: Discovery, path: string, body?: unknown, timeout = 2500): Promise<T> {
-    const response = await fetch(found.baseUrl + path, {
-      redirect: "error",
-      signal: AbortSignal.timeout(timeout),
-      headers: { authorization: `Bearer ${found.token}`, "content-type": "application/json" },
-      ...(body === undefined ? {} : { method: "POST", body: JSON.stringify(body) }),
-    });
-    const result = await response.json();
-    if (!response.ok) {
-      const message = result && typeof result === "object" && "error" in result ? result.error : null;
-      throw new Error(typeof message === "string" ? message : "Local Host service request failed");
-    }
-    return result as T;
-  }
 
   async function startSupervisor() {
     const existing = discovery();

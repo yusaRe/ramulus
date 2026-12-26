@@ -49,6 +49,8 @@ import type { CommandRegistry } from "../framework/registry.ts";
 import { selectWorkspace } from "../framework/workspace-selector.ts";
 import { cliName, cliText } from "../i18n.ts";
 import { terminalText } from "../terminal-text.ts";
+import { registerAgentConfig } from "./agent-config.ts";
+import { registerAgentDefaults } from "./agent-defaults.ts";
 import { formatSearchQualifier } from "./history.ts";
 
 interface RefParseContext {
@@ -954,6 +956,8 @@ async function waitForAssignments(client: OrchestrationHostClient, options: Wait
 }
 
 export function registerAgentOrchestrationCommands(registry: CommandRegistry): void {
+  registerAgentConfig(registry);
+  registerAgentDefaults(registry);
   // ── agent ──
   registry.register({
     family: "agent",

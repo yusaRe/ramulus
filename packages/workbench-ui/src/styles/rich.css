@@ -2580,6 +2580,15 @@ body[data-img-lightbox="gallery"] .toast-host:not([data-placement="top"]) {
   gap: 8px;
   margin-top: 6px;
 }
+.tool-output-button[aria-busy="true"] {
+  position: relative;
+  > :first-child {
+    visibility: hidden;
+  }
+  > .spin {
+    position: absolute;
+  }
+}
 .user-msg-body {
   --user-fold-max: 600px;
   min-width: 0;

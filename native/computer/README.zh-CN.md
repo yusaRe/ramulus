@@ -42,7 +42,9 @@ Host 可在同一控制连接上先发送 `cursor.configure` 通知，再发送�
 
 在 macOS 上，ScreenCaptureKit 的启动与停止由独立线程执行。最多允许四次原生启动同时等待，与截图采集分开限流。调用方最多等待五秒。超时的工作线程在实际退出前继续占用名额。迟到的流会被丢弃并停止。只有采集源确认停止后，关闭操作才返回成功。
 
-在 macOS 上，目标帧率为 60 FPS 及以上的流会保持 ScreenCaptureKit 按源帧率采集，并在编码前做帧节奏控制；实时流支持按需提高采集帧率。采集沿用当前显示模式，不切换显示器布局或刷新率。
+启动后，若 ScreenCaptureKit 报告应用连接中断，仍有查看器订阅的采集源会逐次延长等待时间，在原目标上最多重试三次。每次都重新核实窗口所属进程、采集权限和隐私遮罩。用户主动停止、拒绝授权和其他错误不会触发自动重试。
+
+在 macOS 上，目标帧率为 60 FPS 及以上的流会保持 ScreenCaptureKit 按源帧率采集，并在编码前做帧节奏控制。实时流支持按需提高采集帧率。临时降低帧率时，Host 可通过 `dynamicSmooth120` 保持高刷新率下的 H.264 分辨率上限，避免重建编码器。采集沿用当前显示模式，不切换显示器布局或刷新率。
 
 在 macOS 14 及以上版本中，所需的 ScreenCaptureKit 接口可用时，`daemon.hello` 会声明 `capabilities.targetedRecording`。使用 `start_recording` 定向录制 MP4 时，传入 `record_video: true` 和 `video_options`，后者包含 `target`（`{kind: "display", display_id}` 或 `{kind: "window", window_id, pid}`）、`fps`（30、60、120）、`codec`（`h264`、`hevc`）和 `quality`（`standard`、`high`）。ScreenCaptureKit 按所选画面的实际像素分辨率采集，AVAssetWriter 保留源时间戳和结尾静止时长。该模式生成无声 MP4 和清单，不记录全桌面鼠标日志或逐次操作轨迹。目标或编码器不可用时请求会失败。省略 `video_options` 时仍使用原有轨迹记录器，在 macOS 15 及以上版本中还可同时录制默认显示器。
 

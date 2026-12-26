@@ -96,7 +96,8 @@
     width: 24%;
     height: 1.5px;
     background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--goal-ink) 58%, transparent), transparent);
-    animation: goal-sweep calc(2.2 * var(--motion-activity)) linear infinite;
+    opacity: 0;
+    animation: goal-sweep calc(2.2 * var(--motion-activity)) linear 2;
   }
 }
 

@@ -1593,7 +1593,8 @@ code {
     border-color: transparent;
   }
 }
-.btn.ghost {
+.btn.ghost,
+.btn.page-load:has(> .loading-dots) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -1646,6 +1647,18 @@ code {
 .btn:disabled,
 .btn[aria-disabled="true"] {
   opacity: 0.5;
+}
+/* Pagination stays the same size even while the localized label is hidden. */
+.btn.page-load[aria-busy="true"] {
+  position: relative;
+  opacity: 1;
+  cursor: wait;
+}
+.btn.page-load:has(> .loading-dots) > :not(.loading-dots) {
+  visibility: hidden;
+}
+.btn.page-load > .loading-dots {
+  position: absolute;
 }
 .btn.pending {
   pointer-events: none;
@@ -2996,8 +3009,10 @@ select.input.sm {
     inset: 0;
     pointer-events: none;
     user-select: none;
+    /* Keep the duplicate glyphs outside the clip once the highlight settles. */
+    transform: translateX(-100%);
     mask-image: linear-gradient(105deg, transparent 15%, black 46% 54%, transparent 85%);
-    animation: shimmer calc(2 * var(--motion-activity)) linear infinite;
+    animation: shimmer calc(2 * var(--motion-activity)) linear 2;
   }
   .shine > [data-label]::before {
     content: attr(data-label);
@@ -3005,7 +3020,7 @@ select.input.sm {
     overflow: hidden;
     text-overflow: ellipsis;
     color: color-mix(in oklab, var(--text) 80%, var(--status-running));
-    animation: shimmer calc(2 * var(--motion-activity)) linear infinite reverse;
+    animation: shimmer calc(2 * var(--motion-activity)) linear 2 reverse;
   }
 }
 
@@ -3771,6 +3786,10 @@ fieldset {
   padding: 0 12px 0 14px;
   border-color: color-mix(in oklab, var(--border) 80%, transparent);
   background: color-mix(in oklab, var(--text) 3.5%, var(--raised));
+}
+.pal-search-wrap > .spin {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 .pal-list {
   flex: 1 1 auto;
@@ -4807,10 +4826,17 @@ fieldset {
 .mi .i {
   color: var(--secondary);
 }
-.mi.opt > .mi-icon-slot,
-.mi.has-preview > .mi-icon-slot {
-  align-self: flex-start;
-  margin-top: 2px;
+/* Keep one icon column across mixed actions. Center it against the whole
+   label and description, even when the copy wraps or a shortcut follows. */
+:where(.mi.opt, .m-body:has(> .mi:is(.opt, .has-preview)) > .mi) > .mi-icon-slot {
+  --mi-icon-slot-size: 32px;
+  border-radius: var(--radius-nav);
+  background: color-mix(in oklab, currentColor 6%, transparent);
+  & > .i {
+    width: var(--icon-md);
+    height: var(--icon-md);
+    color: color-mix(in oklab, currentColor 70%, var(--secondary));
+  }
 }
 @media (hover: hover) and (pointer: fine) {
   .mi:hover:not([aria-disabled="true"]) .i {
@@ -4968,12 +4994,12 @@ fieldset {
   min-height: 36px;
 }
 .mi.opt:has(small) {
-  align-items: flex-start;
   min-height: 44px;
 }
 .mi.opt .ot {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .mi.opt .ot b {
   display: block;

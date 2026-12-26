@@ -9,6 +9,18 @@ const workflows = new Set([
 ]);
 const hour = 60 * 60_000;
 
+// Packaging uses the same hosted pools. Only flexible checks consume this
+// signal. A release still requires each of its architecture-specific runners.
+function sharesHostedPools(run) {
+  if (workflows.has(run.path)) return true;
+  if (run.path === ".github/workflows/nightly-build.yml") return run.head_branch === "main";
+  return (
+    (run.path === ".github/workflows/release.yml" || run.path === ".github/workflows/release-mobile.yml") &&
+    run.event === "workflow_dispatch" &&
+    (run.head_branch === "main" || run.head_branch?.startsWith("release/"))
+  );
+}
+
 // A cancelled workflow may have been stopped by its author or superseded by a push.
 // Only consider failed runs with a completed, unassigned job and no executed steps.
 function unassigned(job) {
@@ -60,7 +72,7 @@ export function chooseMacosRunner(api, { repository, branch, runId, attempt, nig
       .workflow_runs.filter(
         (run) =>
           run.conclusion === "failure" &&
-          workflows.has(run.path) &&
+          sharesHostedPools(run) &&
           run.head_repository?.full_name === repository &&
           Number.isSafeInteger(run.id) &&
           String(run.id) !== String(runId) &&

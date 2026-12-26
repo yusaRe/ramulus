@@ -280,6 +280,8 @@ interface LiveSession {
   buffer: string;
   cleanBuffer: string;
   completing: boolean;
+  unwatch?: (() => void) | undefined;
+  initialBinding: ExecutorBinding | undefined;
   listeners: Set<(ev: AuthSessionEvent) => void>;
   timer: ReturnType<typeof setTimeout>;
   evictTimer: ReturnType<typeof setTimeout> | null;
@@ -405,6 +407,8 @@ export class AgentAuthService {
     s.error = error;
     if (TERMINAL_STATES.has(state)) {
       clearTimeout(s.timer);
+      s.unwatch?.();
+      s.unwatch = undefined;
       // Keep the result available for reconnects without replaying sign-in material.
       s.browserUrl = null;
       s.deviceCode = null;
@@ -470,6 +474,14 @@ export class AgentAuthService {
     // executor_default `host_credential` binding while preserving proxy envOverrides and customBinary.
     if (!s.profileId && s.channel !== "api_key") {
       const existingDefault = this.#repo.executorBindings(s.executor).find((b) => b.scope.kind === "executor_default");
+      if (!isDeepStrictEqual(existingDefault, s.initialBinding)) {
+        this.transition(
+          s,
+          "failed",
+          "Executor binding changed during sign-in. Check the native account and current binding.",
+        );
+        return;
+      }
       const keepDroidModels =
         s.executor === "factory-droid" &&
         existingDefault?.target.kind === "host_credential" &&
@@ -546,6 +558,22 @@ export class AgentAuthService {
     }
   }
 
+  pending(executor: ExecutorId, profileId?: string) {
+    this.pruneExpiredSessions();
+    const id = this.#activeByKey.get(`${executor}:${profileId ?? "native"}`);
+    const s = id ? this.#sessions.get(id) : undefined;
+    if (!s || s.executor !== executor || s.profileId !== (profileId ?? null) || TERMINAL_STATES.has(s.state))
+      return null;
+    return {
+      id: s.id,
+      executor: s.executor,
+      methodId: s.methodId,
+      channel: s.channel,
+      state: s.state,
+      updatedAt: s.updatedAt,
+    };
+  }
+
   get(sessionId: string): AuthSessionView | null {
     this.pruneExpiredSessions();
     const s = this.#sessions.get(sessionId);
@@ -571,7 +599,10 @@ export class AgentAuthService {
     };
   }
 
-  async start(req: AuthSessionStartRequest): Promise<AuthSessionView> {
+  async start(
+    req: AuthSessionStartRequest,
+    watchAuthority?: (onLoss: () => void) => () => void,
+  ): Promise<AuthSessionView> {
     if (this.#closed) throw new AuthSessionError(503, "host_closing", "Host is shutting down");
     // Reject unrelated protocol IDs and API-key aliases before generic channel inference.
     if (req.executor === "claude" && req.methodId !== "api_key") claudeLoginFlags(req.methodId);
@@ -646,6 +677,9 @@ export class AgentAuthService {
       buffer: "",
       cleanBuffer: "",
       completing: false,
+      initialBinding: profileId
+        ? undefined
+        : this.#repo.executorBindings(req.executor).find((b) => b.scope.kind === "executor_default"),
       listeners: new Set(),
       timer: setTimeout(() => {
         void this.terminateSession(session, "expired", "Auth session timed out (10 minutes)");
@@ -658,6 +692,16 @@ export class AgentAuthService {
     this.#activeByKey.set(lockKey, sessionId);
 
     try {
+      if (watchAuthority) {
+        session.unwatch = watchAuthority(() => {
+          void this.terminateSession(session, "cancelled", null);
+        });
+        if (TERMINAL_STATES.has(session.state)) {
+          session.unwatch();
+          session.unwatch = undefined;
+          return this.viewOf(session);
+        }
+      }
       if (channel === "api_key") {
         await this.runApiKeyFlow(session, req, inputs, method?.provider ?? null);
       } else if (channel === "protocol_oauth" || channel === "protocol_device_code" || channel === "acp_authenticate") {
@@ -747,7 +791,15 @@ export class AgentAuthService {
         env: { ...this.baseEnv(req.executor), ...pCfg.env },
         extraArgs: pCfg.extraArgs,
       });
+      if (TERMINAL_STATES.has(session.state)) {
+        void handle.completed.catch(() => {});
+        await handle.cancel().catch(() => {});
+        return;
+      }
+      session.protocolHandle = handle;
       const done = await handle.completed;
+      session.protocolHandle = null;
+      if (TERMINAL_STATES.has(session.state)) return;
       if (!done.success) throw new AuthSessionError(400, "auth_failed", done.error ?? "Codex API key sign-in failed");
       persistedNatively = true;
     }
@@ -778,6 +830,8 @@ export class AgentAuthService {
       const existingDefault = this.#repo
         .executorBindings(req.executor)
         .find((b) => b.scope.kind === "executor_default");
+      if (!session.profileId && !isDeepStrictEqual(existingDefault, session.initialBinding))
+        throw new AuthSessionError(409, "binding_changed", "Executor binding changed during sign-in");
       const currentId = existingDefault?.target.kind === "host_credential" ? existingDefault.target.credentialId : null;
       const secrets = {
         apiKey: !apiKey || (localGateway && isAnonymousMagpieKey(apiKey)) ? "local-no-key" : apiKey,
@@ -817,6 +871,18 @@ export class AgentAuthService {
         session.state = "verifying";
         this.emitState(session);
         const vr = await this.#vault.verify(cred.id);
+        if (
+          TERMINAL_STATES.has(session.state) ||
+          (!session.profileId &&
+            !isDeepStrictEqual(
+              existingDefault,
+              this.#repo.executorBindings(req.executor).find((b) => b.scope.kind === "executor_default"),
+            ))
+        ) {
+          if (!reusable && !this.#vault.get(cred.id)?.usedBy.length) this.#vault.remove(cred.id);
+          if (TERMINAL_STATES.has(session.state)) return;
+          throw new AuthSessionError(409, "binding_changed", "Executor binding changed during verification");
+        }
         if (vr.status === "invalid" || (localGateway && vr.status !== "ok")) {
           if (!reusable) this.#vault.remove(cred.id, { force: true });
           throw new AuthSessionError(

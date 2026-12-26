@@ -232,7 +232,7 @@ describe("Cloud Account Shell, Avatar, Host Fleet Banner & Sync integration", ()
       lastSeenAt: Date.now(),
       boundAt: Date.now(),
     };
-    setCloudDirectoryHostsSnapshot([entry]);
+    setCloudDirectoryHostsSnapshot([entry, { ...entry, name: "Headless Linux", hostId: "linux", routes: [] }]);
 
     const pairCloudHost = vi.fn(async () => entry.hostId);
     const onPaired = vi.fn();
@@ -259,6 +259,9 @@ describe("Cloud Account Shell, Avatar, Host Fleet Banner & Sync integration", ()
     );
 
     expect(screen.getByText("Studio Mac")).toBeTruthy();
+    expect(screen.getByText("Headless Linux")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Check again" })).toBeTruthy();
+    expect(screen.queryByText(/Connect all/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Connect" }));
     await waitFor(() => {
       expect(pairCloudHost).toHaveBeenCalledWith(entry, session.accessToken, expect.any(String));

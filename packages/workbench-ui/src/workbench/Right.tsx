@@ -1665,7 +1665,10 @@ export const FilesPanel = memo(function FilesPanel({
                 }
               />
             ) : (
-              <InspectorLoading label={t(search.live ? "palette.loadingFiles" : "conn.reconnecting")} />
+              <InspectorLoading
+                label={t(search.live ? "palette.loadingFiles" : "conn.reconnecting")}
+                reconnecting={!search.live}
+              />
             )
           ) : rootState?.status === "loading" ? (
             <InspectorLoading label={t("palette.loadingFiles")} />

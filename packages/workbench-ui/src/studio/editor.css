@@ -964,7 +964,7 @@
 .vse-grid[data-mode="output"] {
   grid-template-rows: auto minmax(0, 1fr);
 }
-@media (hover: hover) {
+@media (hover: hover) and (pointer: fine) {
   .vse-grid .ibtn:not(:disabled, [aria-pressed="true"]):hover {
     color: var(--text);
     background: var(--hover);

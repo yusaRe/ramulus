@@ -2,6 +2,8 @@
 
 [简体中文](README.zh-CN.md)
 
+[Trusted device management](../../docs/en/architecture/remote-device-access.md) — Trusted management uses the `management.*` keys. Simplified Chinese has its own catalog entries. Other catalogs share English defaults from `device-messages.ts` and can override them per locale.
+
 Locale negotiation, lazy-loaded catalog runtime, ICU MessageFormat formatting, locale-aware formatting helpers, and static i18n governance for Ramulus across 10 mainstream global locales (`zh-CN`, `zh-TW`, `en`, `ja`, `ko`, `es`, `fr`, `de`, `pt-BR`, and `ru`). Built on `i18next`, `i18next-icu`, and `intl-messageformat`.
 
 See [Internationalization architecture](../../docs/en/engineering/i18n.md) for cross-surface policies, Language Picker UX grammar, script-accurate CJK typography, and the canonical 10-language product glossary.

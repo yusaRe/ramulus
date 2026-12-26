@@ -30,6 +30,7 @@ const BUILTIN_SKILL_SLUGS = new Set([
   "ramulus-workspace-ops",
   "ramulus-history",
   "ramulus-library",
+  "ramulus-settings",
   "ramulus-core",
   "ramulus-help",
 ]);

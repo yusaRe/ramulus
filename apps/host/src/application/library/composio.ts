@@ -3,8 +3,10 @@
 // - Advanced path: BYO Composio API Key stored encrypted in Host SecretVault + Composio v3/v3.1 API
 // - Per-app Connect Link initiation & live status tracking for Gmail, Calendar, Drive, Slack, Notion, Linear, GitHub, etc.
 import type {
+  ComposioApiKeyInput,
   ComposioConnectAppResult,
   ComposioConnectOAuthResult,
+  ComposioOAuthInput,
   ComposioStatus,
   ComposioToolkitCategory,
   ComposioToolkitItem,
@@ -13,7 +15,7 @@ import type {
   LibraryMcp,
   LibraryTarget,
 } from "@ramulus/core";
-import { connectMcpServer, type McpServerConnection } from "@ramulus/mcp-client";
+import { connectMcpServer, McpHttpError, type McpServerConnection } from "@ramulus/mcp-client";
 import type { SecretVault } from "../../security/vault.ts";
 import { newId } from "../../util/ids.ts";
 import type { CommandStore } from "../ports.ts";
@@ -31,6 +33,18 @@ export const COMPOSIO_PROXY_ORIGINS: ReadonlySet<string> = new Set([
 const COMPOSIO_OAUTH_SCOPES = ["openid", "profile", "email", "offline_access"];
 const COMPOSIO_VAULT_PROVIDER = "composio";
 const COMPOSIO_TOOLKITS_VAULT_NAMESPACE = "composio_toolkits";
+
+function managedUrl(raw: string) {
+  const url = URL.parse(raw);
+  return (
+    !!url &&
+    url.protocol === "https:" &&
+    !url.username &&
+    !url.password &&
+    !url.port &&
+    (url.hostname === "composio.dev" || url.hostname.endsWith(".composio.dev"))
+  );
+}
 
 export interface ComposioCatalogApp {
   slug: string;
@@ -484,89 +498,46 @@ function extractToolText(result: { content: readonly { type: string; text?: stri
     .join("\n");
 }
 
-function parseManageConnectionsPayload(
-  rawText: string,
-  requestedSlug: string,
-): { status: "connected" | "pending"; redirectUrl: string | null; message: string | null } {
-  const slugLower = requestedSlug.toLowerCase();
+function parseManageConnectionsPayload(rawText: string, slug: string, batch = false) {
+  const pending = { status: "pending" as const, redirectUrl: null };
+  const connected = { status: "connected" as const, redirectUrl: null };
+  let payload: unknown;
   try {
-    const parsed = JSON.parse(rawText) as Record<string, unknown>;
-    const candidates: unknown[] = [
-      parsed,
-      parsed.data,
-      parsed.results,
-      parsed.connections,
-      parsed.items,
-      (parsed.data as Record<string, unknown> | undefined)?.results,
-      (parsed.data as Record<string, unknown> | undefined)?.connections,
-    ];
-    for (const c of candidates) {
-      if (!c) continue;
-      if (typeof c === "object" && !Array.isArray(c)) {
-        const rec = c as Record<string, unknown>;
-        const bySlug = (rec[slugLower] ?? rec[requestedSlug.toUpperCase()] ?? rec) as Record<string, unknown>;
-        if (bySlug && typeof bySlug === "object") {
-          const url =
-            (typeof bySlug.redirect_url === "string" ? bySlug.redirect_url : null) ??
-            (typeof bySlug.redirectUrl === "string" ? bySlug.redirectUrl : null) ??
-            (typeof bySlug.connect_link === "string" ? bySlug.connect_link : null) ??
-            (typeof bySlug.auth_url === "string" ? bySlug.auth_url : null) ??
-            (typeof bySlug.url === "string" ? bySlug.url : null);
-          const statusStr = String(bySlug.status ?? "").toUpperCase();
-          if (statusStr === "ACTIVE" || statusStr === "CONNECTED") {
-            return { status: "connected", redirectUrl: null, message: null };
-          }
-          if (url && /^https?:\/\//i.test(url)) {
-            return {
-              status: "pending",
-              redirectUrl: url,
-              message: typeof bySlug.message === "string" ? bySlug.message : null,
-            };
-          }
-        }
-      }
-      if (Array.isArray(c)) {
-        for (const item of c) {
-          if (!item || typeof item !== "object") continue;
-          const rec = item as Record<string, unknown>;
-          const itemSlug = String(rec.toolkit ?? rec.app ?? rec.slug ?? "").toLowerCase();
-          if (itemSlug && itemSlug !== slugLower) continue;
-          const url =
-            (typeof rec.redirect_url === "string" ? rec.redirect_url : null) ??
-            (typeof rec.redirectUrl === "string" ? rec.redirectUrl : null) ??
-            (typeof rec.connect_link === "string" ? rec.connect_link : null) ??
-            (typeof rec.auth_url === "string" ? rec.auth_url : null) ??
-            (typeof rec.url === "string" ? rec.url : null);
-          const statusStr = String(rec.status ?? "").toUpperCase();
-          if (statusStr === "ACTIVE" || statusStr === "CONNECTED") {
-            return { status: "connected", redirectUrl: null, message: null };
-          }
-          if (url && /^https?:\/\//i.test(url)) {
-            return {
-              status: "pending",
-              redirectUrl: url,
-              message: typeof rec.message === "string" ? rec.message : null,
-            };
-          }
-        }
-      }
-    }
+    payload = JSON.parse(rawText);
   } catch {
-    // Non-JSON markdown/text output — fall through to regex extraction
+    // Free text cannot identify individual members of a batch.
+    if (batch) return pending;
+    const redirectUrl = extractUrlFromText(rawText);
+    if (redirectUrl) return { ...pending, redirectUrl };
+    return /^(?:active|already connected|connected successfully)[.!]?$/i.test(rawText.trim()) ? connected : pending;
   }
-
-  const foundUrl = extractUrlFromText(rawText);
-  if (foundUrl) {
-    return { status: "pending", redirectUrl: foundUrl, message: null };
+  const record = (value: unknown) => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
+  const root = record(payload);
+  const data = record(root.data);
+  const candidates = [
+    payload,
+    root.data,
+    root.results,
+    root.connections,
+    root.items,
+    data.results,
+    data.connections,
+    data.items,
+  ];
+  for (const candidate of candidates) {
+    const group = record(candidate);
+    const keyed = group[slug] ?? group[slug.toUpperCase()];
+    for (const item of Array.isArray(candidate) ? candidate : [keyed ?? candidate]) {
+      const row = record(item);
+      const name = String(record(row.toolkit).slug ?? row.toolkit ?? row.app ?? row.slug ?? "").toLowerCase();
+      if (name ? name !== slug : !keyed && (batch || (Array.isArray(candidate) && candidate.length > 1))) continue;
+      const state = String(row.status ?? "").toUpperCase();
+      if (state === "ACTIVE" || state === "CONNECTED") return connected;
+      const url = row.redirect_url ?? row.redirectUrl ?? row.connect_link ?? row.auth_url ?? row.url;
+      if (typeof url === "string" && /^https?:\/\//i.test(url)) return { ...pending, redirectUrl: url };
+    }
   }
-  if (/\b(active|already connected|connected successfully)\b/i.test(rawText)) {
-    return { status: "connected", redirectUrl: null, message: rawText.slice(0, 200) };
-  }
-  return {
-    status: "pending",
-    redirectUrl: null,
-    message: rawText.trim().slice(0, 240) || "Open Composio to finish connecting this app.",
-  };
+  return pending;
 }
 
 export class ComposioService {
@@ -576,6 +547,91 @@ export class ComposioService {
   readonly #now: () => number;
   readonly #toolkitStates = new Map<string, CachedToolkitState>();
   #lastCheckedAt: number | null = null;
+  #attempt = 0;
+  #refresh = 0;
+  #needsSignIn = false;
+  #pending: { entryId: string; flowId: string } | null = null;
+  #cacheOwner: string | null = null;
+
+  private nextAttempt() {
+    if (this.#pending) this.#deps.mcpOAuth.cancelSignIn(this.#pending.entryId, this.#pending.flowId);
+    this.#pending = null;
+    return ++this.#attempt;
+  }
+
+  private authentication(entry: LibraryEntry | null) {
+    if (!entry || entry.resource.kind !== "mcp" || entry.resource.server.transport === "stdio") return null;
+    // A missing refresh token or a temporary provider failure must never switch identities.
+    const account = this.#deps.mcpOAuth.listAccounts(entry.id).find((a) => a.active);
+    if (account || entry.resource.server.oauth) {
+      if (!account || account.expired) return null;
+      return { mode: "oauth" as const, account, owner: JSON.stringify([entry.id, "oauth", account.id]) };
+    }
+    const api = this.getApiKeyInfo(entry);
+    if (!api.credentialId || !api.apiKey) return null;
+    const cred = this.#deps.repo.vaultCredential(api.credentialId);
+    return {
+      mode: "api_key" as const,
+      apiKey: api.apiKey,
+      userId: api.userId,
+      owner: JSON.stringify([
+        entry.id,
+        "api_key",
+        api.credentialId,
+        cred?.configRevision ?? cred?.updatedAt,
+        api.userId,
+      ]),
+    };
+  }
+
+  private checkOwner(entry: LibraryEntry | null, auth = this.authentication(entry)) {
+    const owner = auth?.owner ?? null;
+    if (this.#cacheOwner !== owner) {
+      this.#toolkitStates.clear();
+      this.#lastCheckedAt = null;
+      this.#cacheOwner = owner;
+      this.#needsSignIn = false;
+    }
+    return owner;
+  }
+
+  private validateResult(entry: LibraryEntry, owner: string | null) {
+    const live = this.findEntry();
+    if (
+      !owner ||
+      live?.id !== entry.id ||
+      live.revision !== entry.revision ||
+      live.disabled ||
+      live.offHere ||
+      this.authentication(live)?.owner !== owner
+    )
+      throw new Error("Connector changed. Check the current account and try again.");
+  }
+
+  private async requestWithKey(entryId: string, check: () => void, url: string, init: RequestInit) {
+    check();
+    const response = await this.#fetch(url, init).catch(() => null);
+    check();
+    if (!response) throw new Error("Composio did not respond. Check the connection and app status.");
+    if (response.status === 401 || response.status === 403) {
+      this.#needsSignIn = true;
+      this.#toolkitStates.clear();
+      this.#lastCheckedAt = this.#now();
+      this.#persistToolkitStates();
+      this.#deps.mcpHealth.invalidate(entryId);
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error("Composio rejected the connection. Sign in again.");
+    }
+    return response;
+  }
+
+  private oauthError(error: unknown): Error {
+    if (error instanceof McpHttpError) {
+      if (error.status === 401) return new Error("Composio rejected the connection. Sign in again.");
+      return new Error(`Composio request failed (HTTP ${error.status})`);
+    }
+    return new Error("Composio could not confirm the app status. Check the connection and try again.");
+  }
 
   constructor(deps: ComposioServiceDeps) {
     this.#deps = deps;
@@ -590,9 +646,13 @@ export class ComposioService {
       const raw = this.#deps.vault.readInternalSecret(COMPOSIO_TOOLKITS_VAULT_NAMESPACE, this.#deps.hostId);
       if (!raw) return;
       const parsed = JSON.parse(raw) as {
+        owner?: string;
+        needsSignIn?: boolean;
         checkedAt?: number | null;
         toolkits?: Record<string, { status?: ComposioToolkitStatus; accountLabel?: string | null; updatedAt?: number }>;
       };
+      if (!parsed.owner || this.checkOwner(this.findEntry()) !== parsed.owner) return;
+      this.#needsSignIn = parsed.needsSignIn === true;
       if (typeof parsed.checkedAt === "number") this.#lastCheckedAt = parsed.checkedAt;
       if (parsed.toolkits && typeof parsed.toolkits === "object") {
         for (const [slug, state] of Object.entries(parsed.toolkits)) {
@@ -612,7 +672,7 @@ export class ComposioService {
 
   #persistToolkitStates(): void {
     try {
-      if (this.#toolkitStates.size === 0) {
+      if (!this.#needsSignIn && this.#toolkitStates.size === 0) {
         this.#deps.vault.setInternalSecret(COMPOSIO_TOOLKITS_VAULT_NAMESPACE, this.#deps.hostId, null);
         return;
       }
@@ -623,7 +683,12 @@ export class ComposioService {
       this.#deps.vault.setInternalSecret(
         COMPOSIO_TOOLKITS_VAULT_NAMESPACE,
         this.#deps.hostId,
-        JSON.stringify({ checkedAt: this.#lastCheckedAt, toolkits }),
+        JSON.stringify({
+          owner: this.#cacheOwner,
+          needsSignIn: this.#needsSignIn,
+          checkedAt: this.#lastCheckedAt,
+          toolkits,
+        }),
       );
     } catch {
       // Non-fatal persistence failure
@@ -637,8 +702,11 @@ export class ComposioService {
         .find(
           (e) =>
             e.resource.kind === "mcp" &&
+            e.resource.server.transport !== "stdio" &&
+            managedUrl(e.resource.server.url) &&
             (e.resource.name === COMPOSIO_ENTRY_NAME ||
-              (e.resource.server.transport !== "stdio" && e.resource.server.url.includes("composio.dev"))),
+              e.resource.server.url === COMPOSIO_MCP_URL ||
+              (e.origin?.kind === "market" && e.origin.packageId === "featured:composio")),
         ) ?? null
     );
   }
@@ -650,35 +718,30 @@ export class ComposioService {
   } {
     const defaultUserId = `ramulus-${this.#deps.hostId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "local"}`;
     if (entry && entry.resource.kind === "mcp" && entry.resource.server.transport !== "stdio") {
-      const hdr = entry.resource.server.headers?.find((h) => h.credentialId);
-      if (hdr?.credentialId) {
-        const rec = this.#deps.vault.readSecrets(hdr.credentialId);
-        const apiKey = rec?.secrets.apiKey ?? Object.values(rec?.secrets ?? {})[0] ?? null;
-        return {
-          apiKey,
-          credentialId: hdr.credentialId,
-          userId: rec?.metadata?.userId || defaultUserId,
-        };
-      }
-      if (entry.resource.server.bearerCredentialId) {
-        const rec = this.#deps.vault.readSecrets(entry.resource.server.bearerCredentialId);
-        const apiKey = rec?.secrets.apiKey ?? rec?.secrets.bearerToken ?? Object.values(rec?.secrets ?? {})[0] ?? null;
-        return {
-          apiKey,
-          credentialId: entry.resource.server.bearerCredentialId,
-          userId: rec?.metadata?.userId || defaultUserId,
-        };
+      const credentialId =
+        entry.resource.server.headers?.find((h) => h.credentialId && /^(x-api-key|x-consumer-api-key)$/i.test(h.name))
+          ?.credentialId ?? entry.resource.server.bearerCredentialId;
+      if (credentialId) {
+        const credential = this.#deps.repo.vaultCredential(credentialId);
+        if (credential?.kind === "mcp_secret" && credential.provider === COMPOSIO_VAULT_PROVIDER) {
+          const rec = this.#deps.vault.readSecrets(credentialId);
+          return {
+            apiKey: rec?.secrets.apiKey ?? rec?.secrets.bearerToken ?? null,
+            credentialId,
+            userId: rec?.metadata?.userId || defaultUserId,
+          };
+        }
       }
     }
     return { apiKey: null, credentialId: null, userId: defaultUserId };
   }
 
-  private buildToolkitList(): ComposioToolkitItem[] {
+  private buildToolkitList(active = true): ComposioToolkitItem[] {
     const items: ComposioToolkitItem[] = [];
     const seen = new Set<string>();
     for (const app of COMPOSIO_POPULAR_TOOLKITS) {
       seen.add(app.slug);
-      const cached = this.#toolkitStates.get(app.slug);
+      const cached = active ? this.#toolkitStates.get(app.slug) : undefined;
       items.push({
         slug: app.slug,
         name: app.name,
@@ -691,6 +754,7 @@ export class ComposioService {
         popular: app.popular,
       });
     }
+    if (!active) return items;
     // Include any dynamically connected custom toolkits beyond the popular list
     for (const [slug, state] of this.#toolkitStates) {
       if (seen.has(slug) || state.status === "disconnected") continue;
@@ -711,9 +775,13 @@ export class ComposioService {
 
   async status(options?: { refresh?: boolean }): Promise<ComposioStatus> {
     const entry = this.findEntry();
+    const auth = this.authentication(entry);
+    this.checkOwner(entry, auth);
     if (!entry || entry.disabled || entry.offHere) {
-      const toolkits = this.buildToolkitList();
+      const toolkits = this.buildToolkitList(false);
       return {
+        disabled: !!entry?.disabled,
+        offHere: !!entry?.offHere,
         connected: false,
         mode: null,
         entryId: entry?.id ?? null,
@@ -728,29 +796,27 @@ export class ComposioService {
       };
     }
 
-    const accounts = this.#deps.mcpOAuth.listAccounts(entry.id);
-    const activeOAuth = accounts.find((a) => a.active && !a.expired) ?? accounts.find((a) => !a.expired) ?? null;
-    const apiKeyInfo = this.getApiKeyInfo(entry);
-    const mode: "oauth" | "api_key" | null = activeOAuth ? "oauth" : apiKeyInfo.apiKey ? "api_key" : null;
-    const connected = mode !== null;
+    const activeOAuth = auth?.mode === "oauth" ? auth.account : null;
+    const mode = auth?.mode ?? null;
+    const connected = mode !== null && !this.#needsSignIn;
 
-    if (options?.refresh && connected) {
-      await this.refreshApps().catch(() => undefined);
-    }
+    if (options?.refresh && connected) return this.refreshApps();
 
     const health = this.#deps.mcpHealth.getAllHealth().find((h) => h.entryId === entry.id);
-    const toolkits = this.buildToolkitList();
+    const toolkits = this.buildToolkitList(connected);
     const connectedCount = toolkits.filter((tk) => tk.status === "connected").length;
 
     return {
+      disabled: false,
+      offHere: false,
       connected,
       mode,
       entryId: entry.id,
       accountLabel:
         mode === "oauth" ? (activeOAuth?.label ?? "Composio") : mode === "api_key" ? "Composio API Key" : null,
       accountEmail: mode === "oauth" ? (activeOAuth?.email ?? null) : null,
-      toolCount: health?.tools.length ?? 0,
-      healthStatus: health?.status ?? (connected ? "ok" : "needs_auth"),
+      toolCount: connected ? (health?.enabledToolNames?.length ?? 0) : 0,
+      healthStatus: connected ? (health?.status ?? "unchecked") : "needs_auth",
       error: health?.error ?? null,
       toolkits,
       connectedCount,
@@ -758,7 +824,7 @@ export class ComposioService {
     };
   }
 
-  private ensureEntry(
+  private prepareEntry(
     server: LibraryMcp,
     options?: {
       targets?: readonly LibraryTarget[] | undefined;
@@ -806,9 +872,6 @@ export class ComposioService {
         },
         targets: mergedTargets(existing.targets, options?.targets),
       };
-      this.#deps.repo.write(() => this.#deps.repo.saveLibraryEntry(updated));
-      this.#deps.mcpHealth.invalidate(updated.id);
-      this.#deps.onLibraryChanged?.();
       return updated;
     }
 
@@ -826,39 +889,78 @@ export class ComposioService {
       },
       targets: options?.targets ? [...options.targets] : [],
     };
-    this.#deps.repo.write(() => this.#deps.repo.saveLibraryEntry(created));
-    this.#deps.onLibraryChanged?.();
     return created;
   }
 
+  private checkAssignment(options?: ComposioOAuthInput) {
+    for (const target of options?.targets ?? []) {
+      if (target.workspaceId !== null && !this.#deps.repo.workspace(target.workspaceId))
+        throw new Error("The selected workspace no longer exists");
+      if (target.pinnedRevision) {
+        const entry = this.findEntry();
+        if (
+          !entry ||
+          (entry.revision !== target.pinnedRevision &&
+            !this.#deps.repo.libraryEntryRevision(entry.id, target.pinnedRevision))
+        )
+          throw new Error("The selected connector revision is unavailable");
+      }
+    }
+    if (options?.companionTarget === "companion_scoped") {
+      const companion = options.companionId && this.#deps.repo.companion(options.companionId);
+      if (!companion || companion.status === "archived" || !this.#deps.bindToCompanion)
+        throw new Error("The selected Companion is unavailable");
+    }
+  }
+
+  private publishEntry(entry: LibraryEntry, options?: ComposioOAuthInput) {
+    this.#deps.repo.write(() => {
+      this.checkAssignment(options);
+      this.#deps.repo.saveLibraryEntry(entry);
+      if (options?.companionTarget !== "none" && this.#deps.bindToCompanion) {
+        const target = options?.companionTarget ?? "host_shared";
+        this.#deps.bindToCompanion(
+          entry.id,
+          target === "companion_scoped" ? (options?.companionId ?? null) : null,
+          target,
+        );
+      }
+      this.#deps.repo.afterCommit(() => {
+        this.#deps.mcpHealth.invalidate(entry.id);
+        this.#deps.onLibraryChanged?.();
+      });
+    });
+  }
+
   /** Zero-config 1-click OAuth connection via https://connect.composio.dev/mcp (PKCE + DCR). */
-  async connectOAuth(options?: {
-    label?: string | undefined;
-    targets?: readonly LibraryTarget[] | undefined;
-    replaceGlobalTargets?: boolean | undefined;
-    companionId?: string | null | undefined;
-    companionTarget?: "host_shared" | "companion_scoped" | "none" | undefined;
-  }): Promise<ComposioConnectOAuthResult> {
+  async connectOAuth(options?: ComposioOAuthInput): Promise<ComposioConnectOAuthResult> {
     const server: LibraryMcp = {
       transport: "http",
       url: COMPOSIO_MCP_URL,
       bearerTokenEnv: null,
       oauth: { mode: "auto", scopes: [...COMPOSIO_OAUTH_SCOPES] },
     };
+    this.checkAssignment(options);
     const effectiveTargets = options?.targets ?? this.#deps.defaultTargets?.();
-    const entry = this.ensureEntry(server, {
+    const before = this.findEntry();
+    const attempt = this.nextAttempt();
+    const entry = this.prepareEntry(server, {
       targets: effectiveTargets,
       replaceGlobalTargets: options?.replaceGlobalTargets,
     });
-    if (options?.companionTarget !== "none" && this.#deps.bindToCompanion) {
-      const companionTarget = options?.companionTarget ?? "host_shared";
-      this.#deps.bindToCompanion(
-        entry.id,
-        companionTarget === "companion_scoped" ? (options?.companionId ?? null) : null,
-        companionTarget,
-      );
+    const current = () => {
+      const live = this.findEntry();
+      return this.#attempt === attempt && live?.id === before?.id && live?.revision === before?.revision;
+    };
+    const flow = await this.#deps.mcpOAuth.startSignIn(entry, options?.label, {
+      current,
+      commit: () => this.publishEntry(entry, options),
+    });
+    if (!current()) {
+      this.#deps.mcpOAuth.cancelSignIn(entry.id, flow.flowId);
+      throw new Error("Connector changed during sign-in. Review the current settings.");
     }
-    const flow = await this.#deps.mcpOAuth.startSignIn(entry, options?.label);
+    this.#pending = { entryId: entry.id, flowId: flow.flowId };
     return {
       entryId: entry.id,
       ...flow,
@@ -866,14 +968,10 @@ export class ComposioService {
   }
 
   /** Advanced BYO Composio API Key flow: validates key, stores encrypted in Host Vault, configures Tool Router MCP. */
-  async connectApiKey(input: {
-    apiKey: string;
-    userId?: string | undefined;
-    targets?: readonly LibraryTarget[] | undefined;
-    replaceGlobalTargets?: boolean | undefined;
-    companionId?: string | null | undefined;
-    companionTarget?: "host_shared" | "companion_scoped" | "none" | undefined;
-  }): Promise<ComposioStatus> {
+  async connectApiKey(input: ComposioApiKeyInput): Promise<ComposioStatus> {
+    this.checkAssignment(input);
+    const before = this.findEntry();
+    const attempt = this.nextAttempt();
     const apiKey = input.apiKey.trim();
     if (!apiKey) throw new Error("Composio API key is required");
     const defaultUserId = `ramulus-${this.#deps.hostId.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 12) || "local"}`;
@@ -883,6 +981,7 @@ export class ComposioService {
     let mcpUrl = COMPOSIO_MCP_URL;
     let headerName = "x-consumer-api-key";
     const extraHeaders: Array<{ name: string; value: string; credentialId?: string }> = [];
+    let verified = false;
     try {
       const sessionRes = await this.#fetch(`${COMPOSIO_API_BASE}/api/v3.1/tool_router/session`, {
         method: "POST",
@@ -901,17 +1000,20 @@ export class ComposioService {
         const json = (await sessionRes.json().catch(() => ({}))) as {
           mcp?: { url?: string; headers?: Record<string, string> };
         };
-        if (json.mcp?.url && /^https?:\/\//i.test(json.mcp.url)) {
+        if (json.mcp?.url && managedUrl(json.mcp.url)) {
+          verified = true;
           mcpUrl = json.mcp.url;
           headerName = "x-api-key";
           for (const [k, v] of Object.entries(json.mcp.headers ?? {})) {
-            if (k.toLowerCase() === "x-api-key" || k.toLowerCase() === "authorization") continue;
+            if (/^(x-api-key|authorization|x-consumer-api-key)$/i.test(k) || String(v).includes(apiKey)) continue;
             extraHeaders.push({ name: k, value: String(v) });
           }
         }
       }
     } catch (err) {
       if (err instanceof Error && err.message.includes("Invalid Composio API key")) throw err;
+    }
+    if (!verified) {
       // Network hiccup or older API shape — verify with connected_accounts endpoint before proceeding
       const checkRes = await this.#fetch(`${COMPOSIO_API_BASE}/api/v3/connected_accounts?limit=1`, {
         headers: { Accept: "application/json", "x-api-key": apiKey },
@@ -920,84 +1022,95 @@ export class ComposioService {
       if (checkRes && (checkRes.status === 401 || checkRes.status === 403)) {
         throw new Error("Invalid Composio API key — please check the key from app.composio.dev");
       }
+      if (!checkRes?.ok || !Array.isArray((await checkRes.json().catch(() => null))?.items))
+        throw new Error("Composio could not verify this key. Check the connection and retry.");
     }
+    const current = this.findEntry();
+    if (attempt !== this.#attempt || before?.id !== current?.id || before?.revision !== current?.revision)
+      throw new Error("Connector changed during verification. Review the current settings.");
 
-    // Store encrypted API key in Host SecretVault (reusing existing Composio credential if present)
-    const existingCred = this.#deps.vault
-      .list()
-      .find((c) => c.kind === "mcp_secret" && c.provider === COMPOSIO_VAULT_PROVIDER);
-    let credentialId: string;
-    if (existingCred) {
-      this.#deps.vault.update(existingCred.id, {
-        label: "Composio API Key",
-        secrets: { apiKey },
-      });
-      credentialId = existingCred.id;
-    } else {
-      const created = this.#deps.vault.create({
-        label: "Composio API Key",
-        kind: "mcp_secret",
-        provider: COMPOSIO_VAULT_PROVIDER,
-        secrets: { apiKey },
-        metadata: { userId },
-      });
-      credentialId = created.id;
-    }
+    // The credential, assignment and previous OAuth selection must survive a rejected reconnect together.
+    const committed = this.#deps.vault.publishWithSecrets(() => {
+      const existingCred = this.#deps.vault
+        .list()
+        .find(
+          (c) =>
+            c.kind === "mcp_secret" &&
+            c.provider === COMPOSIO_VAULT_PROVIDER &&
+            (this.#deps.vault.readSecrets(c.id)?.metadata?.userId ?? defaultUserId) === userId,
+        );
+      let credentialId: string;
+      if (existingCred) {
+        this.#deps.vault.update(existingCred.id, {
+          label: "Composio API Key",
+          secrets: { apiKey },
+        });
+        credentialId = existingCred.id;
+      } else {
+        const created = this.#deps.vault.create({
+          label: "Composio API Key",
+          kind: "mcp_secret",
+          provider: COMPOSIO_VAULT_PROVIDER,
+          secrets: { apiKey },
+          metadata: { userId },
+        });
+        credentialId = created.id;
+      }
 
-    const server: LibraryMcp = {
-      transport: "http",
-      url: mcpUrl,
-      bearerTokenEnv: null,
-      headers: [{ name: headerName, value: "", credentialId }, ...extraHeaders],
-    };
-    const effectiveTargets = input.targets ?? this.#deps.defaultTargets?.();
-    const entry = this.ensureEntry(server, {
-      targets: effectiveTargets,
-      replaceGlobalTargets: input.replaceGlobalTargets,
+      const server: LibraryMcp = {
+        transport: "http",
+        url: mcpUrl,
+        bearerTokenEnv: null,
+        headers: [{ name: headerName, value: "", credentialId }, ...extraHeaders],
+      };
+      const effectiveTargets = input.targets ?? this.#deps.defaultTargets?.();
+      const entry = this.prepareEntry(server, {
+        targets: effectiveTargets,
+        replaceGlobalTargets: input.replaceGlobalTargets,
+      });
+      this.#deps.mcpOAuth.clearAccounts(entry.id);
+      this.publishEntry(entry, input);
+      return entry;
     });
-    // Clear stale OAuth tokens if switching from OAuth to API Key
-    this.#deps.mcpOAuth.clearAccounts(entry.id);
-    if (input.companionTarget !== "none" && this.#deps.bindToCompanion) {
-      const companionTarget = input.companionTarget ?? "host_shared";
-      this.#deps.bindToCompanion(
-        entry.id,
-        companionTarget === "companion_scoped" ? (input.companionId ?? null) : null,
-        companionTarget,
-      );
-    }
-
+    const owner = this.checkOwner(committed);
+    this.#needsSignIn = false;
     await this.refreshApps().catch(() => undefined);
-    void this.#deps.mcpHealth.checkOne(entry.id).catch(() => undefined);
+    this.validateResult(committed, owner);
+    if (this.#needsSignIn) throw new Error("Composio rejected the connection. Sign in again.");
+    void this.#deps.mcpHealth.checkOne(committed.id).catch(() => undefined);
     return this.status();
   }
 
   async disconnect(options?: { removeEntry?: boolean | undefined }): Promise<ComposioStatus> {
+    this.nextAttempt();
     const entry = this.findEntry();
     if (entry) {
-      this.#deps.mcpOAuth.clearAccounts(entry.id);
-      this.#deps.mcpHealth.invalidate(entry.id);
-      if (options?.removeEntry) {
-        this.#deps.repo.write(() => this.#deps.repo.deleteLibraryEntry(entry.id));
-      } else if (entry.resource.kind === "mcp") {
-        // Strip API key header references and revert to clean unauthenticated OAuth config so reconnect is 1 click
-        const resetEntry: LibraryEntry = {
-          ...entry,
-          revision: entry.revision + 1,
-          updatedAt: this.#now(),
-          disabled: true,
-          resource: {
-            kind: "mcp",
-            name: entry.resource.name,
-            server: {
-              transport: "http",
-              url: COMPOSIO_MCP_URL,
-              bearerTokenEnv: null,
-              oauth: { mode: "auto", scopes: [...COMPOSIO_OAUTH_SCOPES] },
+      this.#deps.vault.publishWithSecrets(() => {
+        this.#deps.mcpOAuth.clearAccounts(entry.id);
+        if (options?.removeEntry) {
+          this.#deps.repo.deleteLibraryEntry(entry.id);
+        } else if (entry.resource.kind === "mcp") {
+          // Strip API key header references and revert to clean unauthenticated OAuth config so reconnect is 1 click
+          const resetEntry: LibraryEntry = {
+            ...entry,
+            revision: entry.revision + 1,
+            updatedAt: this.#now(),
+            disabled: true,
+            resource: {
+              kind: "mcp",
+              name: entry.resource.name,
+              server: {
+                transport: "http",
+                url: COMPOSIO_MCP_URL,
+                bearerTokenEnv: null,
+                oauth: { mode: "auto", scopes: [...COMPOSIO_OAUTH_SCOPES] },
+              },
             },
-          },
-        };
-        this.#deps.repo.write(() => this.#deps.repo.saveLibraryEntry(resetEntry));
-      }
+          };
+          this.#deps.repo.saveLibraryEntry(resetEntry);
+        }
+      });
+      this.#deps.mcpHealth.invalidate(entry.id);
       this.#deps.onLibraryChanged?.();
     }
     this.#toolkitStates.clear();
@@ -1016,29 +1129,32 @@ export class ComposioService {
       throw new Error("Connect Composio first before linking individual apps");
     }
 
-    const oauthToken = await this.#deps.mcpOAuth.getAccessToken(entry.id, false);
-    const apiKeyInfo = this.getApiKeyInfo(entry);
-
-    if (oauthToken) {
-      return this.#connectAppViaMcp(entry.resource.server.url, { Authorization: `Bearer ${oauthToken}` }, slug);
+    const auth = this.authentication(entry);
+    const owner = this.checkOwner(entry, auth);
+    if (!auth || this.#needsSignIn) throw new Error("Composio sign-in has expired");
+    const check = () => this.validateResult(entry, owner);
+    if (auth.mode === "api_key") {
+      return this.#connectAppViaRest(entry.id, auth.apiKey, auth.userId, slug, check, options?.callbackUrl);
     }
-    if (apiKeyInfo.apiKey) {
-      return this.#connectAppViaRest(apiKeyInfo.apiKey, apiKeyInfo.userId, slug, options?.callbackUrl);
-    }
-    throw new Error("Composio sign-in has expired; please reconnect Composio first");
+    const oauthToken = await this.#deps.mcpOAuth.getAccessToken(entry.id, false, entry.resource.server.url);
+    check();
+    if (!oauthToken) throw new Error("Composio authorization refresh is temporarily unavailable.");
+    return this.#connectAppViaMcp(entry.id, entry.resource.server.url, oauthToken, slug, check);
   }
 
   async #connectAppViaMcp(
+    entryId: string,
     url: string,
-    headers: Record<string, string>,
+    token: string,
     slug: string,
+    check: () => void,
   ): Promise<ComposioConnectAppResult> {
     let conn: McpServerConnection | null = null;
     try {
       conn = await this.#connectMcp(
         COMPOSIO_ENTRY_NAME,
-        { transport: "http", url, headers },
-        { timeoutMs: 25_000, httpFetch: this.#fetch },
+        { transport: "http", url, headers: { Authorization: `Bearer ${token}` } },
+        { timeoutMs: 25_000, httpFetch: this.#deps.mcpOAuth.authorizedHttpFetch(entryId, url, token, this.#fetch) },
       );
       const tools = await conn.listTools();
       const manageTool =
@@ -1060,7 +1176,10 @@ export class ComposioService {
               ? { apps: [slug] }
               : { toolkits: [slug] };
 
+      check();
       const result = await conn.callTool(manageTool.name, args);
+      check();
+      if (result.isError) throw new Error("Composio could not connect the app");
       const text = extractToolText(result);
       const parsed = parseManageConnectionsPayload(text, slug);
       this.#toolkitStates.set(slug, {
@@ -1073,17 +1192,21 @@ export class ComposioService {
         toolkit: slug,
         status: parsed.status,
         redirectUrl: parsed.redirectUrl,
-        message: parsed.message,
+        message: null,
       };
+    } catch (error) {
+      throw this.oauthError(error);
     } finally {
       await conn?.close().catch(() => undefined);
     }
   }
 
   async #connectAppViaRest(
+    entryId: string,
     apiKey: string,
     userId: string,
     slug: string,
+    check: () => void,
     callbackUrl?: string,
   ): Promise<ComposioConnectAppResult> {
     const authHeaders = {
@@ -1093,16 +1216,18 @@ export class ComposioService {
     };
 
     // 1. Check if an active connected account already exists for this user + toolkit
-    const existingRes = await this.#fetch(
+    const request = (url: string, init: RequestInit) => this.requestWithKey(entryId, check, url, init);
+    const existingRes = await request(
       `${COMPOSIO_API_BASE}/api/v3/connected_accounts?user_ids=${encodeURIComponent(userId)}&toolkit_slugs=${encodeURIComponent(slug)}`,
       { headers: authHeaders, signal: AbortSignal.timeout(10_000) },
-    ).catch(() => null);
-    if (existingRes?.ok) {
+    );
+    if (existingRes.ok) {
       const data = (await existingRes.json().catch(() => ({}))) as {
         items?: Array<{ status?: string; id?: string }>;
       };
       const active = data.items?.find((i) => String(i.status ?? "").toUpperCase() === "ACTIVE");
       if (active) {
+        check();
         this.#toolkitStates.set(slug, { status: "connected", updatedAt: this.#now() });
         this.#lastCheckedAt = this.#now();
         this.#persistToolkitStates();
@@ -1111,16 +1236,18 @@ export class ComposioService {
     }
 
     // 2. Try Tool Router session link endpoint first (auto-provisions managed auth config!)
-    const sessionRes = await this.#fetch(`${COMPOSIO_API_BASE}/api/v3.1/tool_router/session`, {
+    check();
+    const sessionRes = await request(`${COMPOSIO_API_BASE}/api/v3.1/tool_router/session`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({ user_id: userId, toolkits: { enable: [slug] } }),
       signal: AbortSignal.timeout(12_000),
-    }).catch(() => null);
-    if (sessionRes?.ok) {
+    });
+    if (sessionRes.ok) {
       const sessJson = (await sessionRes.json().catch(() => ({}))) as { session_id?: string };
       if (sessJson.session_id) {
-        const linkRes = await this.#fetch(
+        check();
+        const linkRes = await request(
           `${COMPOSIO_API_BASE}/api/v3.1/tool_router/session/${encodeURIComponent(sessJson.session_id)}/link`,
           {
             method: "POST",
@@ -1131,12 +1258,13 @@ export class ComposioService {
             }),
             signal: AbortSignal.timeout(12_000),
           },
-        ).catch(() => null);
-        if (linkRes?.ok) {
+        );
+        if (linkRes.ok) {
           const linkJson = (await linkRes.json().catch(() => ({}))) as {
             redirect_url?: string;
             status?: string;
           };
+          check();
           if (linkJson.redirect_url) {
             this.#toolkitStates.set(slug, { status: "pending", updatedAt: this.#now() });
             this.#lastCheckedAt = this.#now();
@@ -1153,8 +1281,9 @@ export class ComposioService {
       }
     }
 
+    check();
     // 3. Fallback: look up auth_config for toolkit and request /api/v3/connected_accounts/link
-    const cfgRes = await this.#fetch(
+    const cfgRes = await request(
       `${COMPOSIO_API_BASE}/api/v3/auth_configs?toolkit_slug=${encodeURIComponent(slug)}&limit=5`,
       { headers: authHeaders, signal: AbortSignal.timeout(10_000) },
     );
@@ -1164,7 +1293,8 @@ export class ComposioService {
       authConfigId = cfgJson.items?.[0]?.id ?? null;
     }
     if (!authConfigId) {
-      const createCfg = await this.#fetch(`${COMPOSIO_API_BASE}/api/v3/auth_configs`, {
+      check();
+      const createCfg = await request(`${COMPOSIO_API_BASE}/api/v3/auth_configs`, {
         method: "POST",
         headers: authHeaders,
         body: JSON.stringify({
@@ -1185,7 +1315,8 @@ export class ComposioService {
       throw new Error(`Unable to initialize Composio auth config for "${slug}"`);
     }
 
-    const linkRes = await this.#fetch(`${COMPOSIO_API_BASE}/api/v3/connected_accounts/link`, {
+    check();
+    const linkRes = await request(`${COMPOSIO_API_BASE}/api/v3/connected_accounts/link`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
@@ -1200,8 +1331,9 @@ export class ComposioService {
       message?: string;
       error?: string;
     };
+    check();
     if (!linkRes.ok || !linkJson.redirect_url) {
-      throw new Error(linkJson.message || linkJson.error || `Failed to create Composio Connect Link for "${slug}"`);
+      throw new Error(`Failed to create Composio Connect Link for "${slug}" (HTTP ${linkRes.status})`);
     }
     this.#toolkitStates.set(slug, { status: "pending", updatedAt: this.#now() });
     this.#lastCheckedAt = this.#now();
@@ -1221,17 +1353,26 @@ export class ComposioService {
       return this.status();
     }
 
-    const apiKeyInfo = this.getApiKeyInfo(entry);
-    const oauthToken = await this.#deps.mcpOAuth.getAccessToken(entry.id, false);
-
-    if (apiKeyInfo.apiKey) {
-      const res = await this.#fetch(
-        `${COMPOSIO_API_BASE}/api/v3/connected_accounts?user_ids=${encodeURIComponent(apiKeyInfo.userId)}&limit=100`,
+    const auth = this.authentication(entry);
+    const owner = this.checkOwner(entry, auth);
+    if (!auth || entry.disabled || entry.offHere) return this.status();
+    const generation = ++this.#refresh;
+    const check = () => {
+      this.validateResult(entry, owner);
+      if (this.#refresh !== generation) throw new Error("A newer connector refresh superseded this request.");
+    };
+    if (auth.mode === "api_key") {
+      const res = await this.requestWithKey(
+        entry.id,
+        check,
+        `${COMPOSIO_API_BASE}/api/v3/connected_accounts?user_ids=${encodeURIComponent(auth.userId)}&limit=100`,
         {
-          headers: { Accept: "application/json", "x-api-key": apiKeyInfo.apiKey },
+          headers: { Accept: "application/json", "x-api-key": auth.apiKey },
           signal: AbortSignal.timeout(10_000),
         },
       );
+      check();
+      if (!res.ok) throw new Error(`Composio refresh failed (HTTP ${res.status})`);
       if (res.ok) {
         const json = (await res.json().catch(() => ({}))) as {
           items?: Array<{
@@ -1240,6 +1381,9 @@ export class ComposioService {
             alias?: string | null;
           }>;
         };
+        check();
+        if (!Array.isArray(json.items)) throw new Error("Invalid Composio account response");
+        this.#needsSignIn = false;
         this.#toolkitStates.clear();
         const now = this.#now();
         for (const item of json.items ?? []) {
@@ -1264,6 +1408,8 @@ export class ComposioService {
       return this.status();
     }
 
+    const oauthToken = await this.#deps.mcpOAuth.getAccessToken(entry.id, false, entry.resource.server.url);
+    check();
     if (oauthToken) {
       // In OAuth mode, re-check requested (or currently pending) toolkits via Composio MCP manage_connections
       const toCheck = toolkits?.length
@@ -1277,36 +1423,58 @@ export class ComposioService {
           conn = await this.#connectMcp(
             COMPOSIO_ENTRY_NAME,
             { transport: "http", url: entry.resource.server.url, headers: { Authorization: `Bearer ${oauthToken}` } },
-            { timeoutMs: 20_000, httpFetch: this.#fetch },
+            {
+              timeoutMs: 20_000,
+              httpFetch: this.#deps.mcpOAuth.authorizedHttpFetch(
+                entry.id,
+                entry.resource.server.url,
+                oauthToken,
+                this.#fetch,
+              ),
+            },
           );
           const tools = await conn.listTools();
+          check();
           const manageTool =
             tools.find((t) => t.name === "COMPOSIO_MANAGE_CONNECTIONS") ??
             tools.find((t) => /manage.*connect/i.test(t.name));
-          if (manageTool) {
-            const props = (manageTool.inputSchema?.properties ?? {}) as Record<string, unknown>;
-            const args = "toolkits" in props ? { toolkits: toCheck } : { toolkit: toCheck[0] };
-            const res = await conn.callTool(manageTool.name, args);
-            const rawText = extractToolText(res);
-            const now = this.#now();
-            for (const slug of toCheck) {
-              const parsed = parseManageConnectionsPayload(rawText, slug);
-              this.#toolkitStates.set(slug, {
-                status: parsed.status === "connected" ? "connected" : "pending",
-                updatedAt: now,
-              });
+          if (!manageTool) throw new Error("Composio did not expose a connection manager");
+          const props = (manageTool.inputSchema?.properties ?? {}) as Record<string, unknown>;
+          const slugs = [...new Set(toCheck)];
+          const groups = "toolkits" in props || "apps" in props ? [slugs] : slugs.map((slug) => [slug]);
+          const next = new Map<string, CachedToolkitState>();
+          for (const group of groups) {
+            const args =
+              "toolkits" in props ? { toolkits: group } : "apps" in props ? { apps: group } : { toolkit: group[0] };
+            check();
+            const result = await conn.callTool(manageTool.name, args);
+            check();
+            if (result.isError) throw new Error("Composio could not check app status");
+            const text = extractToolText(result);
+            for (const slug of group) {
+              const { status } = parseManageConnectionsPayload(text, slug, group.length > 1);
+              next.set(slug, { status, updatedAt: this.#now() });
             }
           }
+          for (const [slug, state] of next) this.#toolkitStates.set(slug, state);
           this.#lastCheckedAt = this.#now();
           this.#persistToolkitStates();
+        } catch (error) {
+          throw this.oauthError(error);
         } finally {
           await conn?.close().catch(() => undefined);
         }
+        check();
       } else {
         // Probe MCP health so tool count is fresh
-        await this.#deps.mcpHealth.checkOne(entry.id).catch(() => undefined);
+        const report = await this.#deps.mcpHealth.checkOne(entry.id);
+        if (report.status === "needs_auth") throw new Error("Composio rejected the connection. Sign in again.");
+        if (report.status !== "ok") throw new Error("Composio could not confirm the connection.");
+        check();
         this.#lastCheckedAt = this.#now();
       }
+    } else {
+      throw new Error("Composio authorization refresh is temporarily unavailable.");
     }
 
     return this.status();

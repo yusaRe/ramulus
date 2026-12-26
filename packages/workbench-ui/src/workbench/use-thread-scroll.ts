@@ -1075,6 +1075,23 @@ export function useThreadScroll({
     const releaseResizeAnchor = () => {
       resizeFrame = null;
       delete scrollEl.dataset.restoringAnchor;
+      // The resize can move the overscan boundary. Replacing a measured
+      // row with padding can shift the reader even when the column's total
+      // height stays constant, so the observer alone cannot catch it.
+      const bookmark = liveBookmarkRef.current;
+      if (
+        !bookmark.anchor ||
+        stickyRef.current ||
+        scrollbarDraggingRef.current ||
+        prependAnchorRef.current ||
+        Math.abs(scrollEl.scrollTop - bookmark.scrollTop) > 0.5
+      )
+        return;
+      const target = offsetForAnchorRef.current?.(bookmark.anchor);
+      if (target === undefined || Math.abs(target - bookmark.scrollTop) <= 0.5) return;
+      const top = writeScrollTop(scrollEl, target);
+      recordBookmark(false, top, bookmark.anchor);
+      syncEdges(lastScrollHeightRef.current, lastClientHeightRef.current, top);
     };
     // The DOM anchor already accounts for reflow above the reader. Let the
     // virtualizer cache those rows without applying their deltas a second time.
@@ -1347,11 +1364,35 @@ export function useThreadScroll({
       onResize();
     }
     return () => {
+      // The compositor can move between the last scroll event and a tab switch.
+      // Save that last gesture before the virtualizer reattaches at its old offset.
+      // A collapsed or resized viewport must keep its existing reading anchor.
+      if (
+        tabHiddenRef.current &&
+        !stickyRef.current &&
+        !restorePendingRef.current &&
+        !prependAnchorRef.current &&
+        (scrollbarDraggingRef.current ||
+          Date.now() - Math.max(lastUpwardIntentRef.current, lastDownwardIntentRef.current) <= USER_SCROLL_INTENT_MS)
+      ) {
+        const top = scrollEl.scrollTop;
+        if (
+          Math.abs(top - lastScrollTopRef.current) > 0.5 &&
+          top >= 0 &&
+          top <= lastScrollHeightRef.current - lastClientHeightRef.current &&
+          scrollEl.clientHeight > 0 &&
+          scrollEl.clientHeight === lastClientHeightRef.current &&
+          scrollEl.clientWidth === lastClientWidthRef.current &&
+          top < scrollEl.scrollHeight - lastClientHeightRef.current - 1
+        ) {
+          recordBookmark(false, top);
+        }
+      }
       stopKeyboardAnim();
       clearSettlingPaintGate();
       if (resizeFrame !== null) {
         cancelAnimationFrame(resizeFrame);
-        releaseResizeAnchor();
+        delete scrollEl.dataset.restoringAnchor;
       }
       ro?.disconnect();
       cancelPinRaf();
@@ -1411,6 +1452,9 @@ export function useThreadScroll({
       markUpwardIntent();
       restorePendingRef.current = false;
       initialSettleUntilRef.current = 0;
+      // After the first wheel event the native scroll listener owns the
+      // measurements. Re-reading on every trackpad tick also loses its delta.
+      if (!stickyRef.current) return;
       const ch = el.clientHeight;
       const sh = el.scrollHeight;
       const maxTop = Math.max(0, sh - ch);

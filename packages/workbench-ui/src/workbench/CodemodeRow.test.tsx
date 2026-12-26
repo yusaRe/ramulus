@@ -13,10 +13,14 @@ import { createUiStore, UiContext } from "../state/ui-store.ts";
 import { OverlayProvider, useOverlays } from "../ui/overlays.tsx";
 import { createWorkbenchActions } from "./actions.tsx";
 import { workbenchDest } from "./index.tsx";
+import * as codemode from "./model/codemode.ts";
 import { activityOf, buildEntries } from "./model/entries.ts";
 import { type ThreadActions, ThreadView } from "./Thread.tsx";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 function makeCodemodeItem(overrides: Partial<ItemOf<"tool_call">> = {}): ItemOf<"tool_call"> {
   return {
@@ -65,7 +69,7 @@ function makeCodemodeItem(overrides: Partial<ItemOf<"tool_call">> = {}): ItemOf<
 function renderThread(turns: Turn[], items: Item[], overrides: Partial<ThreadActions> = {}) {
   const client = createFixtureClient();
   const store = createHostStore(client);
-  const ui = createUiStore();
+  const ui = createUiStore(null);
   const i18n = createI18n("zh-CN");
   const openFile = vi.fn();
   const openDiff = vi.fn();
@@ -140,8 +144,9 @@ describe("CodemodeRow thread rendering", () => {
       endedAt: 11_000,
       message: null,
     };
+    const parse = vi.spyOn(codemode, "parseCodemodeOutput");
     const cm = makeCodemodeItem();
-    const { container, openFile } = renderThread(
+    const { container, openFile, copy } = renderThread(
       [turn],
       [
         {
@@ -167,6 +172,7 @@ describe("CodemodeRow thread rendering", () => {
     expect(row?.textContent).toContain("+1");
     expect(row?.textContent).toContain("−1");
     expect(row?.textContent).not.toContain("Script completed");
+    expect(parse).not.toHaveBeenCalled();
 
     fireEvent.click(row!);
 
@@ -185,11 +191,58 @@ describe("CodemodeRow thread rendering", () => {
     expect(card.textContent).toContain("M src/app.ts");
     expect(card.textContent).toContain("控制台");
     expect(card.textContent).toContain("done");
+    expect(parse).toHaveBeenCalledWith(cm.output);
+    fireEvent.click(card.querySelector<HTMLButtonElement>(".cm-out-sec .cm-copy-btn")!);
+    expect(copy).toHaveBeenCalledWith("M src/app.ts");
 
     const fileLink = card.querySelector<HTMLButtonElement>(".cm-call-link");
     expect(fileLink).toBeTruthy();
     fireEvent.click(fileLink!);
     expect(openFile).toHaveBeenCalledWith("src/app.ts", 12);
+  });
+
+  it("keeps the script fold choice and reads the complete output only on request", async () => {
+    const turn: Turn = {
+      id: "t-1",
+      agentId: "a-pi",
+      index: 1,
+      status: "completed",
+      startedAt: 9_000,
+      endedAt: 11_000,
+      message: null,
+    };
+    const item = makeCodemodeItem({
+      input: { code: `${"// check\n".repeat(8)}return 42;` },
+      nestedCalls: [],
+      diffs: [],
+      output: "preview",
+      outputTruncated: true,
+    });
+    const text = "complete\n[Image saved to /tmp/result.png (image/png)]";
+    const readToolOutput = vi.fn(async () => ({
+      itemId: item.id,
+      offset: 0,
+      text,
+      totalBytes: text.length,
+      hasMore: false,
+    }));
+    const { container, copy } = renderThread([turn], [item], { readToolOutput });
+    const click = (selector: string) => fireEvent.click(container.querySelector<HTMLButtonElement>(selector)!);
+    click(".cm-row");
+    expect(container.querySelector(".cm-code-pre")?.textContent).not.toContain("return 42;");
+    click(".cm-code-foot button");
+    expect(container.querySelector(".cm-code-pre")?.textContent).toContain("return 42;");
+    click(".cm-row");
+    await waitFor(() => expect(container.querySelector(".cm-card")).toBeNull());
+    click(".cm-row");
+    expect(container.querySelector(".cm-code-pre")?.textContent).toContain("return 42;");
+    expect(readToolOutput).not.toHaveBeenCalled();
+    click(".cm-load-more button");
+    await waitFor(() => expect(container.querySelector(".cm-artifacts-sec")?.textContent).toContain("result.png"));
+    expect(readToolOutput).toHaveBeenCalledTimes(1);
+    expect(container.querySelector(".cm-load-more")).toBeNull();
+    click(".cm-out-sec .cm-copy-btn");
+    expect(copy).toHaveBeenCalledWith("complete");
   });
 
   it("shows live nested-call peek while running, surfaces active nested call in activityOf, and renders script errors cleanly", () => {

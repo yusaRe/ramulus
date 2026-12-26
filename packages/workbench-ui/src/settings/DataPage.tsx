@@ -38,6 +38,7 @@ import {
   previewPreferences,
   undoPreferenceImport,
 } from "./preference-import.ts";
+import { SettingsAccessSection } from "./SettingsAccessSection.tsx";
 
 function displayChange(value: unknown) {
   const text = typeof value === "string" ? value : JSON.stringify(value, null, 2);
@@ -272,6 +273,7 @@ export function DataPage() {
         <CloudSyncCard />
       </div>
 
+      <SettingsAccessSection />
       <SetSection setting="set.sync.section" title={t("set.sync.section")}>
         {e2eePrefsManaged ? (
           <Row setting="set.sync.enable" title={t("set.sync.enable")} sub={t("set.sync.managedByCloudSub")}>

@@ -862,6 +862,30 @@ export class Repo implements CommandStore, AgentRuntimeStore, ExecutorEventStore
     return this.parseRow<LibraryAdoption>(row, "library_adoptions");
   }
 
+  /** Select only revision evidence for one entry. Do not load all captured prompts into the operator process. */
+  libraryAdopters(entryId: string) {
+    type Row = {
+      agentId: string;
+      revision: number;
+      profileId: string | null;
+      adoptedAt: number | null;
+      pending: number | null;
+    };
+    return this.db
+      .stmt<[string, string], Row>(`
+      SELECT a.agent_id AS agentId, e.value AS revision, NULL AS profileId,
+        json_extract(a.data,'$.adoptedAt') AS adoptedAt,json_extract(a.data,'$.promptContextRefreshPending') AS pending
+        FROM library_adoptions a,json_each(a.data,'$.entryRevisions') e
+        WHERE json_valid(a.data) AND e.key=? AND e.type='integer'
+      UNION ALL
+      SELECT a.agent_id AS agentId, e.value AS revision,json_extract(p.value,'$.profileId') AS profileId,
+        json_extract(a.data,'$.adoptedAt') AS adoptedAt,json_extract(a.data,'$.promptContextRefreshPending') AS pending
+        FROM library_adoptions a,json_each(a.data,'$.accountAdditions') p,json_each(p.value,'$.entryRevisions') e
+        WHERE json_valid(a.data) AND e.key=? AND e.type='integer'
+    `)
+      .all(entryId, entryId);
+  }
+
   deleteLibraryAdoption(agentId: string) {
     this.db.stmt<[string]>("DELETE FROM library_adoptions WHERE agent_id = ?").run(agentId);
   }

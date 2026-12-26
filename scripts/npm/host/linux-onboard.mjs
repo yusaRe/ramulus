@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { setTimeout as wait } from "node:timers/promises";
+import { parseCloudHostRoutes } from "../../../packages/core/src/cloud-account.ts";
 import { RAMULUS_URLS } from "../../../packages/core/src/official-urls.ts";
 import { encodeQrMatrix } from "../../../packages/workbench-ui/src/ui/qr-matrix.ts";
 import { checkLinux, installPackages, installPlan } from "./linux-setup.mjs";
@@ -55,17 +56,12 @@ export function terminalQr(value, columns, rows) {
   return lines.join("\n");
 }
 
-export async function deviceInvitation(request, role, pause = wait) {
-  const roles = {
-    owner: ["read", "operate", "computer", "admin", "dispatch"],
-    coding: ["read", "operate", "dispatch"],
-  };
-  if (!Object.hasOwn(roles, role)) return null;
+async function connectedRelay(request, pause) {
   let state = request("relay")?.data;
   if (!state) return null;
   // Never replace a configured self-hosted endpoint. A lost response is
   // reconciled by reading state, never by replaying the write.
-  if (state.relayMode === "off" && !state.relayConfigured) {
+  if (state.relayMode === "off" && !state.relayConfigured && !state.relayUrl) {
     state = request("relay", "--provision", "--mode", "official")?.data ?? request("relay")?.data;
   }
   if (!state?.relayConfigured) return null;
@@ -74,6 +70,17 @@ export async function deviceInvitation(request, role, pause = wait) {
     state = request("relay")?.data;
   }
   if (!state?.relay?.connected) return null;
+  return state;
+}
+
+export async function deviceInvitation(request, role, pause = wait) {
+  const roles = {
+    owner: ["read", "operate", "computer", "admin", "dispatch"],
+    coding: ["read", "operate", "dispatch"],
+  };
+  if (!Object.hasOwn(roles, role)) return null;
+  const state = await connectedRelay(request, pause);
+  if (!state) return null;
   const invite = request(
     "invite",
     role === "owner" ? "--full-access" : "--all-workspaces",
@@ -105,11 +112,133 @@ export async function deviceInvitation(request, role, pause = wait) {
   return { link, fingerprint: invite.fingerprint, expiresAt: invite.expiresAt };
 }
 
-async function connect({ request, verified, t, command, port, localPair }) {
+// The operator signs in on a private terminal. Keep the device code inside the CLI
+// and verify the same local Host before offering any change to network access.
+export async function connectAccount({ cloud, login, request, verified, t, command }, prompt = ask, pause = wait) {
+  const initial = cloud("status");
+  if (!initial?.data?.enabled || !initial.hostId) {
+    console.error(t("Account access is unavailable. Check", "账号服务不可用，请检查"), command, "cli cloud status");
+    return false;
+  }
+  if (!initial.data.bound) {
+    console.log(
+      t(
+        "Open the link on your phone or computer. Sign in, compare the codes and approve the request. Keep this terminal open.",
+        "请在手机或电脑上打开下面的链接，登录后核对两边的登录码并允许登录。请保持本终端开启。",
+      ),
+    );
+    if (!login()) {
+      console.error(
+        t("Sign-in was not confirmed. To try again, run", "尚未确认登录成功。要重试请运行"),
+        command,
+        "connect",
+      );
+      return false;
+    }
+  }
+  const bound = initial.data.bound ? initial : cloud("status");
+  const sameAccount = (result) =>
+    result?.hostId === initial.hostId &&
+    result.data?.bound &&
+    result.data.user?.id &&
+    result.data.user.id === bound?.data?.user?.id;
+  if (!sameAccount(bound) || !verified()) {
+    console.error(t("Check the account on this computer with", "请检查这台电脑的账号"), command, "cli cloud status");
+    return false;
+  }
+  const current = request("relay")?.data;
+  const canEnable = current?.relayMode === "off" && !current.relayConfigured && !current.relayUrl;
+  let wantsRelay = false;
+  if (canEnable) {
+    const answer = await prompt(
+      t(
+        "Allow access across networks via the official encrypted Relay? A free allowance applies. [y/N] ",
+        "是否允许通过官方加密中继跨网络访问？含免费额度。[y/N] ",
+      ),
+    );
+    wantsRelay = answer === "y" || answer === "yes";
+    if (wantsRelay) {
+      if (!sameAccount(cloud("status")) || !verified()) {
+        console.error(t("The account or Host changed. Check", "账号或主机已变更，请检查"), command, "cli cloud status");
+        return false;
+      }
+      console.log(t("Connecting to Relay…", "正在连接中继…"));
+      if (!(await connectedRelay(request, pause))) {
+        console.error(
+          t("Signed in. Check Relay before connecting.", "已登录。中继尚未连通，请检查。"),
+          command,
+          "cli host relay",
+        );
+        return false;
+      }
+    }
+  }
+  const sync = cloud("sync");
+  if (!sameAccount(sync) || sync.data.heartbeatFailure) {
+    console.error(
+      t("Signed in. Could not update the Host list. Retry with", "已登录，主机列表更新失败。请重试"),
+      command,
+      "cli cloud sync",
+    );
+    return false;
+  }
+  // Publication can lag behind a successful sync. Only retry the directory read.
+  const expectRelay = wantsRelay || current?.relayConfigured;
+  let entry;
+  let routes = [];
+  for (const delay of [0, 1200, 2500]) {
+    if (delay) await pause(delay);
+    const directory = cloud("hosts");
+    if (directory?.hostId !== bound.hostId) {
+      entry = null;
+      break;
+    }
+    entry = directory.data?.hosts?.find((h) => h.hostId === bound.hostId);
+    routes = parseCloudHostRoutes(entry?.routes ?? []);
+    if (entry?.online && (!expectRelay || routes.some((route) => route.kind === "relay"))) break;
+  }
+  if (!entry?.online) {
+    console.error(
+      t("Signed in. This computer is not confirmed online. Check", "已登录，尚未确认这台电脑在线。请检查"),
+      command,
+      "cli cloud hosts",
+    );
+    return false;
+  }
+  const relay = routes.some((route) => route.kind === "relay") && (wantsRelay || current?.relay?.connected);
+  const direct = routes.some((route) => route.kind !== "relay");
+  if (!relay && (wantsRelay || (!direct && (expectRelay || !canEnable || entry.routes?.length)))) {
+    console.error(
+      t("Signed in. Remote access is not confirmed. Check", "已登录，尚未确认远程访问可用，请检查"),
+      command,
+      "cli host relay",
+    );
+    return false;
+  }
+  if (!routes.length) {
+    console.log(
+      t("Signed in for local use. For remote access, run", "已登录，目前仅限本机使用。需要远程连接时运行"),
+      command,
+      "connect",
+    );
+    return true;
+  }
   console.log(
     t(
-      "\nPair one trusted device. Options 1 and 2 use the configured encrypted Relay or enable the official Relay. Both allow running commands as this user.",
-      "\n配对一台可信设备。选 1 或 2 将使用已配置的加密中继，未配置时启用官方中继。两者均可用当前账户执行命令。",
+      "On your phone or tablet, sign in to the same Ramulus account. Open My Hosts and select Connect on this Linux computer.",
+      "在手机或平板上登录同一 Ramulus 账号，打开「我的 Host」，在这台 Linux 电脑旁选择「连接」。",
+    ),
+  );
+  if (!relay) console.log(t("Use the same LAN or configured private network.", "请使用同一局域网或已配置的私有网络。"));
+  return true;
+}
+
+async function connect(options) {
+  const { request, verified, t, command, port, localPair } = options;
+  console.log(
+    t(
+      "\nChoose how to connect. Options 1 and 2 use the configured encrypted Relay or enable the official Relay. Both allow running commands as this user.",
+      "\n选择连接方式。选 1 或 2 将使用已配置的加密中继，未配置时启用官方中继。两者均可用当前账户执行命令。",
     ),
   );
   console.log(
@@ -130,9 +259,16 @@ async function connect({ request, verified, t, command, port, localPair }) {
       "3  通过 SSH 连接本地浏览器 · 本机操作员权限，不注册新中继",
     ),
   );
-  const choice = await ask(t("Choose 1–3, or press Enter to skip > ", "选择 1–3，回车跳过 > "));
-  if (!["1", "2", "3"].includes(choice)) return null;
+  console.log(
+    t(
+      "4  My Ramulus account · connect personal devices with the same account and full access",
+      "4  我的 Ramulus 账号 · 在自己的设备上登录同一账号，获得完整访问权限",
+    ),
+  );
+  const choice = await ask(t("Choose 1–4, or press Enter to skip > ", "选择 1–4，回车跳过 > "));
+  if (!["1", "2", "3", "4"].includes(choice)) return null;
   if (!verified()) return false;
+  if (choice === "4") return connectAccount(options);
   if (choice === "3") {
     const link = localPair();
     if (!link) return false;
@@ -385,11 +521,11 @@ export async function onboard(options) {
       paired !== null &&
       (await ask(
         paired
-          ? t("Invite another device? [y/N] ", "为另一台设备生成新邀请？[y/N] ")
+          ? t("Choose another connection method? [y/N] ", "继续选择其他连接方式？[y/N] ")
           : t("Choose a connection method again? [y/N] ", "重新选择连接方式？[y/N] "),
       )) === "y"
     );
-    console.log(t("New invitation", "再次生成邀请"), command, "connect");
+    console.log(t("Connection options", "连接选项"), command, "connect");
     return stopped ? await stopped : paired === false ? 1 : 0;
   } finally {
     process.off("SIGTERM", stop);

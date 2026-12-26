@@ -287,10 +287,22 @@ export function useUnmanagedNativeSummary() {
       totalActionable,
       loading: loading || refreshing,
       error,
+      retryable: invRes.retryable,
       refreshInventory,
       refresh: async () => {
         await Promise.all([refreshInventory(true), refreshPlugins(true)]);
       },
     };
-  }, [allGroups, host.client, inventory, loading, refreshing, error, refreshInventory, plugins, refreshPlugins]);
+  }, [
+    allGroups,
+    host.client,
+    inventory,
+    loading,
+    refreshing,
+    error,
+    invRes.retryable,
+    refreshInventory,
+    plugins,
+    refreshPlugins,
+  ]);
 }

@@ -222,12 +222,14 @@ describe("Session split-drag performance, webview shielding, cross-pane preserva
       );
     }
 
+    const prefetch = vi.fn();
     const wbDest: DestDef = {
       id: "workbench",
       label: "rail.workbench",
       icon: "panels",
       Crumb: () => null,
       tabs: {
+        prefetch,
         seed: () => ["agent:a1"],
         useInfo: (key) => ({ title: key }),
         Render: ({ tabKey, paneId }) => <TrackedTab tabKey={tabKey} paneId={paneId} />,
@@ -273,8 +275,48 @@ describe("Session split-drag performance, webview shielding, cross-pane preserva
         </HostProvider>
       </I18nProvider>
     );
-    return { api, host, client, stage, mounts, unmounts, seenPaneByKey };
+    return { api, host, client, stage, mounts, unmounts, seenPaneByKey, prefetch };
   }
+
+  it("skips outgoing idle layouts and keeps a returning file at full opacity", () => {
+    const { host, client, stage, unmounts, prefetch } = createTrackedStage(["agent:a", "file:book.pdf"]);
+    try {
+      render(stage(false));
+      const select = (key: string) => {
+        const tab = document.querySelector(`.tab[data-key="${key}"]`)!;
+        fireEvent.pointerDown(tab, { pointerId: 2, pointerType: "mouse", button: 0 });
+        fireEvent.pointerUp(tab, { pointerId: 2, pointerType: "mouse", button: 0 });
+        fireEvent.click(tab);
+      };
+      select("file:book.pdf");
+      expect(prefetch).toHaveBeenCalledOnce();
+      const file = document.querySelector<HTMLElement>('[data-tab-panel="file:book.pdf"]')!;
+      const animate = vi.fn();
+      file.animate = animate;
+      select("agent:a");
+      expect(file.querySelector("[data-tab-keyframes]")).toBeNull();
+      expect(file.hasAttribute("inert")).toBe(true);
+      select("file:book.pdf");
+      expect(prefetch).toHaveBeenCalledOnce();
+      expect(file.hasAttribute("inert")).toBe(false);
+      expect(animate).not.toHaveBeenCalled();
+      expect(unmounts.size).toBe(0);
+
+      // Allow a style pass to pause running keyframes before skipping their subtree.
+      const content = file.querySelector(".tracked-session")!;
+      content.dispatchEvent(new Event("animationstart", { bubbles: true }));
+      content.dispatchEvent(new Event("animationstart", { bubbles: true }));
+      content.dispatchEvent(new Event("animationcancel", { bubbles: true }));
+      select("agent:a");
+      expect(content.getAttribute("data-tab-keyframes")).toBe("1");
+      select("file:book.pdf");
+      content.dispatchEvent(new Event("animationend", { bubbles: true }));
+      expect(file.querySelector("[data-tab-keyframes]")).toBeNull();
+    } finally {
+      host.stop();
+      client.dispose();
+    }
+  });
 
   it("moves warm tabs between populated panes and merges without carrying live layout boxes across containers", () => {
     const keys = ["agent:a", "agent:b", "agent:c", "agent:d"];

@@ -30,11 +30,12 @@ afterEach(() => {
   if (typeof localStorage !== "undefined") localStorage.clear();
 });
 
-async function mountHistory() {
+async function mountHistory(reactStrictMode = false) {
   const fixture = createFixtureClient({ script: false, latencyMs: 0 });
   const historyClient = fixture.history;
   if (!historyClient) throw new Error("Expected fixture.history");
   const commandSpy = vi.spyOn(fixture, "command");
+  const initialRead = reactStrictMode ? vi.spyOn(historyClient, "sessions") : null;
   const host = createHostStore(fixture);
   host.start();
   disposers.push(() => {
@@ -122,6 +123,7 @@ async function mountHistory() {
         </UiContext.Provider>
       </HostProvider>
     </I18nProvider>,
+    { reactStrictMode },
   );
 
   await waitFor(() => expect(useHistoryUi.getState().facets?.total).toBeGreaterThan(0), { timeout: 15_000 });
@@ -129,6 +131,7 @@ async function mountHistory() {
   await within(screen.getByTestId("sidebar")).findByLabelText("Search history, messages or paths…");
   return {
     ...utils,
+    initialRead,
     fixture,
     host,
     commandSpy,
@@ -141,6 +144,11 @@ async function mountHistory() {
 }
 
 describe("History Destination UI & Fixture Client (M5)", () => {
+  it("only dispatches the active first page when Strict Mode remounts history", async () => {
+    const { initialRead } = await mountHistory(true);
+    expect(initialRead).toHaveBeenCalledOnce();
+  });
+
   it("keeps one import action in an empty History and restores the toolbar on refresh", async () => {
     const { fixture } = await mountHistory();
     const history = fixture.history!;
@@ -205,8 +213,8 @@ describe("History Destination UI & Fixture Client (M5)", () => {
   it("preserves rows during a same-scope refresh and removes the selection and cached titles after denial", async () => {
     const { fixture } = await mountHistory();
     const selected = Object.values(useHistoryUi.getState().knownSessions)[0]!;
-    let deny = () => {};
-    vi.spyOn(fixture.history!, "sessions").mockImplementationOnce(
+    let deny!: () => void;
+    const sessions = vi.spyOn(fixture.history!, "sessions").mockImplementationOnce(
       () =>
         new Promise((_, reject) => {
           deny = () => reject(new HostRequestError(403, "http_error", "Denied"));
@@ -217,6 +225,7 @@ describe("History Destination UI & Fixture Client (M5)", () => {
       useHistoryUi.getState().selectPreview(selected);
       useHistoryUi.getState().bumpRefresh();
     });
+    await waitFor(() => expect(sessions).toHaveBeenCalledOnce());
     expect(stage.textContent).toContain(selected.title);
     await act(async () => deny());
     expect(useHistoryUi.getState().selectedKey).toBeNull();
@@ -352,6 +361,10 @@ describe("History Destination UI & Fixture Client (M5)", () => {
     fireEvent.click(loadMore);
     expect(searchSpy).toHaveBeenLastCalledWith(expect.objectContaining({ q: "Master-Detail", cursor: "current-page" }));
 
+    expect(loadMore.getAttribute("aria-busy")).toBe("true");
+    expect(loadMore.querySelector(".loading-dots")).toBeNull();
+    await waitFor(() => expect(loadMore.querySelectorAll(".loading-dots > span")).toHaveLength(3));
+    expect(screen.getByRole("button", { name: "Load more history" })).toBe(loadMore);
     await act(async () => finishOldPage());
     expect(loadMore.disabled).toBe(true);
     expect(screen.queryByRole("button", { name: /优化 SQLite FTS5/ })).toBeNull();
@@ -418,7 +431,10 @@ describe("History Destination UI & Fixture Client (M5)", () => {
 
     act(() => useHistoryUi.getState().selectPreview(session, { turnIndex: 2 }));
     await waitFor(() => expect(container.querySelector('[data-hist-turn="2"]')).toBeTruthy());
-    fireEvent.click(screen.getByRole("button", { name: "Load earlier turns" }));
+    const older = screen.getByRole("button", { name: "Load earlier turns" });
+    fireEvent.click(older);
+    expect(older.getAttribute("aria-busy")).toBe("true");
+    await waitFor(() => expect(older.querySelector(".loading-dots")).toBeTruthy());
     expect(olderSignal?.aborted).toBe(false);
 
     act(() => useHistoryUi.getState().selectPreview(session, { turnIndex: 1 }));

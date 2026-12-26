@@ -11,6 +11,7 @@ interface FieldSpec {
   label: string;
   value?: string;
   placeholder?: string;
+  maxLength?: number;
   help?: ReactNode;
   mono?: boolean;
   optional?: boolean;
@@ -109,6 +110,7 @@ function FormBody({ o, close }: { o: FormDialogOptions; close: () => void }) {
               className={action ? `${f.mono ? "mono" : ""}` : `input${f.mono ? " mono" : ""}`}
               value={values[f.id] ?? ""}
               placeholder={f.placeholder}
+              maxLength={f.maxLength}
               aria-invalid={!!err}
               autoComplete="off"
               // biome-ignore lint/a11y/noAutofocus: desktop keyboard-first dialog entry; gated off on virtual-keyboard devices

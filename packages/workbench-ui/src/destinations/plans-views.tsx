@@ -1,4 +1,5 @@
 import { entityCopyItems } from "../model/entity-copy.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./plans.css";
 import "../styles/pages.css";
 import {
@@ -972,12 +973,10 @@ function Overview() {
       >
         {activeConnection === "live" ? (
           <EmptyPlans />
+        ) : activeConnection === "connecting" ? (
+          <SurfacePending variant="list" labelKey="plans.loading" />
         ) : (
-          <EmptyState
-            surface="destination"
-            scene="offline"
-            title={t(activeConnection === "connecting" ? "plans.loading" : "plans.unavailable")}
-          />
+          <EmptyState surface="destination" scene="offline" title={t("plans.unavailable")} />
         )}
       </PullToRefresh>
     );
@@ -1081,9 +1080,12 @@ function Overview() {
             ) : null}
           </div>
         ) : null}
-        {activeConnection !== "live" && (
-          <p className="empty-note">{t(activeConnection === "connecting" ? "plans.loading" : "plans.unavailable")}</p>
-        )}
+        {activeConnection !== "live" &&
+          (activeConnection === "connecting" ? (
+            <SurfacePending variant="inline" labelKey="plans.loading" />
+          ) : (
+            <p className="empty-note">{t("plans.unavailable")}</p>
+          ))}
         <PendingPlanResults />
         <h2 className="dsec">
           {t("plans.automations")} <span className="n">{filteredSchedules.length}</span>
@@ -1192,18 +1194,26 @@ function Missing({ run }: { run?: boolean }) {
       s.connection === "connecting" ||
       Boolean(s.hostSources?.some((src) => src.enabled && src.connection === "connecting")),
   );
+  const overview = (
+    <button type="button" className="btn" onClick={() => api.openTab(overviewKey, { dest: "plans" })}>
+      {t("plans.title")}
+    </button>
+  );
   return (
     <div className="stage-empty">
-      <EmptyState
-        surface="stage"
-        scene="plans"
-        title={t(waiting ? "plans.loading" : run ? "plans.runUnavailable" : "plans.removed")}
-        actions={
-          <button type="button" className="btn" onClick={() => api.openTab(overviewKey, { dest: "plans" })}>
-            {t("plans.title")}
-          </button>
-        }
-      />
+      {waiting ? (
+        <>
+          <SurfacePending labelKey="plans.loading" />
+          {overview}
+        </>
+      ) : (
+        <EmptyState
+          surface="stage"
+          scene="plans"
+          title={t(run ? "plans.runUnavailable" : "plans.removed")}
+          actions={overview}
+        />
+      )}
     </div>
   );
 }

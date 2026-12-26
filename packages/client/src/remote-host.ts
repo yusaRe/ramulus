@@ -15,6 +15,7 @@ import {
   isLoopbackHostname,
   isPrivateOrLocalHostname,
   isTailscaleIpv4Hostname,
+  lanRoutesPayload,
   normalizeShortInviteCode,
   PeerRelayDescriptor,
   type PeerRelayTransport,
@@ -1551,6 +1552,7 @@ export interface RouteObservation {
   checkedAt: number;
   status: "reachable" | "unavailable" | "rejected";
   error?: string;
+  localNetworkDenied?: boolean;
   rttMs?: number | null;
 }
 
@@ -1598,6 +1600,8 @@ export interface RemoteRecheckOptions {
   skipCurrentIfActiveWithinMs?: number;
   /** Reset exponential backoff cooldowns on unreachable higher-priority routes before probing. */
   resetCooldowns?: boolean;
+  /** Refresh signed addresses even when the active route has recent traffic. */
+  refreshRoutes?: boolean;
 }
 
 interface ActiveRoute {
@@ -1765,6 +1769,7 @@ export function createRemoteHostConnection(
   binding: RemoteHostBinding,
   scopedFetch: RouteFetch,
   onTailscaleRoute?: (origin: string | null) => void,
+  onLanRoutes?: (origins: string[] | null) => void,
 ) {
   // Relay capabilities depend on the original transport identity.
   const local = localAccess.get(scopedFetch);
@@ -1775,29 +1780,37 @@ export function createRemoteHostConnection(
   let syncedOrigin = binding.syncedTailscaleOrigin;
   const verifiedOrigins = new WeakSet<HostRoute>();
   function learnRoute(proof: HostProof) {
-    if (!onTailscaleRoute || !proof.sessionOk || !proof.tailscale) return;
-    const { origin, signature } = proof.tailscale;
-    const revision = ++routeRevision;
     const current = active;
-    if (!current) return;
-    // The legacy identity signature alone does not cover optional addresses. Verify separately
-    // off the initial snapshot path, and ignore results from superseded probes or sessions.
-    void verifyHostEd25519Signature(
-      proof.publicKey,
-      signature,
-      tailscaleRoutePayload(proof, proof.nonce, binding.grant.id, origin),
-    )
-      .then((valid) => {
-        if (
-          valid &&
-          revision === routeRevision &&
-          active === current &&
-          !stopped &&
-          current.instanceId === proof.instanceId
-        )
-          onTailscaleRoute(origin);
-      })
-      .catch(() => {});
+    if (!current || !proof.sessionOk || (!proof.tailscale && !proof.lan)) return;
+    const revision = ++routeRevision;
+    const network = networkScope;
+    // Optional addresses have independent signatures. Keep their verification off
+    // the initial snapshot path and discard results from superseded sessions.
+    const verify = (signature: string, payload: Uint8Array<ArrayBuffer>, accept: () => void) => {
+      void verifyHostEd25519Signature(proof.publicKey, signature, payload)
+        .then((valid) => {
+          if (
+            valid &&
+            revision === routeRevision &&
+            active === current &&
+            network === networkScope &&
+            !stopped &&
+            current.instanceId === proof.instanceId
+          )
+            accept();
+        })
+        .catch(() => {});
+    };
+    if (onTailscaleRoute && proof.tailscale) {
+      const { origin, signature } = proof.tailscale;
+      verify(signature, tailscaleRoutePayload(proof, proof.nonce, binding.grant.id, origin), () =>
+        onTailscaleRoute(origin),
+      );
+    }
+    if (onLanRoutes && proof.lan && binding.grant.paths.includes("lan")) {
+      const { origins, signature } = proof.lan;
+      verify(signature, lanRoutesPayload(proof, proof.nonce, binding.grant.id, origins), () => onLanRoutes(origins));
+    }
   }
   let mode = binding.mode;
   let allowNatTraversal = binding.allowNatTraversal !== false;
@@ -2244,7 +2257,15 @@ export function createRemoteHostConnection(
     );
   }
 
-  const online = () => globalThis.navigator?.onLine !== false;
+  // Native Wi-Fi and a live transport can coexist with an offline WebView.
+  const online = () => globalThis.navigator?.onLine !== false || (networkType === "wifi" && active !== null);
+  const canRefreshLan = (current: ActiveRoute) =>
+    !!onLanRoutes &&
+    binding.grant.paths.includes("lan") &&
+    mode === "auto" &&
+    current.route.kind !== "lan" &&
+    networkType !== "cellular" &&
+    networkType !== "none";
 
   function syncDirect(current: ActiveRoute, resetPath = false) {
     if (active !== current || current.route.kind !== "relay") return;
@@ -2463,9 +2484,11 @@ export function createRemoteHostConnection(
     // Recent traffic may belong to the old interface. Check even a preferred
     // VPN path before waiting for the next user request to expose a dead link.
     const cellular = networkType === "cellular";
+    const refreshRoutes = canRefreshLan(cur);
     if (
-      isPrivateLanRoute(cur.route) ||
-      (cur.route.kind !== "relay" && !binding.routes.some((route) => preferredDirect(route, cur, cellular)))
+      !refreshRoutes &&
+      (isPrivateLanRoute(cur.route) ||
+        (cur.route.kind !== "relay" && !binding.routes.some((route) => preferredDirect(route, cur, cellular))))
     ) {
       if (!cur.latency) void checkFallback(cur, "roam");
       return;
@@ -2474,7 +2497,7 @@ export function createRemoteHostConnection(
     // A late failure on an old network cannot retire the new route.
     probeStandby(cur, networkType === "cellular" ? 2_000 : 1_200);
     if (mode === "auto" && !checking) {
-      void apiRef?.recheck(false, { skipCurrentIfActiveWithinMs: 25_000 }).catch(() => {});
+      void apiRef?.recheck(false, { skipCurrentIfActiveWithinMs: 25_000, refreshRoutes }).catch(() => {});
     }
   };
 
@@ -2597,8 +2620,11 @@ export function createRemoteHostConnection(
         const awayMs = hiddenAt !== null ? Date.now() - hiddenAt : 0;
         hiddenAt = null;
         // A simultaneous network switch already schedules its own wake probe.
-        if (awayMs >= 10_000 && active && !backgroundIdle && !roamTimer && networkType !== "none" && online())
+        if (awayMs >= 10_000 && active && !backgroundIdle && !roamTimer && networkType !== "none" && online()) {
           probeStandby(active, awayMs >= 25_000 ? 1_000 : 1_500);
+          if (canRefreshLan(active) && Date.now() - active.lastAuthCheckedAt >= 10_000)
+            void apiRef?.recheck(false, { refreshRoutes: true }).catch(() => {});
+        }
         // Do NOT wipe route cooldowns on ordinary tab/app switches (avoids doomed 1.5s LAN probes on cellular);
         // cooldowns reset on actual network changes or explicit recheck(true).
         // Stagger direct-route probes past foreground SSE reconnect & snapshot catch-up bursts so RTT stays accurate.
@@ -2889,7 +2915,11 @@ export function createRemoteHostConnection(
         current.latency = { ms, at: checkedAt, warmSamples };
       }
       const nextLatencyMs = current?.latency?.ms;
-      const sameHealth = prevObs !== undefined && prevObs.status === row.status && prevObs.error === row.error;
+      const sameHealth =
+        prevObs !== undefined &&
+        prevObs.status === row.status &&
+        prevObs.error === row.error &&
+        prevObs.localNetworkDenied === row.localNetworkDenied;
       if (sameHealth && prevLatencyMs === nextLatencyMs && (!current || prevObs.rttMs === row.rttMs)) return;
       rebuildObservationsSnapshot();
       // For the active route, avoid waking React subscribers on sub-deadband micro-jitter when displayed RTT is steady.
@@ -2902,7 +2932,9 @@ export function createRemoteHostConnection(
     const timeoutMs = skipAuth && isPrivateLanRoute(route) ? routeTimeoutMs(route) : adaptiveRouteTimeoutMs(route);
     try {
       // A fresh challenge and its authenticated proof share one access decision.
-      const challengeRequired = plainLan(route) && (!current || current.lanCheck !== undefined);
+      const challengeRequired =
+        (plainLan(route) && (!current || current.lanCheck !== undefined)) ||
+        (!current && route.kind === "lan" && !!binding.syncedLanOrigins?.includes(route.origin));
       if (challengeRequired) {
         if (current) await confirmLanNetwork(current);
         else await challengeLan(route, signal, opts?.interactive);
@@ -3043,6 +3075,7 @@ export function createRemoteHostConnection(
       const unavailable = routeUnavailable(error);
       record({
         status: unavailable ? "unavailable" : "rejected",
+        ...(isLocalNetworkDenial(error) && { localNetworkDenied: true }),
         error: error instanceof Error ? error.message : String(error),
         rttMs: null,
       });
@@ -3265,7 +3298,7 @@ export function createRemoteHostConnection(
       signal.throwIfAborted();
       const currentVerified = !currentProbe || (await currentProbe);
       signal.throwIfAborted();
-      if (networkGeneration !== generation) return;
+      if (networkGeneration !== generation || !binding.routes.includes(route)) return;
       if (currentVerified) assertMatchingInstance(current, proof);
       if (currentVerified || recentlyActive()) {
         if (current.instanceId !== proof.instanceId || !preferredRouteConfirmed(route, proof.instanceId)) return;
@@ -4321,12 +4354,13 @@ export function createRemoteHostConnection(
       if (next === "auto" && active)
         void this.recheck(false, { resetCooldowns: true, skipCurrentIfActiveWithinMs: 25_000 });
     },
-    updateRoutes(nextRoutes: readonly HostRoute[], learnedOrigin?: string) {
+    updateRoutes(nextRoutes: readonly HostRoute[], learnedOrigin?: string, lanOrigins?: string[] | null) {
       if (nextRoutes.length === 0) return;
       lastRoamCheckAt = -Infinity;
       releaseSuspended();
       switching?.abort();
       syncedOrigin = learnedOrigin;
+      binding.syncedLanOrigins = lanOrigins;
       binding.routes = [...nextRoutes];
       for (const key of routeObservations.keys()) {
         if (!nextRoutes.some((route) => routeKey(route) === key)) {
@@ -4370,7 +4404,10 @@ export function createRemoteHostConnection(
       const activityWindow = force ? 0 : (recheckOpts?.skipCurrentIfActiveWithinMs ?? 0);
       const recentlyActive = () =>
         lastActivityAt > activityAtStart || (lastActivityAt > 0 && Date.now() - lastActivityAt < activityWindow);
-      const skipCurrent = recentlyActive() && Date.now() - lastProbeAt < ROUTE_PROBE_FRESH_MS;
+      const skipCurrent =
+        !(recheckOpts?.refreshRoutes && canRefreshLan(current)) &&
+        recentlyActive() &&
+        Date.now() - lastProbeAt < ROUTE_PROBE_FRESH_MS;
       const onCellular = mode === "auto" && networkType === "cellular";
       const alternatives = force
         ? ordered(binding.routes, "auto", onCellular).filter((path) => path !== current.route)
@@ -4417,6 +4454,7 @@ export function createRemoteHostConnection(
               continue;
             }
             const { path, detected } = outcome.value;
+            if (!binding.routes.includes(path)) continue;
             if (currentHealthy && current.instanceId !== detected.instanceId) {
               // A saved proof can predate a restart. Confirm both paths before reporting a conflict.
               currentHealthy = await checkCurrent();

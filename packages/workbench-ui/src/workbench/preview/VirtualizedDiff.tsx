@@ -19,6 +19,7 @@ import { useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import { useTabHidden } from "../../shell/context.ts";
 import { useUi } from "../../state/ui-store.ts";
+import { observeReadingOffset } from "../../ui/virtual-scroll.ts";
 import { observeNonZeroElementRect } from "./Controls.tsx";
 import { buildSplitRows, type DiffHunk, type DiffLine, type ParsedDiff, type SplitDiffRow } from "./diff.ts";
 import { getLoadedLanguageForPath, highlightDiffLineHtml, loadLanguageForPath } from "./source-highlight.ts";
@@ -493,6 +494,7 @@ export const VirtualizedDiff = forwardRef<
     () => parsed.hunks.reduce((count, hunk) => count + 1 + hunk.lines.length, 0) > VIRTUALIZE_THRESHOLD,
     [parsed.hunks],
   );
+  const getItemKey = useCallback((index: number) => rows[index]?.key ?? index, [rows]);
   const virtualizer = useVirtualizer({
     count: shouldVirtualize ? rows.length : 0,
     // Detach observers in hidden tabs without discarding the measured heights
@@ -507,10 +509,11 @@ export const VirtualizedDiff = forwardRef<
       if (item.kind === "truncated") return 44;
       return estimatedLineHeight;
     },
-    getItemKey: (index) => rows[index]?.key ?? index,
+    getItemKey,
     overscan: 18,
     initialRect: DEFAULT_VIRTUAL_RECT,
     observeElementRect: observeNonZeroElementRect,
+    observeElementOffset: observeReadingOffset,
     enabled: shouldVirtualize,
   });
 
@@ -548,9 +551,11 @@ export const VirtualizedDiff = forwardRef<
 
   useImperativeHandle(ref, () => ({ scrollToHunk, scrollToRow }), [scrollToHunk, scrollToRow]);
 
-  // Passively keep active hunk indicator synced from the virtualizer's top visible item.
-  const virtualItems = shouldVirtualize && !tabHidden ? virtualizer.getVirtualItems() : [];
-  const firstVisibleIdx = virtualItems[0]?.index ?? -1;
+  // Hiding detaches the scroll observers above. Keep the bounded row window
+  // mounted so returning doesn't rebuild all its syntax-highlighted spans.
+  const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : [];
+  // The first overscan row can belong to a different hunk.
+  const firstVisibleIdx = tabHidden ? -1 : (virtualizer.range?.startIndex ?? -1);
   const lastReportedHunkRef = useRef(-1);
   useEffect(() => {
     if (!shouldVirtualize || firstVisibleIdx < 0 || !onActiveHunkChange) return;

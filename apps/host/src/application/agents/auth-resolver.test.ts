@@ -38,6 +38,22 @@ describe("AuthResolver credential binding priority", () => {
       ),
     ).toThrow(/isolated account/);
 
+    expect(() =>
+      resolver.resolveForTarget(
+        {
+          workspaceId: "ws_1",
+          executor: "codex",
+          authBindingOverride: { kind: "host_credential", credentialId: "deleted" },
+        },
+        null,
+      ),
+    ).toThrow(/credential is unavailable/);
+    expect(() =>
+      resolver.resolveForTarget(
+        { workspaceId: "ws_1", executor: "codex", authBindingOverride: { kind: "account_pool", poolId: "deleted" } },
+        null,
+      ),
+    ).toThrow(/account pool is unavailable/);
     const now = Date.now();
     repo.write(() => {
       repo.saveProject({ id: "p_1", name: "Demo", personal: false, createdAt: now });

@@ -35,6 +35,7 @@ import {
 } from "../model/use-cloud-e2ee-sync.ts";
 import { saveClientFile } from "../platform-io.ts";
 import { useShell } from "../shell/context.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { writeClipboardText } from "../workbench/actions.tsx";
 import { EncryptedSharesPanel } from "./EncryptedSharesPanel.tsx";
 import { openCloudSignInDialog } from "./host/CloudSignInDialog.tsx";
@@ -65,7 +66,7 @@ export function CloudSyncCard({ cloudClient: injectedClient, kdfIterationsOverri
   const accountId = session?.user.id ?? null;
 
   const [vaultStatus, setVaultStatus] = useState<CloudSyncVaultStatus | null>(null);
-  const [loadingVault, setLoadingVault] = useState(false);
+  const [loadingVault, setLoadingVault] = useState(Boolean(accountId));
   const [unlockedKey, setUnlockedKey] = useState(() =>
     accountId ? loadStoredSyncKey(accountId, syncStateOptions) : null,
   );
@@ -73,6 +74,12 @@ export function CloudSyncCard({ cloudClient: injectedClient, kdfIterationsOverri
     accountId ? loadLocalSyncState(accountId, syncStateOptions) : loadLocalSyncState("_anon", syncStateOptions),
   );
   const [showDeferred, setShowDeferred] = useState(false);
+  useEffect(() => {
+    if (!accountId) return;
+    const refresh = () => setLocalState(loadLocalSyncState(accountId, syncStateOptions));
+    window.addEventListener("ramulus:cloud-settings", refresh);
+    return () => window.removeEventListener("ramulus:cloud-settings", refresh);
+  }, [accountId, syncStateOptions]);
   const activeConflicts = localState.pendingConflicts.filter((item) => localState.enabledNamespaces[item.namespace]);
   const pendingConflicts: PendingCloudConflict[] = activeConflicts
     .filter((item) => !item.deferredAt || showDeferred)
@@ -162,7 +169,10 @@ export function CloudSyncCard({ cloudClient: injectedClient, kdfIterationsOverri
   useEffect(() => {
     const onAuth = () => {
       const next = loadStoredCloudSession();
-      if (next?.user.id !== accountId) setVaultStatus(null);
+      if (next?.user.id !== accountId) {
+        setVaultStatus(null);
+        setLoadingVault(Boolean(next));
+      }
       setSession(next);
       setUnlockedKey(next ? loadStoredSyncKey(next.user.id, syncStateOptions) : null);
       if (next) setLocalState(loadLocalSyncState(next.user.id, syncStateOptions));
@@ -740,7 +750,7 @@ export function CloudSyncCard({ cloudClient: injectedClient, kdfIterationsOverri
         </div>
       ) : loadingVault && !vaultStatus && !unlockedKey ? (
         <div className="rm-sync-panel">
-          <span className="rm-sync-sub">…</span>
+          <SurfacePending variant="lines" />
         </div>
       ) : !isConfigured || forceResetVault ? (
         <form className="rm-sync-panel" onSubmit={(e) => void handleEnableSync(e)}>

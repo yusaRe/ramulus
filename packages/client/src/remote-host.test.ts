@@ -244,7 +244,9 @@ describe("native local network access", () => {
     await conn.client.prepareRoute();
     expect(conn.path()).toBe("relay");
     expect(dialed).toEqual(["relay"]);
+    expect(conn.observations().find((obs) => obs.kind === "lan")?.localNetworkDenied).toBe(true);
     await conn.setMode("lan");
+    expect(conn.observations().find((obs) => obs.kind === "lan")?.localNetworkDenied).toBeUndefined();
     expect(conn.path()).toBe("lan");
     expect(ensureAccess.mock.calls).toEqual([[false], [true]]);
     expect(dialed).toEqual(["relay", "lan-challenge", "lan"]);

@@ -25,8 +25,10 @@ import { useUi } from "../../state/ui-store.ts";
 import { CloneProgressCard } from "../../ui/CloneProgressCard.tsx";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { usePanelVisible } from "../../ui/KeepAlivePanels.tsx";
+import { LoadMoreButton } from "../../ui/LoadMoreButton.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
 import { ServiceBrandIcon } from "../../ui/ServiceBrandIcon.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardDone, WizardOptionCard, WizardOptionGroup } from "../../ui/Wizard.tsx";
 import { formatCompactCount } from "./aggregate.ts";
 import { extractGitHubOwner, LibraryItemIcon } from "./LibraryItemIcon.tsx";
@@ -888,7 +890,7 @@ function SkillPreviewDialog({
         ) : null}
 
         {loading ? (
-          <p className="empty-note">{t("file.loading")}</p>
+          <SurfacePending variant="lines" labelKey="file.loading" />
         ) : error ? (
           <div className="notice">{error}</div>
         ) : preview ? (
@@ -1890,11 +1892,10 @@ function MarketContent({
   const setQuery = embedded?.setQuery ?? setMarketQuery;
   const [skillTab, setSkillTab] = useState<SkillTab>("popular");
   const [skillCategory, setSkillCategory] = useState<(typeof SKILL_CATEGORIES)[number]>("all");
-  const [skillPage, setSkillPage] = useState(0);
+  const [nextSkillPage, setNextSkillPage] = useState<number | null>(null);
   const [skillItems, setSkillItems] = useState<MarketSkillItem[]>([]);
   const [loadingSkills, setLoadingSkills] = useState(kind === "skills");
   const [skillsError, setSkillsError] = useState<string | null>(null);
-  const [hasMoreSkills, setHasMoreSkills] = useState(true);
 
   const [mcpView, setMcpView] = useState<McpMarketView>("popular");
   const [mcpCategory, setMcpCategory] = useState<(typeof MCP_CATEGORIES)[number]>("all");
@@ -2056,9 +2057,13 @@ function MarketContent({
     [marketKey, host.resources],
   );
 
+  // A retry or subsequent page belongs to the same search as the first page.
+  const marketSignal = useRef<AbortSignal | undefined>(undefined);
+
   // Fetch Skills Market
   const loadSkills = useCallback(
-    async (q: string, tab: SkillTab, page: number, append: boolean, signal?: AbortSignal) => {
+    async (q: string, tab: SkillTab, page = 0) => {
+      const signal = marketSignal.current;
       const fetchSkills = host.client.librarySkillsMarket?.bind(host.client);
       if (!fetchSkills) {
         setLoadingSkills(false);
@@ -2070,21 +2075,23 @@ function MarketContent({
         const key = tab === "popular" && !page ? marketKey(q) : null;
         const res = await readPage(key, (inner) => fetchSkills(q, inner, { tab, page }), signal);
         if (signal?.aborted) return;
-        setHasMoreSkills(!q.trim() && res.length >= 25);
+        setNextSkillPage(!q.trim() && res.length >= 25 ? page + 1 : null);
         setSkillItems((prev) => {
-          if (!append) return res;
+          if (!page) return res;
           const seen = new Set(prev.map((x) => x.id));
           return [...prev, ...res.filter((x) => !seen.has(x.id))];
         });
       } catch (err) {
         if (!signal?.aborted) {
-          setSkillsError(err instanceof Error ? err.message : String(err));
+          const message = err instanceof Error ? err.message : String(err);
+          if (page) api.overlays.toast(message, { kind: "err" });
+          else setSkillsError(message);
         }
       } finally {
         if (!signal?.aborted) setLoadingSkills(false);
       }
     },
-    [host.client, marketKey, readPage],
+    [api.overlays, host.client, marketKey, readPage],
   );
 
   useEffect(() => {
@@ -2094,10 +2101,11 @@ function MarketContent({
     }
     const ac = new AbortController();
     setLoadingSkills(true);
-    setSkillPage(0);
+    marketSignal.current = ac.signal;
+    setNextSkillPage(null);
     const timer = setTimeout(
       () => {
-        void loadSkills(query.trim(), skillTab, 0, false, ac.signal);
+        void loadSkills(query.trim(), skillTab);
       },
       searchDelay(query, skillTab),
     );
@@ -2109,7 +2117,8 @@ function MarketContent({
 
   // Fetch MCP Market (paginated via libraryMcpMarketPage with fallback)
   const loadMcp = useCallback(
-    async (q: string, view: McpMarketView, cursor?: string, append = false, signal?: AbortSignal) => {
+    async (q: string, view: McpMarketView, cursor?: string) => {
+      const signal = marketSignal.current;
       setLoadingMcp(true);
       setMcpError(null);
       try {
@@ -2124,7 +2133,7 @@ function MarketContent({
           if (signal?.aborted) return;
           setMcpNextCursor(page.nextCursor);
           setMcpItems((prev) => {
-            if (!append) return page.items;
+            if (!cursor) return page.items;
             const seen = new Set(prev.map((x) => x.id));
             return [...prev, ...page.items.filter((x) => !seen.has(x.id))];
           });
@@ -2136,13 +2145,15 @@ function MarketContent({
         }
       } catch (err) {
         if (!signal?.aborted) {
-          setMcpError(err instanceof Error ? err.message : String(err));
+          const message = err instanceof Error ? err.message : String(err);
+          if (cursor) api.overlays.toast(message, { kind: "err" });
+          else setMcpError(message);
         }
       } finally {
         if (!signal?.aborted) setLoadingMcp(false);
       }
     },
-    [host.client, marketKey, readPage],
+    [api.overlays, host.client, marketKey, readPage],
   );
 
   useEffect(() => {
@@ -2151,10 +2162,12 @@ function MarketContent({
       return;
     }
     const ac = new AbortController();
+    marketSignal.current = ac.signal;
     setLoadingMcp(true);
+    setMcpNextCursor(null);
     const timer = setTimeout(
       () => {
-        void loadMcp(query.trim(), mcpView, undefined, false, ac.signal);
+        void loadMcp(query.trim(), mcpView);
       },
       searchDelay(query, mcpView),
     );
@@ -2759,7 +2772,7 @@ function MarketContent({
     );
     const fromSource = skills && looksLikeRepoOrPathSource(query);
     const choices = skills ? visibleSkillItems : quickMcpList.length ? quickMcpList : visibleMcpItems;
-    const retry = () => (skills ? loadSkills(query.trim(), skillTab, 0, false) : loadMcp(query.trim(), mcpView));
+    const retry = () => (skills ? loadSkills(query.trim(), skillTab) : loadMcp(query.trim(), mcpView));
     return (
       <div className="lib-market-page">
         <LibraryError mutation={mutation} />
@@ -2815,9 +2828,7 @@ function MarketContent({
             </button>
           </div>
         ) : busy && !choices.length ? (
-          <p role="status" className="empty-note">
-            <span className="spin" /> {t("library.loading")}
-          </p>
+          <SurfacePending variant="lines" labelKey="library.loading" />
         ) : choices.length ? (
           <ul className="library-rows lib-discovery-rows" aria-busy={busy} inert={busy}>
             {choices.slice(0, 6).map((item) => {
@@ -3530,7 +3541,7 @@ function MarketContent({
                 type="button"
                 className="btn sm primary"
                 disabled={loadingSkills}
-                onClick={() => void loadSkills(query.trim(), skillTab, 0, false)}
+                onClick={() => void loadSkills(query.trim(), skillTab)}
               >
                 {loadingSkills ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
                 <span>{t("library.market.retry")}</span>
@@ -3574,7 +3585,7 @@ function MarketContent({
                   type="button"
                   className="btn xs"
                   disabled={loadingSkills}
-                  onClick={() => void loadSkills(query.trim(), skillTab, skillPage, false)}
+                  onClick={() => void loadSkills(query.trim(), skillTab)}
                 >
                   <Icon name="reload" cls="xs" />
                   <span>{t("library.market.retry")}</span>
@@ -3655,21 +3666,15 @@ function MarketContent({
               })}
             </div>
 
-            {hasMoreSkills && !query.trim() ? (
+            {nextSkillPage !== null && !query.trim() ? (
               <div className="lib-mkt-load-more">
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={loadingSkills}
-                  onClick={() => {
-                    const next = skillPage + 1;
-                    setSkillPage(next);
-                    void loadSkills("", skillTab, next, true);
-                  }}
-                >
-                  {loadingSkills ? <span className="spin" /> : <Icon name="down" cls="xs" />}
-                  <span>{t("library.market.loadMore")}</span>
-                </button>
+                <LoadMoreButton
+                  className="sm"
+                  icon="down"
+                  pending={loadingSkills}
+                  onClick={() => void loadSkills("", skillTab, nextSkillPage)}
+                  label={t("library.market.loadMore")}
+                />
               </div>
             ) : null}
           </>
@@ -3799,7 +3804,7 @@ function MarketContent({
               type="button"
               className="btn sm primary"
               disabled={loadingMcp}
-              onClick={() => void loadMcp(query.trim(), mcpView, undefined, false)}
+              onClick={() => void loadMcp(query.trim(), mcpView)}
             >
               {loadingMcp ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
               <span>{t("library.market.retry")}</span>
@@ -3843,7 +3848,7 @@ function MarketContent({
                 type="button"
                 className="btn xs"
                 disabled={loadingMcp}
-                onClick={() => void loadMcp(query.trim(), mcpView, undefined, false)}
+                onClick={() => void loadMcp(query.trim(), mcpView)}
               >
                 <Icon name="reload" cls="xs" />
                 <span>{t("library.market.retry")}</span>
@@ -3981,15 +3986,13 @@ function MarketContent({
 
           {mcpNextCursor ? (
             <div className="lib-mkt-load-more">
-              <button
-                type="button"
-                className="btn sm"
-                disabled={loadingMcp}
-                onClick={() => void loadMcp(query.trim(), mcpView, mcpNextCursor, true)}
-              >
-                {loadingMcp ? <span className="spin" /> : <Icon name="down" cls="xs" />}
-                <span>{t("library.market.loadMore")}</span>
-              </button>
+              <LoadMoreButton
+                className="sm"
+                icon="down"
+                pending={loadingMcp}
+                onClick={() => void loadMcp(query.trim(), mcpView, mcpNextCursor)}
+                label={t("library.market.loadMore")}
+              />
             </div>
           ) : null}
         </>

@@ -112,6 +112,10 @@ export const ExecutorAuthInfo = z.object({
 });
 export type ExecutorAuthInfo = z.infer<typeof ExecutorAuthInfo>;
 
+/** Readback of the requested native action, separate from the adapter acknowledgement. */
+export const AccountReadback = z.enum(["observed", "mismatch", "unknown"]);
+export type AccountReadback = z.infer<typeof AccountReadback>;
+
 export const ProfileProbeResult = z.object({
   state: ExecutorAuthInfo.shape.state,
   account: AccountSummary.nullable(),
@@ -408,6 +412,67 @@ export const ExecutorBindingUpsertInput = z.object({
 });
 export type ExecutorBindingUpsertInput = z.infer<typeof ExecutorBindingUpsertInput>;
 
+/** Ordered binding lookup shared by execution, operator inspection and impact previews. */
+export function selectExecutorBinding(
+  bindings: readonly ExecutorBinding[],
+  executor: ExecutorBinding["executor"],
+  workspaceId: string,
+  projectId?: string | null,
+) {
+  const eligible = bindings.filter((b) => b.executor === executor);
+  return (
+    eligible.find((b) => b.scope.kind === "workspace" && b.scope.workspaceId === workspaceId) ??
+    eligible.find((b) => b.scope.kind === "project" && b.scope.projectId === projectId) ??
+    eligible.find((b) => b.scope.kind === "executor_default") ??
+    null
+  );
+}
+
+const reviewedVersion = z.string().length(64).optional();
+export const AccountChange = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("resolve"), executor: ExecutorId, workspaceId: Id }),
+  z.strictObject({ action: z.literal("bind"), input: ExecutorBindingUpsertInput.strict(), version: reviewedVersion }),
+  z.strictObject({ action: z.literal("unbind"), id: Id, version: reviewedVersion }),
+  z.strictObject({
+    action: z.literal("updatePool"),
+    id: Id,
+    input: AccountPoolUpdateInput.strict(),
+    version: reviewedVersion,
+  }),
+  z.strictObject({ action: z.literal("removePool"), id: Id, version: reviewedVersion }),
+]);
+export type AccountChange = z.input<typeof AccountChange>;
+export const BindingSummary = ExecutorBinding.pick({ id: true, scope: true, target: true }).extend({
+  customBinary: z.boolean(),
+  environmentKeys: z.array(z.string()),
+});
+export const AccountImpact = z.object({
+  action: z.enum(["resolve", "bind", "unbind", "updatePool", "removePool"]),
+  executor: ExecutorId,
+  status: z.enum(["resolved", "unchanged", "preview", "applied"]),
+  version: z.string().nullable(),
+  binding: BindingSummary.nullable(),
+  inherited: BindingSummary.nullable(),
+  poolId: Id.nullable(),
+  affectedBindings: z.array(Id),
+  affectedWorkspaces: z.array(Id),
+  fallbackBindings: z.array(z.object({ workspaceId: Id, binding: BindingSummary.nullable() })).optional(),
+  affectedSessions: z.array(Id),
+  /** Sessions inheriting a changed binary or environment, even with a direct account override. */
+  launchSettingsSessions: z.array(Id).optional(),
+  leasedSessions: z.array(Id),
+  members: z
+    .array(
+      z.object({
+        id: z.string().nullable(),
+        kind: z.enum(["native_default", "host_credential", "isolated_profile"]),
+        enabled: z.boolean(),
+      }),
+    )
+    .optional(),
+});
+export type AccountImpact = z.infer<typeof AccountImpact>;
+
 // ── Local Multi-Account Discovery & Safe Credential / RT Import ──
 
 export const ImportSupportedExecutor = z.enum(["codex", "claude", "agy"]);
@@ -555,6 +620,7 @@ export const AccountVaultRoutes = {
   profile: (id: string) => `/api/agent-profiles/${encodeURIComponent(id)}`,
   profileProbe: (id: string) => `/api/agent-profiles/${encodeURIComponent(id)}/probe`,
   bindings: "/api/executor-bindings",
+  accountChange: "/api/executor-bindings/review",
   binding: (id: string) => `/api/executor-bindings/${encodeURIComponent(id)}`,
   pools: "/api/account-pools",
   pool: (id: string) => `/api/account-pools/${encodeURIComponent(id)}`,

@@ -236,6 +236,12 @@ describe("createSystemPermissionsController", () => {
     const lnReq = await ctrl.request("local_network");
     expect(probeMdns).toHaveBeenCalledTimes(1);
     expect(lnReq.triggered).toBe(true);
+    const afterRequest = await ctrl.inspect();
+    expect(afterRequest.permissions.find((p) => p.id === "local_network")).toMatchObject({
+      status: "managed_by_os",
+      detail: "probe_sent",
+    });
+    expect(afterRequest.lastLocalNetworkTest).toBeNull();
 
     // Notifications -> triggers localized test notification
     const notifRes = await ctrl.request("notifications");

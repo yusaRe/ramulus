@@ -641,7 +641,9 @@ export function CapabilityRoutingPage({
   useEnsureExecutorModels(true);
   const executors = useMemo(() => getOrderedExternalExecutors(executorsRaw), [executorsRaw]);
   const library = useHostTree((s) => s.library);
-  const mutation = useLibraryMutation(null);
+  const baseMutation = useLibraryMutation(null);
+  const supportsSettings = !!host.client.libraryNativeStatus;
+  const mutation = { ...baseMutation, locked: baseMutation.locked || !supportsSettings };
   const [recommending, setRecommending] = useState(false);
   const [expandedRefs, setExpandedRefs] = useState<Set<RoleArchetype>>(() => new Set());
   const [previewSuiteName, setPreviewSuiteName] = useState<string | null>(null);

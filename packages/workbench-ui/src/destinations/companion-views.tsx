@@ -30,7 +30,7 @@ import { keyType, type ShellApi } from "../shell/api.ts";
 import { useFormTier, useShell } from "../shell/context.ts";
 import { useUi } from "../state/ui-store.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { deferredSurface } from "../ui/lazy-chunk.tsx";
+import { deferredSurface, SurfacePending } from "../ui/lazy-chunk.tsx";
 import type { MenuItem } from "../ui/overlays.tsx";
 import { writeClipboardText } from "../workbench/actions.tsx";
 import { WorkbenchTabRender } from "../workbench/index.tsx";
@@ -38,11 +38,13 @@ import { wsAndRest } from "../workbench/keys.ts";
 import { FileView } from "../workbench/lazy-surfaces.ts";
 import { useCompanionTabInfo } from "./companion.tsx";
 
-const CompanionList = deferredSurface(() =>
-  import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+const CompanionList = deferredSurface(
+  () => import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+  <SurfacePending variant="sidebar" />,
 );
-export const CompanionPanel = deferredSurface(() =>
-  import("../companion/CompanionPanel.tsx").then((m) => ({ default: m.CompanionPanel })),
+export const CompanionPanel = deferredSurface(
+  () => import("../companion/CompanionPanel.tsx").then((m) => ({ default: m.CompanionPanel })),
+  <SurfacePending variant="sidebar" />,
 );
 const CompanionEmptySanctuary = deferredSurface(() =>
   import("../companion/CompanionCreateWizard.tsx").then((m) => ({ default: m.CompanionEmptySanctuary })),
@@ -251,6 +253,8 @@ export function NewCompanionAction() {
     </button>
   );
 }
+
+export { CompanionActivityLabel };
 
 export function CompanionCrumb({ tabKey }: { tabKey: string | null }) {
   // Talk owns its identity in the pane. Other destinations still need a link back to it.

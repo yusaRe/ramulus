@@ -163,6 +163,54 @@ export function matchCatalogEffort(efforts: readonly string[], effort: string | 
   return efforts.includes(canonical) ? canonical : null;
 }
 
+/** Forget learned choices for one executor. Pinned defaults and orchestration remain intact. */
+export function forgetExecutorSelections<T, U>(
+  prefs: {
+    lastExecutor: string | null;
+    byExecutor: Record<string, T>;
+    byModel: Record<string, U>;
+    byWorkspace: Record<
+      string,
+      { executor: string | null; byExecutor?: Record<string, T> | undefined; updatedAt: number }
+    >;
+  },
+  rawExec: string,
+) {
+  const nextByExecutor = { ...prefs.byExecutor };
+  delete nextByExecutor[rawExec];
+  const prefix = `${rawExec}::`;
+  const nextByModel: Record<string, U> = {};
+  for (const [k, v] of Object.entries(prefs.byModel)) {
+    if (!k.startsWith(prefix)) nextByModel[k] = v;
+  }
+  const nextByWorkspace: Record<
+    string,
+    { executor: string | null; byExecutor?: Record<string, T>; updatedAt: number }
+  > = {};
+  for (const [wsId, entry] of Object.entries(prefs.byWorkspace)) {
+    let wsByExec = entry.byExecutor;
+    if (wsByExec && rawExec in wsByExec) {
+      const trimmed = { ...wsByExec };
+      delete trimmed[rawExec];
+      wsByExec = Object.keys(trimmed).length > 0 ? trimmed : undefined;
+    }
+    const nextExec = entry.executor === rawExec ? null : entry.executor;
+    if (nextExec || wsByExec) {
+      nextByWorkspace[wsId] = {
+        executor: nextExec,
+        ...(wsByExec ? { byExecutor: wsByExec } : {}),
+        updatedAt: entry.updatedAt,
+      };
+    }
+  }
+  return {
+    lastExecutor: prefs.lastExecutor === rawExec ? null : prefs.lastExecutor,
+    byExecutor: nextByExecutor,
+    byModel: nextByModel,
+    byWorkspace: nextByWorkspace,
+  };
+}
+
 interface PreferenceEntry {
   model?: string | null | undefined;
   effort?: string | null | undefined;

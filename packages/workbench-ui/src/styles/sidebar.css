@@ -119,11 +119,20 @@
   height: 11px;
 }
 
+:root[data-form-factor="tablet"] .app:has(> .stage > [data-stage-active="true"] > [data-split-layout]) .sb {
+  --split-inset: 7px;
+}
+
 :root[data-form-factor="tablet"] .sb .sb-filter {
   --filter-h: 44px;
   min-height: var(--filter-h);
   &.lead {
-    margin-top: max(2px, calc((var(--workspace-header-height) - var(--filter-h)) / 2 - 2px));
+    --filter-h: var(--tablet-tab-h);
+    /* Center on the first row even when tabs wrap. Count the pane rim
+       above the strip and its divider below, and subtract the sidebar inset. */
+    --tab-row: calc(var(--filter-h) + 2 * var(--space-1) + 2px);
+    --header: calc(var(--base-workspace-header-h) * var(--stage-scale) + 1px - var(--split-inset, 0px));
+    margin-top: calc((max(var(--tab-row), var(--header)) - var(--filter-h)) / 2 - var(--sidebar-inset, 2px));
   }
   & > .i {
     width: var(--icon-sm);
@@ -731,10 +740,8 @@
 }
 
 .sbb[data-tree] .row.agent > .row-pill {
-  /* Keep the rails and row boxes in layout. Offscreen pill contents can
-     wait until scrolling approaches them. Each depth has its own min-height. */
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 0px;
+  /* The sidebar already skips layout while hidden. A second visibility
+     check here leaves only the tree rails on the first frame back. */
   min-height: var(--row-sidebar, 32px);
   padding: 0 6px 0 3px;
   gap: 7px;
@@ -2505,7 +2512,8 @@
     border-radius: inherit;
     background: color-mix(in oklab, var(--status-live) 14%, transparent);
     pointer-events: none;
-    animation: sb-sess-breathe 2.2s ease-in-out infinite;
+    opacity: 0;
+    animation: sb-sess-breathe 2.2s ease-in-out 2;
   }
 }
 
@@ -2583,9 +2591,6 @@
     border: 1.25px solid var(--sess-accent);
     opacity: 0;
     animation: sb-sess-sonar 2.1s cubic-bezier(0.2, 0.7, 0.3, 1) 2;
-  }
-  .sb-sess-mark[data-tone="acting"] .sb-sess-dot::after {
-    animation-iteration-count: infinite;
   }
 }
 
@@ -3292,12 +3297,12 @@
     gap: 2px;
   }
 
-  .sb .sb-filter {
+  .sb .sb-filter:not(.lead) {
     margin-top: 2px;
   }
 
   .sb .sb-filter.lead {
-    margin-top: max(0px, calc((var(--workspace-header-height) - var(--filter-h, 36px)) / 2 - 2px));
+    --sidebar-inset: 0px;
   }
 
   .sb .sbb[data-tree] {

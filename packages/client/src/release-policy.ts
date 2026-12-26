@@ -2,6 +2,7 @@ import { RAMULUS_URLS } from "@ramulus/core/official-urls";
 import {
   acceptReleasePolicy,
   type CheckRollout,
+  policyReadBackoff,
   RELEASE_POLICY_MAX_BYTES,
   RELEASE_POLICY_PUBLIC_KEY,
   updateDisposition,
@@ -25,13 +26,22 @@ export function localBucket() {
 }
 
 export async function readPolicy(signal: AbortSignal) {
-  const response = await fetch(RAMULUS_URLS.releasePolicy, {
-    credentials: "omit",
-    referrerPolicy: "no-referrer",
-    redirect: "error",
-    cache: "no-store",
-    signal,
-  });
+  const request = () =>
+    fetch(RAMULUS_URLS.releasePolicy, {
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      cache: "no-store",
+      signal,
+    });
+  let response = await request();
+  const backoff = policyReadBackoff(response.status, response.headers.get("retry-after"));
+  if (backoff !== null) {
+    await response.body?.cancel();
+    await new Promise((resolve) => setTimeout(resolve, backoff));
+    signal.throwIfAborted();
+    response = await request();
+  }
   if (!response.ok || !response.body) throw new Error("Policy unavailable");
   const reader = response.body.getReader();
   const decoder = new TextDecoder();

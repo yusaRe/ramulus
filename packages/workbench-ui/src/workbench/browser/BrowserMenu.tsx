@@ -7,6 +7,7 @@ import type { BrowserAppearanceOverride, BrowserExtensionInfo } from "../../plat
 import { useDeviceEnvironment } from "../../shell/environment.ts";
 import type { BrowserProfile, BrowserViewportPreset } from "../../state/ui-store.ts";
 import { useShortcutChord } from "../../state/ui-store.ts";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { BROWSER_ZOOMS, VIEWPORT_PRESETS } from "./model.ts";
 import type { CaptureMode } from "./types.ts";
 
@@ -294,7 +295,15 @@ export function BrowserMenu(p: BrowserMenuProps) {
         ) : (
           <>
             {loadingExt ? (
-              <p className="wbb-menu-empty">…</p>
+              <div className="wbb-menu-empty">
+                <SurfacePending variant="inline" />
+              </div>
+            ) : extRes.error && !extRes.data ? (
+              <button type="button" className="mi" role="menuitem" onClick={() => void extRes.refresh(true)}>
+                <Icon name="reload" cls="sm" />
+                <span className="grow ell">{t("changes.refreshFailed")}</span>
+                <span>{t("common.retry")}</span>
+              </button>
             ) : extensions.length === 0 ? (
               <p className="wbb-menu-empty">{t("browser.extensionsNone")}</p>
             ) : (

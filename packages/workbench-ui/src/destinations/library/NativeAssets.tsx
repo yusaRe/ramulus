@@ -7,12 +7,14 @@ import {
   supportsLibraryAsset,
 } from "@ramulus/core";
 import { useState } from "react";
+import { useHostStore } from "../../host.tsx";
 import { useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import { useShell } from "../../shell/context.ts";
 import { useUi } from "../../state/ui-store.ts";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardFooter, WizardHead, WizardRail, WizardStep } from "../../ui/Wizard.tsx";
 import { AgentFilterButton } from "./AgentAssignments.tsx";
 import {
@@ -76,6 +78,7 @@ export function NativeAssets({
   const list = focused ? matches.filter((a) => a.executors.includes(focused.id)) : matches;
   const status = nativeStatus.full;
   const supported = !!status?.nativeAssets;
+  const remote = !useHostStore().client.libraryNativeStatus;
   const title = t(`library.assets.${kind}`);
   const icon = { command: "term", rule: "read", environment: "sliders" } as const;
   const tone = { command: "jade", rule: "indigo", environment: "amber" } as const;
@@ -105,12 +108,19 @@ export function NativeAssets({
         <div className="lib-head-title-group">
           <h1>{title}</h1>
         </div>
-        <div className="acts">
-          <button type="button" className="btn primary" disabled={mutation.locked || !supported} onClick={() => edit()}>
-            <Icon name="plus" cls="xs" />
-            {t("wb.add")}
-          </button>
-        </div>
+        {!remote ? (
+          <div className="acts">
+            <button
+              type="button"
+              className="btn primary"
+              disabled={mutation.locked || !supported}
+              onClick={() => edit()}
+            >
+              <Icon name="plus" cls="xs" />
+              {t("wb.add")}
+            </button>
+          </div>
+        ) : null}
       </div>
       <LibraryTopChrome
         agentControls={
@@ -125,14 +135,16 @@ export function NativeAssets({
         query={query}
         onQueryChange={setQuery}
         nativeStatus={nativeStatus}
-        onOpenNativeSync={kind === "environment" ? undefined : () => onOpenSync()}
-        onOpenBackups={kind === "environment" ? undefined : () => onOpenSync(true)}
+        onOpenNativeSync={remote || kind === "environment" ? undefined : () => onOpenSync()}
+        onOpenBackups={remote || kind === "environment" ? undefined : () => onOpenSync(true)}
       />
       <LibraryError mutation={mutation} done={refresh} />
       {!mutation.live ? (
         <p className="notice">{t("library.offline")}</p>
+      ) : remote ? (
+        <p className="dim">{t("management.local", { host: api.host.getState().host?.name ?? "" })}</p>
       ) : !status ? (
-        <p role="status">{t("library.loading")}</p>
+        <SurfacePending variant="lines" labelKey="library.loading" />
       ) : !supported ? (
         <p role="alert" className="notice">
           {t("library.assets.upgrade")}

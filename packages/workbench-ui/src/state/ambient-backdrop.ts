@@ -196,7 +196,7 @@ function openBackdropDb(): Promise<IDBDatabase | null> {
   return promise;
 }
 
-async function writePhoto(blob: Blob | null): Promise<boolean> {
+async function writePhoto(blob: Blob | null, verify = false): Promise<boolean> {
   const db = await openBackdropDb();
   if (!db) return false;
   await new Promise<void>((resolve, reject) => {
@@ -204,25 +204,54 @@ async function writePhoto(blob: Blob | null): Promise<boolean> {
     const store = tx.objectStore(STORE_NAME);
     if (blob) store.put(blob, RECORD_KEY);
     else store.delete(RECORD_KEY);
+    if (verify) {
+      // Check the resulting record in the same transaction so a failure restores the previous photo.
+      const read = store.get(RECORD_KEY);
+      read.onsuccess = () => {
+        const record = read.result;
+        if (
+          blob
+            ? !(record instanceof Blob) || record.size !== blob.size || record.type !== blob.type
+            : record !== undefined
+        )
+          tx.abort();
+      };
+    }
     tx.oncomplete = () => resolve();
     tx.onabort = () => reject(tx.error);
   });
   return true;
 }
 
+/** Decode before asking for consent, then persist the same normalized content the user reviewed. */
+export function prepareBackdropForReview(blob: Blob) {
+  if (!/^image\/(?:png|jpeg|webp|gif|avif)$/i.test(blob.type) || !blob.size) throw new TypeError("Invalid image");
+  return normalizeBackdropImage(blob, WORKBENCH_BACKDROP_BUDGET);
+}
+
 /** Validate before replacing the current image. False means session-only storage. */
-export async function saveWorkbenchCustomBackdrop(blob: Blob): Promise<boolean> {
+export async function saveWorkbenchCustomBackdrop(
+  blob: Blob,
+  options?: { durable: boolean; current: () => boolean; reviewed?: boolean },
+): Promise<boolean> {
   if (blob.size > MAX_WORKBENCH_BACKDROP_BYTES) {
     throw new Error("Backdrop image exceeds 12 MiB limit");
   }
   const sourceUrl = URL.createObjectURL(blob);
   let publishedUrl: string | null = null;
   try {
-    const normalized = await normalizeBackdropImage(blob, WORKBENCH_BACKDROP_BUDGET, sourceUrl);
+    const normalized = options?.reviewed
+      ? blob
+      : await normalizeBackdropImage(blob, WORKBENCH_BACKDROP_BUDGET, sourceUrl);
     const url = normalized === blob ? sourceUrl : URL.createObjectURL(normalized);
     publishedUrl = url;
     if (normalized !== blob) URL.revokeObjectURL(sourceUrl);
-    const persisted = await writePhoto(normalized);
+    if (options && !options.current()) throw new DOMException("Backdrop changed", "AbortError");
+    const persisted = await writePhoto(normalized, options?.durable);
+    if (!persisted && options?.durable) {
+      URL.revokeObjectURL(url);
+      return false;
+    }
     if (persisted) announcePhotoChange();
     publishPhoto(normalized, url);
     return persisted;
@@ -233,11 +262,10 @@ export async function saveWorkbenchCustomBackdrop(blob: Blob): Promise<boolean> 
   }
 }
 
-export async function loadWorkbenchCustomBackdrop(): Promise<Blob | null> {
-  if (memWallpaper !== undefined) return memWallpaper;
-  const generation = readGeneration;
+/** Inspect the actual stored photo without decoding, publishing, or replacing a legacy image. */
+export async function readStoredBackdrop(): Promise<Blob | null> {
   const db = await openBackdropDb();
-  const loaded = db
+  return db
     ? await new Promise<Blob | null>((resolve) => {
         try {
           const tx = db.transaction(STORE_NAME, "readonly");
@@ -249,6 +277,11 @@ export async function loadWorkbenchCustomBackdrop(): Promise<Blob | null> {
         }
       })
     : null;
+}
+export async function loadWorkbenchCustomBackdrop(): Promise<Blob | null> {
+  if (memWallpaper !== undefined) return memWallpaper;
+  const generation = readGeneration;
+  const loaded = await readStoredBackdrop();
   // A completed save or removal takes precedence over an earlier read. Normalize
   // legacy blobs too, so old profiles do not bypass the current pixel budget.
   if (generation === readGeneration && memWallpaper === undefined) {
@@ -267,9 +300,15 @@ export async function loadWorkbenchCustomBackdrop(): Promise<Blob | null> {
   return memWallpaper ?? null;
 }
 
-export async function clearWorkbenchCustomBackdrop(): Promise<void> {
-  if (await writePhoto(null)) announcePhotoChange();
+export async function clearWorkbenchCustomBackdrop(durable = false): Promise<boolean> {
+  const stored = await writePhoto(null, durable);
+  if (!stored && durable) return false;
+  if (stored) announcePhotoChange();
   publishPhoto(null);
+  return stored;
+}
+export function backdropRevision() {
+  return photoRevision;
 }
 
 const snapshot = () => photoUrl;

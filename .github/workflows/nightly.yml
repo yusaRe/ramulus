@@ -3,6 +3,10 @@ name: Nightly
 on:
   schedule:
     - cron: "23 3,11,19 * * *"
+    # Extra chances for a delayed or missing trigger. Only the first run
+    # created in each eight-hour window can select work.
+    - cron: "7 6,14,22 * * *"
+    - cron: "47 0,8,16 * * *"
   workflow_dispatch:
     inputs:
       force:
@@ -357,11 +361,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CI_NEEDS: ${{ toJSON(needs) }}
         run: node scripts/ci/nightly-gate.mjs
+      - name: Record duplicate Nightly trigger
+        if: github.event_name == 'schedule' && fromJSON(needs.plan.outputs.plan).mode == 'duplicate'
+        env:
+          OWNER: ${{ fromJSON(needs.plan.outputs.plan).owner }}
+        run: echo "Run $OWNER already owns this window. No checks or delivery requested." >> "$GITHUB_STEP_SUMMARY"
       - name: Record independent Nightly iOS verification
         if: github.event_name == 'schedule' && fromJSON(needs.plan.outputs.plan).independentIos
         run: echo 'The independent Nightly iOS workflow checks this mobile bundle alongside packaging.' >> "$GITHUB_STEP_SUMMARY"
       - name: Compare Nightly job timings with recent runs
-        if: always()
+        if: always() && fromJSON(needs.plan.outputs.plan || '{}').mode != 'duplicate'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

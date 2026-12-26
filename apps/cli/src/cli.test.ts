@@ -201,6 +201,25 @@ describe("Ramulus CLI framework, 4-level help, Pinned Agent Mode & anti-corrupti
     );
   });
 
+  it.each([
+    ["skills", "ramulus-core"],
+    ["profile", "writer"],
+    ["suite", "bakeoff"],
+  ])("rejects a stale %s package manifest before contacting a Host for import", async (family, name) => {
+    const dir = mkdtempSync(join(tmpdir(), "ramulus-import-"));
+    tempDirs.push(dir);
+    const env = { HOME: dir, RAMULUS_HOME: dir, RAMULUS_HOST_URL: "http://127.0.0.1:1" };
+    const out = join(dir, "export");
+    expect((await runCli([family, "export", name, "--out", out, "--json"], env)).exitCode).toBe(EXIT_OK);
+    writeFileSync(join(out, "manifest.json"), JSON.stringify({ digest: "invalid-private-input" }));
+    for (const verb of ["validate", "import"]) {
+      const result = await runCli([family, verb, out, "--json"], env);
+      expect(result.exitCode).toBe(EXIT_USAGE);
+      expect(result.stdout).toContain("manifest_digest_mismatch");
+      expect(result.stdout).not.toContain("invalid-private-input");
+    }
+  });
+
   it("lists, exports, and validates built-in self-contained Skills, Profiles, and Suites", async () => {
     const outDir = mkdtempSync(join(tmpdir(), "ramulus-cli-pkg-"));
     tempDirs.push(outDir);
@@ -227,6 +246,7 @@ describe("Ramulus CLI framework, 4-level help, Pinned Agent Mode & anti-corrupti
       "ramulus-library",
       "ramulus-orchestration",
       "ramulus-plans",
+      "ramulus-settings",
       "ramulus-spec",
       "ramulus-video-studio",
       "ramulus-workspace-ops",
@@ -408,6 +428,116 @@ async function startMockComputerHost(
   cleanups.push(close);
   return { baseUrl: `http://127.0.0.1:${port}`, home, close };
 }
+
+it("rejects ambiguous operator commands before dispatch and leaves structured output to the registry", async () => {
+  const calls: string[] = [];
+  const { baseUrl, home } = await startMockComputerHost((_req, path) => {
+    calls.push(path);
+    return { status: 404, body: {} };
+  });
+  const broken = join(home, "broken.json");
+  writeFileSync(broken, '{"private-fixture": }');
+  for (const args of [
+    ["vault", "remove", "id", "extra"],
+    ["vault", "verify"],
+    ["vault", "add", "--provider", "demo", "--label", "demo"],
+    ["executors", "update", "--when-idle"],
+    ["agents", "upgrade", "codex", "--strategy", "native_default"],
+    ["executors", "install", "codex", "--strategy", "unknown"],
+    ["executors", "refresh", "codex", "claude"],
+    ["executors", "custom-test", "cmd", "--args", '["private-fixture",]'],
+    ["library", "project", "apply", "workspace", "--file", broken],
+  ]) {
+    const argv = [...args, "--json"];
+    expect(await maybeRunAuthVaultOrSoftwareCommand(argv, parseArgv(argv))).toBe(false);
+    const result = await runCli(argv, { RAMULUS_HOME: home, RAMULUS_HOST_URL: baseUrl });
+    expect(result.exitCode, args.join(" ")).toBe(EXIT_USAGE);
+    expect(result.stdout).not.toContain("private-fixture");
+    expect(JSON.parse(result.stdout).ok).toBe(false);
+  }
+  expect(calls).toEqual([]);
+});
+
+it("reports failed custom ACP probes without returning the subprocess output", async () => {
+  const { baseUrl, home } = await startMockComputerHost((_req, path) => {
+    expect(path).toBe("/api/custom-agents/test");
+    return {
+      body: {
+        ok: false,
+        agentName: null,
+        agentTitle: null,
+        version: null,
+        capabilities: null,
+        resolvedBinary: null,
+        protocolVersion: null,
+        durationMs: 4,
+        error: "private-fixture",
+        stderrTail: "private-fixture",
+      },
+    };
+  });
+  const result = await runCli(["executors", "custom-test", "cmd", "--json"], {
+    RAMULUS_HOME: home,
+    RAMULUS_HOST_URL: baseUrl,
+  });
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout).error).toMatchObject({ code: "acp_handshake_failed", detail: { durationMs: 4 } });
+  expect(result.stdout).not.toContain("private-fixture");
+});
+
+it("keeps a failed MCP pre-install out of the success envelope and hides installer output", async () => {
+  const { baseUrl, home } = await startMockComputerHost((_req, path) => {
+    expect(path).toBe("/api/library/mcp/local/preinstall");
+    return { body: { ok: false, packageSpec: null, binPath: null, message: "private-fixture" } };
+  });
+  const result = await runCli(["library", "mcp", "preinstall", "local", "--json"], {
+    RAMULUS_HOME: home,
+    RAMULUS_HOST_URL: baseUrl,
+  });
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout).error).toMatchObject({
+    code: "mcp_preinstall_failed",
+    detail: { entryId: "local" },
+  });
+  expect(result.stdout).not.toContain("private-fixture");
+});
+
+it("reports a failed runtime install even when the previous binary still works", async () => {
+  const calls: string[] = [];
+  const { baseUrl, home } = await startMockComputerHost((_req, path) => {
+    calls.push(path);
+    return {
+      body: {
+        ok: false,
+        message: "private download location",
+        runtime: {
+          id: "rg",
+          command: "rg",
+          required: false,
+          status: "ready",
+          source: "system",
+          path: "/private/bin/rg",
+          version: "14",
+          bundledAvailable: false,
+          installable: true,
+          sizeHintMb: 1,
+        },
+      },
+    };
+  });
+  const env = { RAMULUS_HOME: home, RAMULUS_HOST_URL: baseUrl };
+  const args = ["settings", "runtime", "install", "--input", '{"runtimeId":"rg","mirror":"cn"}', "--json"];
+  expect((await runCli([...args, "--dry-run"], env)).exitCode).toBe(EXIT_OK);
+  expect(calls).toEqual([]);
+  const result = await runCli(args, env);
+  expect(result.exitCode).toBe(1);
+  expect(JSON.parse(result.stdout).error).toMatchObject({
+    code: "runtime_install_failed",
+    detail: { runtimeId: "rg", source: "system", status: "ready", mirror: "cn" },
+  });
+  expect(result.stdout).not.toContain("private");
+  expect(calls).toEqual(["/api/system/runtime/install"]);
+});
 
 function makeSampleSession(overrides: Record<string, unknown> = {}) {
   const now = Date.now();

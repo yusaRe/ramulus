@@ -4,6 +4,7 @@
 import "./remote-start.css";
 import { officialWebAppChannel, RAMULUS_URLS, ramulusSiteUrl } from "@ramulus/core";
 import { useEffect, useState } from "react";
+import { formatUserError } from "../errors.ts";
 import { useLocale, useT } from "../i18n.tsx";
 import { BrandMark, Icon } from "../icons.tsx";
 import { activeCloudUser, ensureFreshCloudSession, useCloudAccountState } from "../model/use-cloud-account.ts";
@@ -13,6 +14,8 @@ import { useShell } from "../shell/context.ts";
 import { getDefaultDeviceName, triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { useWebAppInstallation } from "../shell/window-actions.ts";
 import { CloudSandboxCard } from "./CloudSandboxCard.tsx";
+import { hasCloudRoute, recheckCloudHost } from "./cloud-host-setup.ts";
+import { useCloudHostName } from "./display-names.ts";
 import { RemoteStartIcon } from "./RemoteStartIcon.tsx";
 
 // `pwa --pair` re-pairs the current browser even when the launcher previously opened a different profile.
@@ -100,6 +103,7 @@ export function RemoteStartSurface({ variant }: RemoteStartSurfaceProps) {
   const pairCloudHost = api.platform.remoteHosts?.pairCloudHost;
   const canScanQr = typeof api.platform.device?.scanQrCode === "function";
   const demoMode = api.platform.demoMode;
+  const cloudName = useCloudHostName(cloudAcct.hosts);
   const onlineCloudHosts = cloudUser ? cloudAcct.hosts.filter((h) => h.online) : [];
   const quickCloudHosts = onlineCloudHosts.length > 0 ? onlineCloudHosts : cloudUser ? cloudAcct.hosts : [];
 
@@ -117,15 +121,16 @@ export function RemoteStartSurface({ variant }: RemoteStartSurfaceProps) {
     triggerHaptic(api.platform, api.ui, "selection");
     setCloudConnectingId(entry.hostId);
     try {
+      if (!hasCloudRoute(entry)) return await recheckCloudHost(api, entry);
       const fresh = await ensureFreshCloudSession();
       if (!fresh) {
         openCloudSignInDialog(api);
         return;
       }
-      await pairCloudHost(entry, fresh.accessToken, variant === "mobile" ? "Ramulus Mobile" : getDefaultDeviceName());
-      api.overlays.toast(t("cloudAccount.connectedHostToast", { name: entry.name }), { kind: "ok" });
+      await pairCloudHost(entry, fresh.accessToken, getDefaultDeviceName(env.os, env.formFactor));
+      api.overlays.toast(t("cloudAccount.connectedHostToast", { name: cloudName(entry) }), { kind: "ok" });
     } catch (err) {
-      api.overlays.toast(err instanceof Error ? err.message : String(err), { kind: "err" });
+      api.overlays.toast(formatUserError(err, t), { kind: "err" });
     } finally {
       setCloudConnectingId(null);
     }
@@ -303,12 +308,14 @@ export function RemoteStartSurface({ variant }: RemoteStartSurfaceProps) {
               onClick={() => void connectCloudHost(entry)}
             >
               <span className="rs-tile is-link">
-                <Icon name="bolt" cls="sm" />
+                <Icon name={hasCloudRoute(entry) ? "bolt" : "reload"} cls="sm" />
               </span>
               <span>
                 {cloudConnectingId === entry.hostId
-                  ? t("cloudAccount.hostConnecting")
-                  : t("cloudAccount.connectNamed", { name: entry.name })}
+                  ? t(hasCloudRoute(entry) ? "cloudAccount.hostConnecting" : "cloudAccount.checkingHost")
+                  : t(hasCloudRoute(entry) ? "cloudAccount.connectNamed" : "cloudAccount.checkNamed", {
+                      name: cloudName(entry),
+                    })}
               </span>
               <Icon name="arrowR" cls="sm" />
             </button>

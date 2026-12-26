@@ -308,6 +308,127 @@ describe("M4 Workbench UI rendering & live interactions over FixtureClient", () 
     }
   }, 20_000);
 
+  it("keeps a failed node readable on selection and routes alternate retries through More", async () => {
+    const client = createFixtureClient({ latencyMs: 0, script: false });
+    const snapshot = client.snapshot.bind(client);
+    const reason = "Permission denied for two commands";
+    const constraint = `Only read files under ${"long-directory/".repeat(12)}`;
+    client.snapshot = async () => {
+      const state = await snapshot();
+      const failed = state.assignments?.find((a) => a.id === "asgn-scroll");
+      if (!failed) throw new Error("Missing worktree assignment");
+      failed.status = "failed";
+      failed.reason = reason;
+      failed.context.constraints = [constraint];
+      return state;
+    };
+    const command = vi.spyOn(client, "command");
+    const store = createHostStore(client);
+    try {
+      render(<Workbench store={store} platform={webPlatform()} storageKey={null} />);
+      fireEvent.click(await screen.findByText("完善仓库 Wiki 工作台"));
+      fireEvent.click(await screen.findByRole("button", { name: "查看图谱" }));
+      const stage = await waitFor(() => {
+        const el = document.querySelector<HTMLElement>(".graph-stage");
+        if (!el) throw new Error("Graph not loaded");
+        return el;
+      });
+      const failedNode = within(stage).getByRole("button", { name: /验证虚拟列表滚动修复/ });
+      const tap = { pointerType: "touch", pointerId: 1, clientX: 80, clientY: 110 };
+      fireEvent.pointerDown(failedNode, tap);
+      fireEvent.pointerUp(stage.querySelector(".graph-canvas-viewport")!, tap);
+      const panel = within(stage).getByRole("complementary", { name: "节点详情" });
+      const inspector = within(panel);
+      expect(inspector.getByText(reason)).toBeTruthy();
+      expect(inspector.getByRole("button", { name: "重试" })).toBeTruthy();
+      expect(inspector.getByRole("button", { name: "打开对话" })).toBeTruthy();
+      expect(inspector.queryByText("对比变更")).toBeNull();
+      expect(panel.closest(".graph-canvas-viewport")).toBeNull();
+
+      const details = inspector.getByText("任务详情").closest("details")!;
+      expect(details.open).toBe(false);
+      fireEvent.click(details.querySelector("summary")!);
+      expect(details.open).toBe(true);
+      expect(within(details).getByText(constraint)).toBeTruthy();
+      fireEvent.click(inspector.getByText("上下游脉络"));
+      fireEvent.click(inspector.getByRole("button", { name: "双语链接对齐" }));
+      expect(inspector.getByText("双语链接对齐")).toBeTruthy();
+      fireEvent.click(failedNode);
+      expect(inspector.getByText("任务详情").closest("details")?.open).toBe(false);
+
+      fireEvent.click(inspector.getByRole("button", { name: "更多操作" }));
+      expect(await screen.findByRole("menuitem", { name: "对比变更" })).toBeTruthy();
+      fireEvent.click(screen.getByRole("menuitem", { name: "切换重试…" }));
+      fireEvent.click(await screen.findByRole("menuitemradio", { name: "Claude Code" }));
+      await waitFor(() => {
+        expect(
+          command.mock.calls.filter(([type]) => type === "assignment.retry").map(([, payload]) => payload),
+        ).toEqual([{ assignmentId: "asgn-scroll", executor: "claude" }]);
+        expect(inspector.queryByText(reason)).toBeNull();
+      });
+    } finally {
+      store.stop();
+      client.dispose();
+    }
+  }, 20_000);
+
+  it("previews phone tasks, keeps a draft across sheet gestures, and resets on a new selection", async () => {
+    const client = createFixtureClient({ latencyMs: 0, script: false });
+    const store = createHostStore(client);
+    try {
+      render(<Workbench store={store} platform={webPlatform()} storageKey={null} />);
+      fireEvent.click(await screen.findByText("完善仓库 Wiki 工作台"));
+      fireEvent.click(await screen.findByRole("button", { name: "查看图谱" }));
+      await waitFor(() => expect(document.querySelector(".graph-stage")).toBeTruthy());
+      vi.stubGlobal("innerWidth", 390);
+      vi.stubGlobal("innerHeight", 844);
+      fireEvent(window, new Event("resize"));
+      await waitFor(() => expect(document.documentElement.dataset.tier).toBe("mobile"));
+      const stage = document.querySelector<HTMLElement>(".graph-stage")!;
+      const cite = within(stage).getByRole("button", { name: /源码引用校验/ });
+      const done = within(stage).getByRole("button", { name: /双语链接对齐/ });
+      const viewport = stage.querySelector<HTMLElement>(".graph-canvas-viewport")!;
+      const touch = { pointerType: "touch", pointerId: 1, button: 0, clientX: 90, clientY: 160 };
+      fireEvent.pointerDown(cite, touch);
+      fireEvent.pointerUp(viewport, touch);
+      const panel = within(stage).getByRole("complementary", { name: "节点详情" });
+      const preview = within(panel);
+      const handle = preview.getByRole("button", { name: "详情" });
+      expect(handle.getAttribute("aria-expanded")).toBe("false");
+      expect(preview.queryByRole("textbox")).toBeNull();
+      fireEvent.click(preview.getByRole("button", { name: "回复" }));
+      fireEvent.change(preview.getByRole("textbox"), { target: { value: "Keep this draft" } });
+
+      const swipe = (dy: number, cancel = false) => {
+        const end = { ...touch, clientY: touch.clientY + dy };
+        fireEvent.pointerDown(handle, touch);
+        fireEvent.pointerMove(handle, end);
+        if (cancel) fireEvent.pointerCancel(handle, end);
+        else fireEvent.pointerUp(handle, end);
+      };
+      swipe(70, true);
+      expect(handle.getAttribute("aria-expanded")).toBe("true");
+      swipe(70);
+      expect(handle.getAttribute("aria-expanded")).toBe("false");
+      swipe(-60);
+      expect(preview.getByDisplayValue("Keep this draft")).toBeTruthy();
+      fireEvent.click(done);
+      expect(handle.getAttribute("aria-expanded")).toBe("false");
+      expect(preview.queryByDisplayValue("Keep this draft")).toBeNull();
+      expect(panel.querySelectorAll(".graph-ins-scroll")).toHaveLength(1);
+      fireEvent.click(done);
+      expect(handle.getAttribute("aria-expanded")).toBe("true");
+      swipe(70);
+      swipe(70);
+      expect(stage.contains(panel)).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      fireEvent(window, new Event("resize"));
+      store.stop();
+      client.dispose();
+    }
+  }, 20_000);
+
   it("renders GraphView idle+done nodes as 已完成 (never 状态未知) and includes them under the 已完成 filter", async () => {
     const client = createFixtureClient({ latencyMs: 0, script: false });
     const origGraphDag = client.graphDag!.bind(client);

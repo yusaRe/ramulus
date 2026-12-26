@@ -3,7 +3,7 @@
 // and Pi `package.json` (`pi` object), expands contents into `pluginBundle`-tagged Library entries,
 // resolves `${CLAUDE_PLUGIN_ROOT}` & `${CLAUDE_PLUGIN_DATA}`, and detects Claude native double-loading.
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import {
   type Dirent,
   existsSync,
@@ -11,17 +11,18 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  renameSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { basename, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
 import { detectInstalledExecutor, NATIVE_SYNC_SPECS } from "@ramulus/agents";
 import {
   type ExecutorId,
+  type LibraryEntry,
   type LibraryHook,
   type LibraryMcp,
   type LibraryPluginCandidate,
@@ -29,18 +30,26 @@ import {
   type LibraryPluginEntry,
   type LibraryPluginFormat,
   type LibraryPluginProbeResult,
-  type LibraryResource,
-  type LibraryTarget,
+  LibraryResource,
   libraryHookEventFromNative,
   type MarketPluginItem,
   normalizeGitCloneInput,
+  type PluginChange,
+  type PluginImpact,
 } from "@ramulus/core";
 import { parseFrontmatter } from "@ramulus/profile";
 import { newId } from "../../util/ids.ts";
 import { expandHomePath } from "../../util/paths.ts";
 import type { GitCloneTracker } from "../../workspace/git-clone.ts";
+import { CommandError } from "../command-error.ts";
 import type { CommandStore, GitCloneRunner } from "../ports.ts";
-import { copySkillDirFiltered, extractSkillMetadataFromDir, type SkillStoreService } from "./skill-store.ts";
+import { LibraryFileStage } from "./file-stage.ts";
+import {
+  computeSkillDirDigest,
+  copySkillDirFiltered,
+  extractSkillMetadataFromDir,
+  SkillStoreService,
+} from "./skill-store.ts";
 
 const execFileAsync = promisify(execFile);
 const PLUGIN_PROBE_CACHE_TTL_MS = 15 * 60_000;
@@ -496,6 +505,39 @@ function extractPluginContents(
   return { skills, mcps, hooks, profiles, instructions };
 }
 
+type PluginRecord = LibraryPluginEntry & {
+  managed?: Record<string, { key: string; resource: string; files?: string }>;
+  directoryDigest?: string;
+  paused?: string[];
+  executors?: ExecutorId[];
+};
+type IncomingPlugin = {
+  plugin: DetectedPlugin;
+  source: string;
+  repo: string | null;
+  ref: string | null;
+  commit: string | null;
+  executors: ExecutorId[];
+};
+function publicRecord({
+  managed: _managed,
+  directoryDigest: _digest,
+  paused: _paused,
+  executors: _exec,
+  ...record
+}: PluginRecord): LibraryPluginEntry {
+  return record;
+}
+const keyOf = (r: LibraryResource) => `${r.kind}:${r.name}`;
+const stamp = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function checkedRoot(root: string, subpath: string) {
+  const base = realpathSync(root),
+    path = realpathSync(resolve(base, subpath));
+  if (path !== base && !path.startsWith(`${base}${sep}`))
+    throw new CommandError("invalid", "Plugin path outside the source");
+  return path;
+}
+
 export class LibraryPluginService {
   readonly #repo: CommandStore;
   readonly #skillStore: SkillStoreService;
@@ -558,21 +600,18 @@ export class LibraryPluginService {
     this.#probeCache.clear();
   }
 
-  #readRegistry(): LibraryPluginEntry[] {
+  #readRegistry(): PluginRecord[] {
     if (!existsSync(this.#registryPath)) return [];
     try {
       const parsed = JSON.parse(readFileSync(this.#registryPath, "utf8"));
-      return Array.isArray(parsed) ? (parsed as LibraryPluginEntry[]) : [];
+      if (!Array.isArray(parsed)) throw new Error("Invalid plugin registry");
+      return parsed as PluginRecord[];
     } catch {
-      return [];
+      throw new CommandError(
+        "command_conflict",
+        "The plugin registry cannot be read. Restore the previous registry first.",
+      );
     }
-  }
-
-  #writeRegistry(entries: readonly LibraryPluginEntry[]): void {
-    mkdirSync(this.#pluginsDir, { recursive: true });
-    const tmp = `${this.#registryPath}.${randomUUID().slice(0, 8)}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(entries, null, 2)}\n`, "utf8");
-    renameSync(tmp, this.#registryPath);
   }
 
   /** Checks Claude Code's native `settings.json` `enabledPlugins` for potential double-loading. */
@@ -595,7 +634,7 @@ export class LibraryPluginService {
 
   list(): LibraryPluginEntry[] {
     return this.#readRegistry().map((entry) => ({
-      ...entry,
+      ...publicRecord(entry),
       nativeDoubleLoadWarning: this.detectClaudeNativeDoubleLoad(entry.name),
     }));
   }
@@ -792,7 +831,7 @@ export class LibraryPluginService {
         const pluginDir = resolve(scanRoot, src);
         if (!existsSync(pluginDir) || seenDirs.has(pluginDir)) continue;
         seenDirs.add(pluginDir);
-        const det = parsePluginDir(pluginDir, baseRoot);
+        const det = parsePluginDir(checkedRoot(scanRoot, src), baseRoot);
         if (det) {
           if (typeof rec.name === "string" && rec.name.trim()) det.name = sanitizeSlug(rec.name.trim());
           if (typeof rec.description === "string" && rec.description.trim() && !det.description) {
@@ -836,7 +875,7 @@ export class LibraryPluginService {
   ): Promise<LibraryPluginProbeResult> {
     const fetched = await this.#fetchSourceDir(rawSource, options);
     try {
-      const scanRoot = fetched.subpath ? join(fetched.rootDir, fetched.subpath) : fetched.rootDir;
+      const scanRoot = checkedRoot(fetched.rootDir, fetched.subpath);
       const { isMarketplace, plugins } = this.#discoverPluginsInDir(scanRoot, fetched.rootDir);
       const installed = new Set(this.#readRegistry().map((p) => p.name));
       const candidates: LibraryPluginCandidate[] = plugins.map((p) => ({
@@ -866,6 +905,7 @@ export class LibraryPluginService {
   }
 
   async install(options: {
+    reviewed?: { commit: string; name: string; authorize: () => void };
     source: string;
     names?: readonly string[];
     executors?: readonly ExecutorId[];
@@ -874,228 +914,385 @@ export class LibraryPluginService {
     operationId?: string | undefined;
     signal?: AbortSignal | undefined;
   }): Promise<{ installed: LibraryPluginEntry[]; skipped: string[] }> {
-    const fetched = await this.#fetchSourceDir(options.source, {
-      ...(options.skipCache !== undefined ? { skipCache: options.skipCache } : {}),
-      operationId: options.operationId,
-      signal: options.signal,
-    });
+    const fetched = await this.#fetchSourceDir(options.source, options);
     try {
-      const scanRoot = fetched.subpath ? join(fetched.rootDir, fetched.subpath) : fetched.rootDir;
-      const { plugins } = this.#discoverPluginsInDir(scanRoot, fetched.rootDir);
-      if (plugins.length === 0) {
-        throw new Error(`No Claude, Codex, or Pi plugins found in ${options.source}`);
+      const { reviewed } = options;
+      const plugins = this.#selected(fetched, reviewed ? [reviewed.name] : options.names);
+      if (reviewed) {
+        const [chosen] = plugins;
+        if (
+          fetched.commit !== reviewed.commit ||
+          plugins.length !== 1 ||
+          chosen?.name !== reviewed.name ||
+          chosen.counts.hooks ||
+          options.replaceExisting ||
+          (options.names?.length && !options.names.includes(reviewed.name))
+        )
+          throw new Error("Plugin preview changed");
+        reviewed.authorize();
       }
-      const nameFilter = options.names?.length ? new Set(options.names.map(sanitizeSlug)) : null;
-      const now = this.#now();
-      const registry = this.#readRegistry();
-      const installed: LibraryPluginEntry[] = [];
-      const skipped: string[] = [];
-
-      // Default target executors: installed external executors (skipping claude if native double-load detected)
-      const defaultExecutors: ExecutorId[] = options.executors?.length
+      const installed: LibraryPluginEntry[] = [],
+        skipped: string[] = [];
+      const executors = options.executors?.length
         ? [...options.executors]
         : NATIVE_SYNC_SPECS.filter((s) =>
             detectInstalledExecutor(s, this.#home, this.#env, { checkPath: this.#checkPath }),
           ).map((s) => s.executor);
-
-      for (const p of plugins) {
-        if (nameFilter && !nameFilter.has(p.name)) continue;
-        const existingIdx = registry.findIndex((r) => r.name === p.name);
-        if (existingIdx >= 0 && !options.replaceExisting) {
-          skipped.push(p.name);
+      for (const plugin of plugins) {
+        const existing = this.#readRegistry().find((r) => r.name === plugin.name);
+        if (existing && !options.replaceExisting) {
+          skipped.push(plugin.name);
           continue;
         }
-        if (existingIdx >= 0) {
-          this.remove(p.name);
-        }
-
-        const pluginDestDir = join(this.#pluginsDir, p.name);
-        const pluginDataDir = join(this.#pluginsDataDir, p.name);
-        rmSync(pluginDestDir, { recursive: true, force: true });
-        mkdirSync(pluginDataDir, { recursive: true });
-        copySkillDirFiltered(p.dir, pluginDestDir);
-
-        const doubleLoad = this.detectClaudeNativeDoubleLoad(p.name);
-        const targetExecutors = doubleLoad ? defaultExecutors.filter((ex) => ex !== "claude") : defaultExecutors;
-        const targets: LibraryTarget[] = targetExecutors.map((executor) => ({ workspaceId: null, executor }));
-
-        const contents = extractPluginContents(pluginDestDir, p.format, pluginDestDir, pluginDataDir);
-        const createdEntryIds: string[] = [];
-        const origin = {
-          kind: "plugin" as const,
-          pluginName: p.name,
-          source: options.source,
-          ...(p.version ? { version: p.version } : {}),
-          importedAt: now,
-        };
-
-        const addEntry = (resource: LibraryResource, allowAutoTarget: boolean) => {
-          const clash = this.#repo
-            .library()
-            .find((e) => e.resource.kind === resource.kind && e.resource.name === resource.name);
-          if (clash) return;
-          const entryId = newId("lib");
-          this.#repo.saveLibraryEntry({
-            id: entryId,
-            revision: 1,
-            createdAt: now,
-            updatedAt: now,
-            group: `plugin:${p.name}`,
-            pluginBundle: p.name,
-            origin,
-            resource,
-            targets: allowAutoTarget ? targets : [],
-          });
-          createdEntryIds.push(entryId);
-        };
-
-        // Install skills into disk SkillStore first
-        const skillResources: Array<{ resource: LibraryResource }> = [];
-        for (const sk of contents.skills) {
-          const existsSkill = this.#repo
-            .library()
-            .some((e) => e.resource.kind === "skill" && e.resource.name === sk.name);
-          const finalName = existsSkill ? sanitizeSlug(`${sk.name}-${p.name}`) : sk.name;
-          const stored = this.#skillStore.installDirectory(finalName, sk.dir, {
-            link: false,
-            ...(finalName !== sk.name ? { rewriteName: finalName } : {}),
-          });
-          const meta = extractSkillMetadataFromDir(stored.dirPath, { name: finalName });
-          skillResources.push({
-            resource: {
-              ...meta,
-              name: finalName,
-              ...(stored.hasCode ? { hasCode: true } : {}),
-              ...(stored.assetFiles.length ? { assetFiles: stored.assetFiles } : {}),
-            },
-          });
-        }
-
-        this.#repo.write(() => {
-          for (const { resource } of skillResources) addEntry(resource, true);
-          for (const mcp of contents.mcps) addEntry({ kind: "mcp", name: mcp.name, server: mcp.server }, true);
-          // Hooks start untargeted per Ramulus security invariant so operator explicitly enables them
-          for (const hook of contents.hooks) addEntry(hook, false);
-          for (const prof of contents.profiles) {
-            addEntry(
-              {
-                kind: "profile",
-                name: prof.name,
-                description: prof.description,
-                text: prof.text,
-                access: "workspace",
-                nativeSubagentEligible: true,
-                ...(prof.model ? { model: prof.model } : {}),
-                ...(prof.effort ? { effort: prof.effort } : {}),
-              },
-              true,
-            );
-          }
-          for (const instr of contents.instructions) {
-            addEntry({ kind: "instruction", name: instr.name, text: instr.text, order: 50 }, true);
-          }
-        });
-
-        const record: LibraryPluginEntry = {
-          name: p.name,
-          title: p.title,
-          description: p.description,
-          format: p.format,
-          version: p.version,
+        const incoming = {
+          plugin,
           source: options.source,
           repo: fetched.repo,
           ref: fetched.ref,
-          subpath: p.subpath || null,
           commit: fetched.commit,
-          installedAt: now,
-          updatedAt: now,
-          disabled: false,
-          dirPath: pluginDestDir,
-          entryIds: createdEntryIds,
-          counts: {
-            skills: contents.skills.length,
-            mcp: contents.mcps.length,
-            hooks: contents.hooks.length,
-            profiles: contents.profiles.length,
-            instructions: contents.instructions.length,
-          },
-          nativeDoubleLoadWarning: doubleLoad,
+          executors: existing ? (existing.executors ?? []) : executors,
         };
-        const refreshed = this.#readRegistry().filter((r) => r.name !== p.name);
-        refreshed.push(record);
-        this.#writeRegistry(refreshed);
-        installed.push(record);
+        const result = this.#change({ name: plugin.name, action: "update" }, true, incoming);
+        if (result.record) installed.push(publicRecord(result.record));
       }
-
       return { installed, skipped };
     } finally {
       fetched.cleanup();
     }
   }
 
-  toggle(name: string, disabled: boolean): LibraryPluginEntry {
-    const registry = this.#readRegistry();
-    const idx = registry.findIndex((p) => p.name === name);
-    const entry = idx >= 0 ? registry[idx] : undefined;
-    if (!entry) throw new Error(`Plugin not found: ${name}`);
-    const now = this.#now();
-    this.#repo.write(() => {
-      for (const libEntry of this.#repo.library()) {
-        if (libEntry.pluginBundle !== name) continue;
-        this.#repo.saveLibraryEntry({ ...libEntry, disabled, updatedAt: now });
-      }
-    });
-    const updated: LibraryPluginEntry = {
-      ...entry,
-      disabled,
-      updatedAt: now,
-      nativeDoubleLoadWarning: this.detectClaudeNativeDoubleLoad(name),
-    };
-    registry[idx] = updated;
-    this.#writeRegistry(registry);
-    return updated;
+  #selected(fetched: { rootDir: string; subpath: string }, names?: readonly string[]) {
+    const root = checkedRoot(fetched.rootDir, fetched.subpath);
+    const { plugins } = this.#discoverPluginsInDir(root, fetched.rootDir);
+    const filter = names?.length ? new Set(names.map(sanitizeSlug)) : null;
+    const selected = plugins.filter((p) => !filter || filter.has(p.name));
+    if (!selected.length || (filter && filter.size !== selected.length))
+      throw new CommandError("not_found", "The requested plugin was not found in the selected source");
+    if (new Set(selected.map((p) => p.name)).size !== selected.length)
+      throw new CommandError("command_conflict", "Duplicate plugin names");
+    return selected;
   }
 
+  /** Fetch before entering the synchronous file/SQLite section. Compare again after any network wait. */
+  async #fromSource(
+    input: PluginChange,
+    commit: boolean,
+    options: { operationId?: string | undefined; signal?: AbortSignal | undefined } = {},
+  ) {
+    const existing = this.#readRegistry().find((p) => p.name === input.name);
+    if (!existing) throw new CommandError("not_found", "Plugin not found");
+    if (input.action !== "update") return this.#change(input, commit);
+    const fetched = await this.#fetchSourceDir(existing.source, { ...options, skipCache: true });
+    try {
+      const [plugin] = this.#selected(fetched, [existing.name]);
+      if (!plugin || plugin.name !== existing.name) throw new CommandError("not_found", "Plugin not found");
+      const current = this.#readRegistry().find((p) => p.name === input.name);
+      if (!current || stamp(current) !== stamp(existing))
+        throw new CommandError("command_conflict", "Plugin changed during source inspection");
+      return this.#change(input, commit, {
+        plugin,
+        source: existing.source,
+        repo: fetched.repo,
+        ref: fetched.ref,
+        commit: fetched.commit,
+        executors: existing.executors ?? [],
+      });
+    } finally {
+      fetched.cleanup();
+    }
+  }
+
+  async review(input: PluginChange, signal?: AbortSignal) {
+    return (await this.#fromSource(input, !!input.version, { signal })).impact;
+  }
+
+  #change(input: PluginChange, commit: boolean, incoming?: IncomingPlugin) {
+    const { name, action } = input;
+    if (!name || sanitizeSlug(name) !== name) throw new CommandError("invalid", "Invalid plugin name");
+    const registry = this.#readRegistry();
+    const previous = registry.find((p) => p.name === name);
+    if (!previous && !incoming) throw new CommandError("not_found", "Plugin not found");
+    const dir = join(this.#pluginsDir, name);
+    if (previous && resolve(previous.dirPath) !== resolve(dir))
+      throw new CommandError("command_conflict", "Plugin installation path changed");
+    const stage = new LibraryFileStage(dirname(this.#pluginsDir));
+    try {
+      const now = this.#now();
+      const library = this.#repo.library();
+      const owned = library.filter((e) => e.pluginBundle === name);
+      if (!previous && owned.length) throw new CommandError("command_conflict", "Plugin has orphaned Library entries");
+      const others = new Set(library.filter((e) => e.pluginBundle !== name).map((e) => keyOf(e.resource)));
+      const baseline = previous?.managed ?? {};
+      const oldBySource = new Map(owned.map((e) => [baseline[e.id]?.key ?? keyOf(e.resource), e]));
+      const oldFiles = existsSync(dir) ? computeSkillDirDigest(dir) : null;
+      // A registry from before digest tracking cannot prove that local files are pristine.
+      const bundleEdited = previous ? previous.directoryDigest !== oldFiles : oldFiles !== null;
+      const edited = new Set<string>();
+      const oldDigests = new Map<string, string | null>();
+      for (const entry of owned) {
+        const original = baseline[entry.id];
+        const initial = original?.resource ?? stamp(this.#repo.libraryEntryRevision(entry.id, 1) ?? entry.resource);
+        if (initial !== stamp(entry.resource)) edited.add(entry.id);
+        if (entry.resource.kind === "skill") {
+          const skillPath = this.#skillStore.skillDirPath(entry.resource.name);
+          const digest = existsSync(skillPath) ? computeSkillDirDigest(skillPath) : null;
+          oldDigests.set(entry.id, digest);
+          if (digest !== original?.files) edited.add(entry.id);
+        }
+      }
+      const warning = this.detectClaudeNativeDoubleLoad(name);
+      let next: PluginRecord | undefined = previous;
+      const retained = new Set<string>();
+      const changes: PluginImpact["changes"] = [];
+      const writes: LibraryEntry[] = [],
+        deletes: LibraryEntry[] = [];
+      const paused = new Set(previous?.paused ?? []);
+      const preview = (
+        before: LibraryEntry | undefined,
+        after: LibraryEntry | undefined,
+        change: PluginImpact["changes"][number]["action"],
+        approvalReset = false,
+      ) => {
+        const entry = after ?? before;
+        if (!entry) throw new Error("Missing resource");
+        changes.push({
+          id: before?.id ?? null,
+          name: entry.resource.name,
+          kind: entry.resource.kind,
+          revision: before?.revision ?? null,
+          action: change,
+          targets: entry.targets,
+          edited: !!before && edited.has(before.id),
+          approvalReset,
+        });
+      };
+      if (incoming) {
+        const p = incoming.plugin;
+        const candidateDir = join(stage.root, "plugins", name);
+        copySkillDirFiltered(p.dir, candidateDir);
+        const directoryDigest = computeSkillDirDigest(candidateDir);
+        const pluginData = join(this.#pluginsDataDir, name);
+        const contents = extractPluginContents(candidateDir, p.format, dir, pluginData);
+        const stagedSkills = new SkillStoreService(stage.root);
+        const managed: NonNullable<PluginRecord["managed"]> = {};
+        const entryIds: string[] = [];
+        const targetExecutors = incoming.executors.filter((ex) => !warning || ex !== "claude");
+        const targets = targetExecutors.map((executor) => ({ workspaceId: null, executor }));
+        const seen = new Set<string>();
+        const add = (sourceResource: LibraryResource, skillDir?: string) => {
+          const sourceKey = keyOf(sourceResource);
+          if (seen.has(sourceKey)) throw new CommandError("command_conflict", "Duplicate resource name in plugin");
+          seen.add(sourceKey);
+          const old = oldBySource.get(sourceKey);
+          let resource = sourceResource;
+          let files: string | undefined;
+          if (skillDir) {
+            const original = sourceResource.name;
+            const dest =
+              old?.resource.name ??
+              (others.has(sourceKey) ? sanitizeSlug(`${original.slice(0, 37)}-${name.slice(0, 26)}`) : original);
+            const path = this.#skillStore.skillDirPath(dest);
+            if (!old && (this.#skillStore.exists(dest) || others.has(`skill:${dest}`)))
+              throw new CommandError("command_conflict", "A Skill with this name is already installed");
+            const stored = stagedSkills.installDirectory(
+              dest,
+              skillDir,
+              dest === original ? {} : { rewriteName: dest },
+            );
+            resource = { ...extractSkillMetadataFromDir(stored.dirPath, { name: dest }), name: dest };
+            files = stored.dirDigest;
+            stage.replace(path, stored.dirPath);
+          }
+          if (others.has(keyOf(resource)))
+            throw new CommandError("command_conflict", "A resource with this name is already installed");
+          const parsed = LibraryResource.safeParse(resource);
+          if (!parsed.success) throw new CommandError("invalid", "Plugin contains an invalid Library resource");
+          resource = parsed.data;
+          const id = old?.id ?? newId("lib");
+          if (old) retained.add(id);
+          const approvalReset =
+            resource.kind === "hook" &&
+            !!old?.targets.length &&
+            (oldFiles !== directoryDigest || stamp(old.resource) !== stamp(resource));
+          const scope = resource.kind === "hook" && (!old || approvalReset) ? [] : (old?.targets ?? targets);
+          const entry: LibraryEntry = {
+            ...(old ?? {
+              id,
+              createdAt: now,
+              group: `plugin:${name}`,
+              pluginBundle: name,
+              ...(previous?.disabled ? { disabled: true } : {}),
+            }),
+            revision: (old?.revision ?? 0) + 1,
+            updatedAt: now,
+            resource,
+            targets: scope,
+            origin: {
+              kind: "plugin",
+              pluginName: name,
+              source: incoming.source,
+              ...(p.version ? { version: p.version } : {}),
+              importedAt: now,
+            },
+          };
+          if (!old && previous?.disabled) paused.add(id);
+          const changed =
+            !old ||
+            approvalReset ||
+            stamp(old.resource) !== stamp(resource) ||
+            (files && files !== oldDigests.get(id)) ||
+            previous?.version !== p.version ||
+            previous?.source !== incoming.source;
+          managed[id] = { key: sourceKey, resource: stamp(resource), ...(files ? { files } : {}) };
+          entryIds.push(id);
+          preview(old, entry, !old ? "add" : changed ? "update" : "keep", approvalReset);
+          if (changed) writes.push(entry);
+        };
+        for (const sk of contents.skills) add(extractSkillMetadataFromDir(sk.dir, { name: sk.name }), sk.dir);
+        for (const m of contents.mcps) add({ kind: "mcp", name: m.name, server: m.server });
+        for (const hook of contents.hooks) add(hook);
+        for (const profile of contents.profiles)
+          add({ kind: "profile", ...profile, access: "workspace", nativeSubagentEligible: true });
+        for (const instr of contents.instructions) add({ kind: "instruction", ...instr, order: 50 });
+        stage.replace(dir, candidateDir);
+        next = {
+          name,
+          title: p.title,
+          description: p.description,
+          format: p.format,
+          version: p.version,
+          source: incoming.source,
+          repo: incoming.repo,
+          ref: incoming.ref,
+          commit: incoming.commit,
+          subpath: p.subpath || null,
+          installedAt: previous?.installedAt ?? now,
+          updatedAt: now,
+          disabled: previous?.disabled ?? false,
+          dirPath: dir,
+          entryIds,
+          counts: p.counts,
+          nativeDoubleLoadWarning: warning,
+          managed,
+          directoryDigest,
+          executors: incoming.executors,
+          paused: [...paused].filter((id) => entryIds.includes(id)),
+        };
+      }
+      if (action === "remove") {
+        next = undefined;
+        stage.replace(dir);
+      }
+      if (action === "remove" || incoming) {
+        for (const entry of owned) {
+          if (retained.has(entry.id)) continue;
+          preview(entry, undefined, "remove");
+          deletes.push(entry);
+          if (entry.resource.kind === "skill") stage.replace(this.#skillStore.skillDirPath(entry.resource.name));
+        }
+      } else if (previous) {
+        const disabled = action === "disable";
+        for (const entry of owned) {
+          const change = disabled
+            ? !entry.disabled
+            : previous.disabled && !!entry.disabled && (!previous.paused || paused.has(entry.id));
+          if (!change) {
+            preview(entry, entry, "keep");
+            continue;
+          }
+          if (disabled) paused.add(entry.id);
+          const updated = { ...entry, disabled, revision: entry.revision + 1, updatedAt: now };
+          preview(entry, updated, action === "enable" ? "enable" : "disable");
+          writes.push(updated);
+        }
+        next = {
+          ...previous,
+          disabled,
+          updatedAt: now,
+          paused: disabled ? [...paused] : [],
+          nativeDoubleLoadWarning: warning,
+        };
+      }
+      const sync = this.#repo.librarySettings().nativeSync;
+      const version = stamp([
+        name,
+        action,
+        previous,
+        oldFiles,
+        owned,
+        [...oldDigests],
+        next?.directoryDigest,
+        next?.commit,
+        next?.source,
+        changes,
+        sync,
+      ]);
+      if (input.version && input.version !== version)
+        throw new CommandError("command_conflict", "Plugin or source changed. Review again.");
+      const unchanged =
+        !!previous &&
+        !!next &&
+        !writes.length &&
+        !deletes.length &&
+        next.disabled === previous.disabled &&
+        (!incoming ||
+          (next.directoryDigest === oldFiles && next.commit === previous.commit && next.source === previous.source));
+      const impact: PluginImpact = {
+        name,
+        action,
+        version,
+        status: unchanged ? "unchanged" : commit ? "applied" : "preview",
+        before: previous?.version ?? null,
+        after: next?.version ?? null,
+        disabled: !!next?.disabled,
+        nativeSync: sync.enabled,
+        bundleEdited,
+        changes,
+      };
+      if (!commit || unchanged) return { record: unchanged ? previous : next, impact };
+      if ((incoming || action === "remove") && (bundleEdited || edited.size) && !(input.version && input.replaceLocal))
+        throw new CommandError(
+          "command_conflict",
+          "Local edits detected. Inspect the plugin changes before replacing them.",
+        );
+      if (incoming) mkdirSync(join(this.#pluginsDataDir, name), { recursive: true });
+      const updated = registry.filter((p) => p.name !== name);
+      if (next) updated.push(next);
+      const file = join(stage.root, "registry.json");
+      mkdirSync(this.#pluginsDir, { recursive: true });
+      writeFileSync(file, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+      stage.replace(this.#registryPath, file);
+      try {
+        this.#repo.write(() => {
+          stage.publish();
+          for (const entry of deletes) this.#repo.deleteLibraryEntry(entry.id);
+          for (const entry of writes) this.#repo.saveLibraryEntry(entry);
+        });
+      } catch (err) {
+        stage.rollback();
+        throw err;
+      }
+      return { record: next, impact };
+    } finally {
+      stage.close();
+    }
+  }
+
+  toggle(name: string, disabled: boolean): LibraryPluginEntry {
+    const { record } = this.#change({ name, action: disabled ? "disable" : "enable" }, true);
+    if (!record) throw new CommandError("not_found", "Plugin not found");
+    return publicRecord(record);
+  }
   async update(
     name: string,
     options: { operationId?: string | undefined; signal?: AbortSignal | undefined } = {},
   ): Promise<LibraryPluginEntry> {
-    const existing = this.#readRegistry().find((p) => p.name === name);
-    if (!existing) throw new Error(`Plugin not found: ${name}`);
-    const res = await this.install({
-      source: existing.source,
-      names: [existing.name],
-      replaceExisting: true,
-      skipCache: true,
-      operationId: options.operationId,
-      signal: options.signal,
-    });
-    const updated = res.installed[0];
-    if (!updated) throw new Error(`Failed to update plugin: ${name}`);
-    return updated;
+    const { record } = await this.#fromSource({ name, action: "update" }, true, options);
+    if (!record) throw new CommandError("not_found", "Plugin not found");
+    return publicRecord(record);
   }
-
   remove(name: string): { removedEntries: number } {
-    const registry = this.#readRegistry();
-    const existing = registry.find((p) => p.name === name);
-    const ownedEntries = this.#repo.library().filter((e) => e.pluginBundle === name);
-    const skillNamesToRemove: string[] = [];
-
-    if (ownedEntries.length > 0) {
-      this.#repo.write(() => {
-        for (const e of ownedEntries) {
-          if (e.resource.kind === "skill") skillNamesToRemove.push(e.resource.name);
-          this.#repo.deleteLibraryEntry(e.id);
-        }
-      });
-    }
-    for (const sk of skillNamesToRemove) {
-      this.#skillStore.removeSkillDir(sk);
-    }
-    if (existing) {
-      rmSync(existing.dirPath, { recursive: true, force: true });
-      this.#writeRegistry(registry.filter((p) => p.name !== name));
-    }
-    return { removedEntries: ownedEntries.length };
+    const { impact } = this.#change({ name, action: "remove" }, true);
+    return { removedEntries: impact.changes.length };
   }
 }

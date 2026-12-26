@@ -1829,10 +1829,44 @@ export function deviceCapabilityReason(
     : false;
 }
 
+export function hostAliasEditor(api: ShellApi, source: HostSourceSummary | undefined) {
+  if (!source || source.local) return null;
+  const t = api.t;
+  const setAlias =
+    api.host.directory?.setAlias?.bind(api.host.directory) ??
+    api.platform.remoteHosts?.setAlias?.bind(api.platform.remoteHosts);
+  if (!setAlias) return null;
+  return () =>
+    formDialog(api.overlays, {
+      title: t("host.detail.editAlias"),
+      sub: source.name,
+      ok: t("common.save"),
+      fields: [
+        {
+          id: "alias",
+          label: t("host.detail.aliasLabel"),
+          placeholder: t("host.detail.aliasPlaceholder"),
+          value: source.alias ?? "",
+          maxLength: 80,
+          optional: true,
+          help: t("host.detail.aliasResetHint"),
+        },
+      ],
+      submit: async ({ alias }) => {
+        const next = alias?.trim() || null;
+        if (next === (source.alias ?? null)) return null;
+        await setAlias(source.key, next);
+        api.overlays.toast(t(next ? "host.detail.aliasSaved" : "host.detail.aliasCleared"), { kind: "ok" });
+        return null;
+      },
+    });
+}
+
 export function projectMenuItems(api: ShellApi, p: Project, memberProjects?: readonly Project[]): MenuItem[] {
   const t = api.t;
   const source = api.host.directory?.sourceForProject(p.id);
   const noManagement = deviceCapabilityReason(t, source, requiredDeviceManagementCapability("project.rename"));
+  const editAlias = p.personal && hostAliasEditor(api, source);
   const deleteTargets = (memberProjects?.length ? memberProjects : [p]).filter((mp) => !mp.personal);
   const deleteBlocked =
     deleteTargets
@@ -1864,18 +1898,10 @@ export function projectMenuItems(api: ShellApi, p: Project, memberProjects?: rea
       icon: "info",
       run: () => api.openTab(`project:${p.id}`, { dest: "workbench", beside: true }),
     },
+    ...(editAlias ? [{ label: t("host.detail.editAlias"), icon: "server" as const, run: editAlias }] : []),
     { sep: true },
     ...entityCopyItems(api, { kind: "project", projectId: p.id }),
     { sep: true },
-    ...(!p.personal
-      ? [
-          {
-            label: t("wt.disc.menu"),
-            icon: "branch" as const,
-            run: () => api.openSettings("general", "set.wtDisc.section"),
-          },
-        ]
-      : []),
     ...(!p.personal &&
     (Boolean(p.groupKey) || (api.host.getState().hostSources?.filter((s) => s.enabled).length ?? 0) > 1)
       ? [
@@ -1896,7 +1922,7 @@ export function projectMenuItems(api: ShellApi, p: Project, memberProjects?: rea
       },
     },
     {
-      label: t("common.rename"),
+      label: t(p.personal ? "project.renameTitle" : "common.rename"),
       icon: "edit",
       disabled: noManagement,
       run: () =>

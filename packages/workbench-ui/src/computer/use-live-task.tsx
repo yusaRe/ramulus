@@ -9,7 +9,7 @@ import {
   type ExecutorInfo,
   unscopeIdentifier,
 } from "@ramulus/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { useComputerDestStore } from "../destinations/computer/store.ts";
 import { formatUserError } from "../errors.ts";
 import { runCommand, useConversation, useHostTree } from "../host.tsx";
@@ -20,7 +20,6 @@ import type { ComputerLiveCapsuleSubmission } from "../platform.ts";
 import { useShell } from "../shell/context.ts";
 import { resolvePreferredModelConfig } from "../state/composer-memory.ts";
 import { resolvePermission } from "../state/permissions.ts";
-import { Disclosure } from "../ui/Disclosure.tsx";
 import { openAgentPicker } from "../workbench/AgentPicker.tsx";
 import { agentKey, computerKey } from "../workbench/keys.ts";
 import { ModelChip, type ModelChipProps } from "../workbench/ModelPicker.tsx";
@@ -54,8 +53,8 @@ type TaskContext = {
   loop: ComputerLiveRunnerStatus | null;
   enabled: boolean;
   followCapsule: boolean;
-  compact: boolean;
   allowDirect: boolean;
+  onInstruction?(): void;
   onStatus(status: ComputerLiveRunnerStatus): void;
 };
 
@@ -68,8 +67,8 @@ export function useLiveTask({
   loop,
   enabled,
   followCapsule,
-  compact,
   allowDirect,
+  onInstruction,
   onStatus,
 }: TaskContext) {
   const api = useShell();
@@ -123,7 +122,6 @@ export function useLiveTask({
   const submissions = useRef(new Set<string>());
   const pickButton = useRef<HTMLButtonElement>(null);
   const [error, setError] = useState("");
-  const [open, setOpen] = useState<boolean | null>(null);
   const permissionPrefs = useHostPermissionPrefs(workspaceId);
   const [configuring, setConfiguring] = useState(false);
   const changes = useRef(Promise.resolve());
@@ -147,6 +145,7 @@ export function useLiveTask({
   const [voiceCreate, setVoiceCreate] = useState<{ workspaceId: string; agentId?: string } | null>(null);
   const retry = useRef<Instruction | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  const feedbackId = useId();
   const agents = useHostTree((s) => (standard ? s.agents : null));
   const executorCatalog = useHostTree((s) =>
     standard && workspaceId ? (api.host.executorsForWorkspace?.(workspaceId) ?? s.executors) : null,
@@ -277,7 +276,6 @@ export function useLiveTask({
     setError("");
     setBusy(false);
     setConfiguring(false);
-    setOpen(null);
     return () => {
       current.current = { run: undefined, id: undefined };
       onsets.current.clear();
@@ -299,7 +297,6 @@ export function useLiveTask({
     resolveCapsule(retry.current?.submissionId, status);
     const tail = inbox.current.slice(1);
     replaceDrafts(tail);
-    setOpen(tail.length > 0);
     setError("");
     retry.current = null;
   }
@@ -330,7 +327,6 @@ export function useLiveTask({
     ) {
       if (source === "voice" && !provisional) {
         replaceDrafts([...inbox.current.filter((item) => item.text.trim()), { text: instruction, source }]);
-        setOpen(true);
       }
       return "rejected";
     }
@@ -343,6 +339,7 @@ export function useLiveTask({
       nextVoice ?? original?.draft ?? (source === "field" ? inbox.current[0] : { text: instruction, source });
     if (!draft) return "rejected";
     const commandId = original?.commandId ?? newCommandId();
+    if (!original) onInstruction?.();
     const attempt: Instruction = original ?? {
       draft,
       commandId,
@@ -371,7 +368,6 @@ export function useLiveTask({
       // Unknown delivery also exposes a way to check the original in Workbench.
       if (status === "unknown" || source !== "capsule") {
         if (inbox.current[0] !== draft) replaceDrafts([draft, ...inbox.current]);
-        setOpen(true);
       }
       setError(reason);
       return status;
@@ -553,9 +549,6 @@ export function useLiveTask({
         voicePreview.current.timer = null;
       }
     }
-    if (listening && ready && standard && open === null && !inbox.current.length && !error) {
-      setOpen(false);
-    }
     if (!listening || !active || !standard || retry.current || error) {
       voiceChain.current = null;
       speaking.current = false;
@@ -603,7 +596,6 @@ export function useLiveTask({
   }
 
   function openTask() {
-    setOpen(true);
     requestAnimationFrame(() => {
       if (current.current.run !== run || current.current.id !== id) return;
       if (standard && !ready && pickButton.current && !pickButton.current.disabled) pickButton.current.focus();
@@ -742,30 +734,17 @@ export function useLiveTask({
     });
   };
 
-  function toggle() {
-    if (!expanded) requestAnimationFrame(() => field.current?.focus());
-    setOpen(!expanded);
-  }
   const scope = [hostName, session?.target.label].filter(Boolean).join(" · ");
-  const explanation = !run
+  const problem = !run
     ? t("computer.liveTask.update")
-    : standard
-      ? unavailable
-        ? t("computer.liveTask.unsupported")
-        : t("computer.liveTask.saved")
-      : t("computer.liveBar.tierRealtime");
+    : standard && unavailable
+      ? t("computer.liveTask.unsupported")
+      : null;
   const degraded = loop?.degradedReason;
   const fallback =
     degraded === "realtime_connect_failed_using_standard_mode" ||
     degraded === "realtime_direct_disabled_by_policy" ||
     (standard && loop?.requestedProvider !== "auto" && loop?.requestedProvider !== "standard_agent");
-  // Keep a draft, a user-opened field and recovery messages visible across rotation.
-  const expanded =
-    open ??
-    (standard &&
-      !accepted &&
-      !loop?.instructionsSent &&
-      (!compact || !!text || !!error || fallback || unavailable || missing));
   const uncertain = retry.current !== null;
   const checkOnly =
     uncertain &&
@@ -832,7 +811,7 @@ export function useLiveTask({
     </div>
   );
   const panel =
-    expanded && loop?.running && enabled && !session?.preempted && loop.state !== "paused" ? (
+    loop?.running && enabled && !session?.preempted && loop.state !== "paused" ? (
       <form
         className="comp-live-task"
         data-testid="computer-live-task"
@@ -841,12 +820,10 @@ export function useLiveTask({
           if (canSend) void submit(text, "field");
         }}
       >
-        {modelPicker}
         <div className="comp-live-task-field">
           <input
             ref={field}
             onFocus={() => {
-              setOpen(true);
               if (ready && !busy && !uncertain) warmLiveAgent(api.host, session, loop, accepted?.agentId);
             }}
             value={text}
@@ -855,10 +832,10 @@ export function useLiveTask({
             readOnly={uncertain}
             placeholder={t("computer.liveTask.placeholder")}
             aria-label={t("computer.liveTask.placeholder")}
+            aria-describedby={feedbackId}
             onChange={(e) => {
               if (uncertain) return;
               voiceChain.current = null;
-              setOpen(true);
               const value = e.currentTarget.value;
               replaceDrafts(
                 !value && inbox.current.length <= 1
@@ -872,7 +849,7 @@ export function useLiveTask({
               if (e.nativeEvent.isComposing || e.keyCode === 229) return;
               if (e.key === "Escape") {
                 e.preventDefault();
-                setOpen(false);
+                e.currentTarget.blur();
               }
             }}
           />
@@ -906,54 +883,28 @@ export function useLiveTask({
             )}
           </button>
         </div>
-        {drafts[1] ? (
-          <div className="comp-live-task-head" data-testid="live-held-drafts">
-            <span className="ell" role="status" title={drafts[1].text}>
-              {t("queue.headerHeld", { n: drafts.length - 1 })} · {drafts[1].text}
-            </span>
-          </div>
-        ) : null}
-        {error ? (
-          <div role="alert" className="comp-live-task-error">
-            {error}
-          </div>
-        ) : null}
-        <div className="comp-live-task-info" role="status">
-          {fallback ? `${t("computer.liveTask.fallback")} ` : ""}
-          {explanation}
-        </div>
-        {loop.framesCaptured !== undefined && (loop.framesCaptured > 0 || loop.captureFailures || loop.sendFailures) ? (
-          <Disclosure
-            className="comp-live-metrics"
-            summary={t("computer.liveTask.counts", { sent: loop.framesSent, captured: loop.framesCaptured })}
-          >
-            <div className="comp-live-task-info">
-              {t("computer.liveStats.deliveries", {
-                responses: loop.responsesReceived ?? 0,
-                failures: (loop.captureFailures ?? 0) + (loop.sendFailures ?? 0) + (loop.toolFailures ?? 0),
-                dropped: loop.framesDropped ?? 0,
-              })}
+        <div id={feedbackId} className="comp-live-task-feedback">
+          {drafts[1] ? (
+            <div className="comp-live-task-head" data-testid="live-held-drafts">
+              <span className="ell" role="status" title={drafts[1].text}>
+                {t("queue.headerHeld", { n: drafts.length - 1 })} · {drafts[1].text}
+              </span>
             </div>
-            {!standard ? (
-              <div className="comp-live-task-info">
-                {t("computer.liveStats.audio", { sent: loop.audioChunksSent, received: loop.audioChunksReturned ?? 0 })}
-              </div>
-            ) : null}
-            <dl className="comp-live-timing-list">
-              {(["capture", "feedback", "tool", "changedFrame", "interrupt"] as const).map((stage) => {
-                const timing = loop.timings?.[stage];
-                return (
-                  <div key={stage}>
-                    <dt>{t(`computer.liveStats.${stage}`)}</dt>
-                    <dd className="num">
-                      {timing ? `P50 ${timing.p50Ms} · P95 ${timing.p95Ms} ms (n=${timing.samples})` : "—"}
-                    </dd>
-                  </div>
-                );
-              })}
-            </dl>
-          </Disclosure>
-        ) : null}
+          ) : null}
+          {error ? (
+            <div role="alert" className="comp-live-task-error">
+              {error}
+            </div>
+          ) : null}
+          {problem || fallback ? (
+            <div className="comp-live-task-info" role="status">
+              {problem || t("computer.liveTask.fallback")}
+            </div>
+          ) : null}
+          {standard && !problem && !uncertain && !error && text.trim() ? (
+            <div className="comp-live-task-info">{t("computer.liveTask.saved")}</div>
+          ) : null}
+        </div>
       </form>
     ) : null;
   const handoff =
@@ -989,8 +940,9 @@ export function useLiveTask({
     modelPicker,
     canSelectAgent: active && standard && !ready && !configuring,
     standard,
-    expanded,
-    toggle,
+    needsRecipient: standard && (!recipientReady || unavailable || missing),
+    hasError: Boolean(error),
+    hasDraft: Boolean(text.trim()),
     panel,
     submit,
     submitCapsule,

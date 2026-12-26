@@ -155,7 +155,7 @@ function allowsSpecCommand(host: HostInstance, grant: DeviceGrant, cmd: Command)
   return true;
 }
 
-function visibleLibraryEntry(host: HostInstance, grant: DeviceGrant, entry: LibraryEntry | null): boolean {
+export function visibleLibraryEntry(host: HostInstance, grant: DeviceGrant, entry: LibraryEntry | null): boolean {
   return (
     !!entry &&
     entry.resource.kind !== "hook" &&

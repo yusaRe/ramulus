@@ -17,6 +17,8 @@ For a request to move this conversation to a different checkout, use `worktree t
 - When a fresh session is requested or authorized and needed (e.g. compaction is unsupported), run `"$RAMULUS_CLI_BIN" agent handoff --workspace "$RAMULUS_WORKSPACE_ID" --summary "<goal, progress, constraints, files and next action>"` without `--target`. This starts a new Agent without switching tabs. Check the returned Agent and turn IDs, link `[Continue](ramulus://agent/<hostId>/<agentId>)` and leave the work to the successor.
 - Report failures or partial success. Recover unknown receipts before retrying. A notes file alone does not perform either operation.
 
+Use `agent resolve --surface delegate --from-agent <id> --workspace <workspaceId> --profile <role> --json` for a read-only routing and permission preview. For graphs use `--surface graph` and check the complete graph for dependency-specific choices. A preview does not authorize delegation.
+
 ## One task
 
 For a bound parent Agent and workspace, use the objective as the prompt. This example requires a CLI advertising `agent delegate --wait` and permission to delegate.

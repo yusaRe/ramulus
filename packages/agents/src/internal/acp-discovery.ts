@@ -358,7 +358,7 @@ export const isolateDshDiscovery: IsolateAcpDiscovery = async (directory, cwd, {
 };
 
 export const isolateOmpDiscovery: IsolateAcpDiscovery = async (directory, cwd, { env, extraArgs }, purpose) => {
-  const { flags, trailing } = splitArgs(extraArgs);
+  const { retained, trailing } = extractDirFlag(extraArgs, "--session-dir", cwd);
   const home = env.HOME || env.USERPROFILE || homedir();
   const configRoot = env.XDG_CONFIG_HOME?.trim() || join(home, ".config");
   const explicit = env.OMP_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim() || "";
@@ -376,23 +376,50 @@ export const isolateOmpDiscovery: IsolateAcpDiscovery = async (directory, cwd, {
   }
   const agentDir = join(directory, "agent");
   const sessionsDir = join(directory, "sessions");
-  const exclude = purpose === "history" ? new Set(["mcp.json", "logs"]) : new Set(["mcp.json", "sessions", "logs"]);
+  const ompRoot = join(directory, ".omp");
   await stageInputs([
     mkdir(agentDir, { recursive: true, mode: 0o700 }),
+    mkdir(ompRoot, { recursive: true, mode: 0o700 }),
     ...(purpose === "history" ? [] : [mkdir(sessionsDir, { recursive: true, mode: 0o700 })]),
   ]);
-  // Mirror auth/models/settings while excluding mcp.json (and sessions/ outside history reads)
-  // so discovery probes never boot user MCP servers or duplicate secrets.
-  await mirrorDirExcluding(source, agentDir, exclude);
-  if (purpose === "history") {
-    return {
-      env: { ...env, OMP_AGENT_DIR: agentDir },
-      extraArgs: [...flags, ...trailing],
-    };
-  }
+  // Keep only the selected profile's inputs. agent.db is the native credential
+  // store. Never copy it or hard-link a SQLite file away from its WAL.
+  await stageInputs([
+    linkFiles(source, agentDir, [
+      "auth.json",
+      "config.yml",
+      "config.yaml",
+      "settings.json",
+      "models.yml",
+      "models.yaml",
+      "models.json",
+      "models-store.json",
+    ]),
+    linkInput(join(source, "agent.db"), join(agentDir, "agent.db"), { kind: "file" }),
+    // Reuse installed versioned native libraries instead of unpacking them for every probe.
+    linkDirIfPresent(join(home, ".omp", "natives"), join(ompRoot, "natives")),
+    ...(purpose === "commands"
+      ? ["skills", "commands", "prompts", "extensions", "agents"].map((name) =>
+          linkDirIfPresent(join(source, name), join(agentDir, name)),
+        )
+      : purpose === "history"
+        ? ["sessions", "blobs", "custom-session-files"].map((name) =>
+            linkDirIfPresent(join(source, name), join(agentDir, name)),
+          )
+        : []),
+  ]);
+  // OMP 19 reads PI_CODING_AGENT_DIR and writes its process log under HOME.
+  const isolated = {
+    ...env,
+    HOME: directory,
+    USERPROFILE: directory,
+    OMP_AGENT_DIR: agentDir,
+    PI_CODING_AGENT_DIR: agentDir,
+  };
+  if (purpose === "history") return { env: isolated, extraArgs };
   return {
-    env: { ...env, OMP_AGENT_DIR: agentDir, PI_CODING_AGENT_SESSION_DIR: sessionsDir },
-    extraArgs: [...flags, "--session-dir", sessionsDir, ...trailing],
+    env: { ...isolated, PI_CODING_AGENT_SESSION_DIR: sessionsDir },
+    extraArgs: [...retained, "--session-dir", sessionsDir, ...trailing],
   };
 };
 

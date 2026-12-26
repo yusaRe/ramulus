@@ -2,6 +2,133 @@
 
 [English](README.md)
 
+## 管理设置、资源库和会话
+
+用 `ramulus settings list --search 壁纸` 查找设置，用 `ramulus settings targets --json` 列出在线窗口，再以 `ramulus settings describe appearance.backdrop --target <id>` 查询可选背景。窗口断线后原 ID 失效。工作台 Agent 的 `current` 指发起本轮对话的窗口。直接由 CLI 创建的对话没有隐式窗口。请使用均支持 `settings-v1` 的 Host 和工作台。
+
+```sh
+ramulus settings get appearance.mode appearance.backdrop browser.defaultZoom --target <id> --json
+ramulus settings set appearance.mode=dark appearance.backdrop=botanical appearance.glass.dark=65 --target <id> --dry-run --json
+ramulus settings set appearance.mode=dark appearance.backdrop=botanical appearance.glass.dark=65 --target <id> --if-version <version> --json
+ramulus settings undo <commandId> --target <id>
+ramulus settings reset appearance.glass.dark --target <id>
+ramulus settings wallpaper set --file ./forest.jpg --target <id>
+ramulus settings manage --input '{"kind":"shortcuts"}' --target <id>
+ramulus schema settings manage --json
+```
+
+`settings get` 对每个涉及的存储位置只查一次，按输入顺序返回各键。只查一组时仍返回 `data.version`。混合查询在 `data.groups` 下按普通偏好 `preferences`、浏览器 `browser`、桌面 `desktop` 分别列出版本和同步信息。各组可能独立变化，任一组失败则整次读取失败。写入时须分组预览和提交。
+
+提交前预览普通偏好，逐项核对作用范围、保存值 `stored` 和生效值 `effective`。可同步字段遵循用户的同步策略。启用共享时操作者须显式传入 `--allow-sync`，Agent 则等待用户在原窗口确认。将背景切到 `none` 会保留图片。操作者可通过 `wallpaper clear` 删除。普通偏好撤销限同一连接、同一身份最近一次可逆修改，有效期五分钟。重置预览会显示产品默认值。
+
+用 `settings manage` 和对应的 JSON 输入选择预设、管理个人主题、调整导航顺序、修改快捷键、打开指定设置项或复核偏好导入。标记为 `workbench` 的操作需要用户在界面继续完成。用 `settings backup export --secret-stdin --out <file>` 导出加密 Host 备份。口令只从标准输入提供，禁止写入命令行。
+
+```sh
+ramulus library show <entryId> --json
+ramulus library update <entryId> --input ./patch.json --if-revision <revision> --dry-run
+ramulus library revisions <entryId>
+ramulus library restore <entryId> --revision <old> --if-revision <current> --dry-run
+ramulus library effective --workspace <workspaceId> --executor codex --compare-agent <agentId>
+ramulus agent config <agentId> --explain --json
+ramulus agent configure <agentId> --fast off --dry-run
+ramulus agent configure <agentId> --fast off --if-version <version>
+ramulus agent resolve --workspace <workspaceId> --executor codex
+ramulus agent workspace-defaults --workspace <workspaceId> --profile reviewer --dry-run
+ramulus executors models codex
+```
+
+原窗口未返回读取或预览结果时，CLI 会报告 `workbench_unavailable`（退出码 4）。重新连接原窗口后再次核对当前值。若提交变更后丢失确认（退出码 6），重试前先用 `receipt get <commandId> --json` 查询原命令。联合计划需要逐步核对。
+
+用 `agent defaults forget --scope executor --executor codex --dry-run` 预览跨工作区清除某个执行器的学习记录。此操作会保留显式固定的默认值。复核后用 `--if-version <revision>` 提交。
+
+用 `agent resolve --surface` 检查一次启动。`workbench` 包含工作区默认值，`cli` 对应命令行显式创建。`delegate`、`graph`、`handoff` 和 `fork` 可用 `--from-agent` 传入可见的来源会话，分叉必须指定来源。根据入口传入 `--profile`、`--suite` 和 `--permission-mode`。`plans` 使用计划偏好，`plan-cli` 显示命令行的安全回退，`import` 从原生历史获取模型。仅操作者可查询 `companion` 和 `companion-worker` 的 Host 默认值，查询不会访问私人对话。涉及上游依赖时还要复核完整的图预览。
+
+组合修改前先查 `ramulus schema settings plan --json`。在 `window` 指定窗口和偏好键值，在 `assignment` 指定工作区、执行器、条目 ID 和启停选择，或在 `session` 指定会话及推理强度或 Fast。
+
+1. 运行 `ramulus settings plan --input request.json --json`。预览成功后，`data.steps` 中各步骤的状态都是 `not_started`。
+2. 在 `data.plan.request` 核对目标，在 `data.impact` 核对受影响的条目。Agent 修改当前对话时可从 `RAMULUS_AGENT_ID` 读取 `session.agentId`。若返回同步信息，分别核对两种影响。`data.windowPreview.sync` 为 `local_only` 表示偏好仅保存在本地，`data.nativeSync` 为 `false` 表示 Library 原生同步已关闭。
+3. 仅将 `data.plan` 原样保存为 `reviewed.json`，再运行 `ramulus settings apply-plan --input reviewed.json --json`。每组最多 200 条分配，分别保留回执。沿用同一份预览会先核对原回执，再处理剩余步骤。遇到拒绝或结果未知的回执时停止。
+
+在“同步与数据 → CLI 与 Agent 设置访问”中，用户可以关闭本机访问，或选择一个已配对并拥有 `operate` 权限的 Host。远端需要另行授权，授权仅限当前窗口，保留原有同步 Host，每次写入都需要在窗口确认。远端可访问允许 Agent 读取的普通偏好和经确认的照片操作。浏览器、系统和管理操作仅限本机。在选定的 Host 上运行操作者 CLI。
+
+| 连接组合 | 预期行为 |
+| --- | --- |
+| CLI、Host、工作台均支持 | `settings list --target <id> --json` 包含允许读取的当前值和对应版本。普通、浏览器和桌面设置分批变更。 |
+| 旧 Host 或工作台缺少 `settings-v1` | 命令不可用或窗口不会出现。先升级缺少支持的组件。 |
+| 重载、撤权或恢复 Host | 重新列出目标，检查授权并按新状态预览。不得将待处理操作转到另一窗口。 |
+| Agent 不在发起请求的轮次 | 回到原工作台对话。后台任务无法选择其他窗口。 |
+
+设备设置可能影响共享本地存储的其他窗口。窗口级设置保留其他窗口的当前值。自定义照片保存在接收设备上，Agent 只能引用本轮附件。操作者选择的文件在 Host 内存中暂存至多一分钟，只供一次传输。照片替换和删除不支持 CLI 撤销。
+
+大批量操作可用 `resources` 替代 `assignment`。计划接收至多 2,000 个条目 ID，每 200 个一组，提交前显示涉及的名称、目标数量和修订。例如 `{"resources":{"action":"edit","entryIds":["lib-one","lib-two"],"change":{"kind":"group","value":"Design"}}}` 会修改分组。仅操作者可批量修改元数据。删除时指定 `action: "remove"` 并省略 `change`。删除会影响资源的所有目标。Hook 须另行复核。
+
+用 `library list --search <text>` 查找可见条目。运行 `library references <entryId>` 查看声明的依赖、反向引用和分配目标。引用按可见目录中的资源类型和名称匹配。用 `library metadata <entryId> --input '{"group":"Design","note":null}' --if-revision <revision> --dry-run` 预览移动分组并清空备注。`offHere` 和 `localOnly` 仅操作者可改。
+
+每次更新一项资源的指定字段。批量操作先查看 `schema library target-batch`，每个请求最多 200 个不同条目，分别保留回执。分配时可用 `--pin` 固定修订，或用 `--pin 0` 跟随最新。受限预览不返回原生文件内容。分别检查 `pinnedRevision`、`revision`、`head` 和 `adoptedRevision`。比较结果描述会话快照。缺少修订映射的旧会话报告 `unknown`。原生同步时间记录托管写入，实际运行时加载仍需单独验证。
+
+会话配置保留未指定的字段。模型、推理强度、角色、Suite 和内置技能可用 `default` 清除对应覆盖。核对回执中的效果标记，部分改动将在下一轮生效。操作者可用 `agent defaults set --scope executor --executor codex --model <id> --dry-run` 预览默认值，再通过 `--if-version` 传入已核对的修订。账号绑定、凭据、账号池、软件变更和资源库全局策略均使用专用管理命令。退出码为 6 时先查看原回执，再判断是否重试。
+
+### 复核客户端和 Host 操作
+
+`settings list` 与 `settings describe` 通过 `operations` 列出关联动作。一个设置项可能同时包含 Agent 可用动作和仅限操作者的动作。调用 `settings manage` 前逐项确认权限。操作者指定 `--target <id>`，Agent 使用当前获授权的窗口。
+
+`settings actions [kind] --json` 返回操作输入结构和操作者权限边界。通过 `settings controls --group keys --target <id>` 查看实际快捷键、覆盖、冲突和默认值。通过 `settings controls --group agent` 查询当前 Host 的执行器 ID。`open` 操作也可使用 `keys:<id>` 或 `agent:<id>` 定位条目。
+
+| 目标 | 命令或 `settings manage --target <id> --input` 输入 |
+| --- | --- |
+| 软件更新 | 先用 `{"kind":"updates","action":"status"}` 查询。`check`、`download`、`install` 分别需要在本机确认。重启后核对实际安装版本。 |
+| 桌面启动、快捷入口和更新频道 | `settings list --target <id> --group desktop`。在接收应用内核对注册状态。 |
+| 主题库 | `{"kind":"theme-create","palette":"iris","name":"Winter"}`。用 `theme-export` 取得分享码，通过 `theme-replace` 替换主题并保留原 ID。 |
+| 键盘与侧栏 | `{"kind":"terminal-keys"}` 列出允许的动作，`allow: null` 恢复默认值。`{"kind":"sidebar","collection":"projects"}` 读取项目顺序。工作区集合以项目 ID 为 `parent`，会话组使用 `w:<workspaceId>` 或 `a:<parentId>`。 |
+| 登录 | `{"kind":"account-status"}` 读取目标窗口登录状态。`{"kind":"sign-in"}` 经确认后打开登录对话框。完成或取消后再次查询 `account-status`。 |
+| 浏览器通知 | `{"kind":"push-enable"}` 请求本机授权并核对浏览器订阅。`{"kind":"push-test"}` 先确认接收设备列表，再报告派发数量。是否送达需在设备上另行核实。 |
+| 访问 | 读取 `sessions`、`identities`、`subscriptions`、`email` 或 `shares`，使用当前窗口的临时引用请求 `revoke-session`、`unsubscribe` 或 `delete-share`。当前设备退出登录在应用内完成。 |
+| 同步 | `{"kind":"sync"}` 检查偏好同步锚点。`cloud-sync` 复核分类与方向。Nightly 必须先成功拉取再开启上传。分别复核 `cloud-run` 和 `cloud-resolve`。启用分享需要传入 `--allow-sync` 并在窗口确认。 |
+| 系统权限 | `{"kind":"permissions"}` 读取授权状态。`permission`、`install-web`、`open` 和 `link` 可能返回 `persistence: handoff`。完成系统交互后按 `followUp` 提示复核。 |
+
+切换档案或账户后需要重新取得引用。队列编辑前运行 `agent queue list <id>`，默认省略消息正文。`agent config <id> --explain` 显示待定执行器切换和资源采用版本。Host 提供目录状态时，`executors models` 同时报告时效。操作者排查问题可用 `executors diagnose <id>`、`executors references <id> --kind profile|credential|pool`、`executors login-status <sessionId>` 或 `executors login-cancel <sessionId>`。
+
+### 复核账号变更
+
+用 `executors bindings resolve --workspace <workspaceId> --executor codex` 查看生效绑定及下一层继承来源，指定会话用 `agent identity`。对 `executors bindings set --input <file>`、`executors bindings remove <id>`、`executors pools update <id> --input <file>` 和 `executors pools remove <id>` 加上 `--dry-run`，复核受影响的工作区、会话、租约和回退绑定。提交相同请求时把 `--dry-run` 换成 `--if-version <version>`。发生冲突后重新预览。保留旧版直接提交命令。
+
+原生浏览器或设备码登录可通过 `executors login-start <executor> --method <methodId> [--profile <id>] --json` 取得跟踪 ID。在私密终端使用 `executors login <executor> --resume <sessionId>` 继续原登录。不要分享链接和验证码。用同一 ID 调用 `login-status` 或 `login-cancel` 查看脱敏状态。如果发起时的响应丢失，用 `executors login-status --executor <id> [--profile <id>]` 找回待处理的会话 ID，无需重复发起登录。空结果仅表示未找到待处理会话。Host 重启后重新核对账号。
+
+### 复核资源库原生写入
+
+- 在目标 Host 上运行 `library global list` 和 `library global read <executor>`。替换文件前用 `library global write <executor> --file <path> --dry-run`，只更新托管块用 `library global block <executor> --dry-run`。复核后用 `--if-version <version>` 替换 `--dry-run`，其余输入保持一致。文件或托管内容更改后须重新复核。
+- 项目文件用 `library files block <workspace> --executor codex --file AGENTS.md --dry-run` 预览，提交时传入复核版本。Host 检查原生文件策略。`library assets` 可定位命令、规则和缺失的导出变量引用。`schema library asset` 说明如何单项修改。
+- 启用 Hook 前先用 `library show` 核对脚本，传入实际复核过的 `--if-revision`。旧脚本先恢复为新修订再审批。不得猜测审批版本。
+- 显式来源操作使用 `library package probe`、`package export`、`package import`、`plugin probe`、`skill preview`、`native import-batch` 和 `project import`。MCP 使用 `library mcp market`、`project mcp-preview`、`mcp preinstall`、`mcp authorize` 和 `mcp cancel <entryId> --flow-id <flowId>`。连接器密钥只通过 `library connector key --input -` 传入。登录链接须保密。
+
+### 核对身份、插件更新与数据恢复
+
+以下命令由操作者执行。复核过的写入应带上 Host 返回的原始版本。
+
+```sh
+ramulus library consumers <entryId> --json
+ramulus library plugin update <name> --dry-run --json
+ramulus library plugin update <name> --if-version <version> --json
+ramulus library mcp tools <entryId> --json
+ramulus library mcp tools <entryId> --input '{"disable":["example"]}' --dry-run --json
+ramulus agent identity <agentId> --json
+ramulus agent account <agentId> --member <memberId> --dry-run --json
+ramulus agent account <agentId> --member <memberId> --if-version <version> --json
+ramulus settings import-chats --source claude --workspace <workspaceId> --file ./chats.json --dry-run
+ramulus settings backup restore --file ./backup --secret-stdin --dry-run --json
+```
+
+- `library consumers` 分别列出会话采用记录、伙伴绑定与符合分配条件的计划。已停用的计划仍可能有分配，已删除的条目也可能存在历史采用记录。Agent 在自己的可见范围内使用 `library effective` 比较版本。
+- 用 `library plugin import <source> --names <name> --dry-run` 预览安装。执行 `on`、`off`、`update` 和 `rm` 前检查受影响目标、本地编辑和 Hook 批准。旧版安装可能缺少文件基线。先保留本地工作，再决定更新或删除时是否在已复核的版本上指定 `--replace-local`。文件、来源或目标发生变化后须重新预览。
+- 用 `library mcp on <id> --here` 或 `--global` 单独恢复本机或全局状态。不传范围的 `on` 沿用旧行为，清除两个范围的暂停。`off` 默认暂停全局服务，仅暂停本机时使用 `off --here`。连接器在授权成功前保留原分配。
+- 用 `library connector connect --input '{"targets":[],"companionTarget":"none"}' --dry-run` 预览分配。省略目标会采用 Host 默认值。空数组不增加执行器目标，保留已有分配。如需只替换全局目标，显式提供全局目标列表和 `replaceGlobalTargets:true`。伙伴分配默认为 `host_shared`。指定 `companion_scoped` 和 `companionId` 只绑定一个伙伴，指定 `none` 则跳过绑定。去掉 `--dry-run` 发起授权。使用密钥时，通过 `library connector key --input -` 从标准输入私下传入 JSON。
+- 先查 `library connector status`。用 `library connector refresh gmail slack` 主动刷新指定应用。遇到 `needs_auth` 时重新授权。重连期间旧账号仍可能显示已连接，应核对本次流程 ID 和资源 ID。`library connector disconnect` 保留已停用的资源，只有需要删除资源时才加 `--remove-entry`。
+- 将 `--dry-run` 换为 `--if-revision <revision>` 提交工具选择。本地策略和缓存清单分开显示。清单未知时可主动运行 `library mcp check <entryId>`。在 `library mcp` 或 `library connector` 后使用 `login-status <entryId> --flow-id <id>` 或 `cancel <entryId> --flow-id <id>`。授权链接仅留在操作者会话内，服务地址变化后重新登录。
+- `agent identity` 显示已配置来源、继承关系与当前租约，查询本身不占用租约。用 `agent configure <agentId> --account-input default --dry-run` 预览继承。切换后核对租约。账号池耗尽时等待恢复或另选获准的账号。
+- `agent config --explain` 分别显示已保存的 `stored.effort` 和指定轮次实际观测到的推理强度。若 `observedTurn.model.effort` 为 null，需通过原生运行时核实该轮是否采用了保存值。
+- 执行 `executors switch-account` 或 `executors logout` 后检查命令行 JSON 输出的 `readback`。`observed` 表示已确认目标状态。结果不符时退出码为 1。若为 `unknown` 或旧 Host 省略该字段，重试前先在原生客户端复核。在外部更换账号后刷新执行器探测。锁定的账号须与当前身份一致。
+- 导入预览解析文件，不创建会话。备份预览从标准输入读取口令以校验存档并展示影响范围。缺少口令时只能查看文件大小和模式。恢复时保持文件、模式和口令一致，将 `--dry-run` 换为 `--if-version <version>`。恢复中断后先核对数据，再决定是否重试。
+
 ## 接续会话
 
 运行 `ramulus agent compact [agentId] [--instructions <text>]` 压缩上下文。目标默认为 `RAMULUS_AGENT_ID`。运行中的 Agent 会收到排队回执。如需压缩后继续，用 `ramulus agent send <agentId> --mode queue --text "<下一步>"` 排入一条具体任务，核对两次回执后结束当前轮次。空闲时立即压缩。要让新会话接手，使用 `ramulus agent handoff --workspace <workspaceId> --summary "<目标和下一步>"`，省略 `--target`。
@@ -126,14 +253,18 @@ Agent 软件及账号/保险库命令适用于 `--host local`（通过回环 `Ra
 - `pnpm ramulus agents registry [query] [--refresh] [--json]` / `registry-install <registryId> [--channel binary|npx|uvx] [--id <customId>] [--overwrite]`：浏览官方 ACP Registry 目录并一键安装经过校验的二进制、`npx` 或 `uvx` 形式 ACP Agent。
 - `pnpm ramulus vault status|list|add --label <name> --provider <provider> --secret-stdin|verify <id>|remove <id> [--force]`：查看 `SecretVault` 保护等级与本机发现的 AI 服务、通过 stdin 安全录入密钥、在线校验已存凭据或删除凭据（被引用时返回 409 保护，除非传入 `--force`；永不打印明文密钥）。
 
+使用 `--json` 时，凭据库和执行器软件命令返回结构化结果。通过 `--secret-stdin` 传入凭据。用 `executors refresh <executor>` 刷新单个执行器，用 `executors update <executor> --when-idle` 在空闲时更新指定执行器。运行时安装、MCP 预安装、ACP 握手或档案导入预览失败时，命令以非零状态退出。
+
 在 `pnpm ramulus agents login <executor> --method magpie_gateway` 中使用 `kilo`、`factory-droid` 或 `minimax-code`。默认连接所选 Host 上的 `http://127.0.0.1:3425/v1`，可用 `--base-url` 指定其他回环服务。使用这种方式时，`--secret-stdin` 对 Kilo 传入网关密钥，对 Droid 传入 Factory 账号密钥。Droid 和 MiniMax 要求本地网关无需密钥。运行 `pnpm ramulus agents refresh <executor>` 重新加载目录。网关保存后仍可能需要通过 `droid` 登录。执行 `pnpm ramulus agents logout <executor> magpie` 可断开默认网关，保留原生登录和保险库凭据。
 
 ## 所见即所得原生能力库管理
 
+本机操作者可以用 `library skill write <entryId> --path <relative> --file <path|-> --dry-run` 或 `library skill delete-file <entryId> --path <relative> --dry-run` 预览文件编辑。核对当前 `hash` 后，将 `--dry-run` 换成 `--hash <hash>` 以覆盖或删除。新建文件时省略这两个选项。冲突后需重新预览。缺少复核接口的旧版 Host 无法执行这些命令。技能、角色配置和套件导入使用与校验相同的包快照。
+
 操作者可通过 `ramulus library` 直接管理本机外部 Agent 的原生配置：
 
 - **MCP 服务器与路由器**：`ramulus library mcp add <name> (--url <url> | --command <cmd> [--args '...']) [--agents claude,codex] [--local-only] [--direct]`、`mcp show <name>`、`mcp off <name> [--here]`、`mcp on <name>`、`mcp local <name> [--clear]`、`mcp here <name> (--command <cmd> | --clear)`、`mcp router [--on|--off|--connect|--code-mode|--all-tools]`。
-- **Skills**：`ramulus library skill hand-over <executor> <name>`、`skill rm-gone`、`skill where [--shared|--agents]`、`skill how [--link|--copy]`、`skill auto-update [--on|--off]`、`remove <id> [--put-back]`。
+- **Skills**：`ramulus library skill hand-over (--all | <name> --executor <exec|shared-agents>)`、`skill rm-gone`、`skill where [agents|shared]`、`skill how [link|copy]`、`skill auto-update [on|off]`、`remove <id> [--put-back]`。
 - **指令集、插件与项目配置**：`ramulus library instructions set <setId>`、`plugin list|import <source>|on <name>|off <name>|update <name>|rm <name>`、`project list|export <workspaceId>|apply <workspaceId> --file <bundle.json>`。
 
 ## 历史与全文检索
@@ -157,7 +288,7 @@ Agent 软件及账号/保险库命令适用于 `--host local`（通过回环 `Ra
 - **JSON 信封与确定性退出码**：`--json` 在成功时输出 `{ ok: true, schemaVersion: 1, command, hostId, dataEpoch, data, receipt? }`，在失败时输出 `{ ok: false, schemaVersion: 1, command, error }`。退出码（`src/framework/envelope.ts`）：`0` 成功、`1` 错误、`2` 用法/参数校验失败、`3` 认证失败/无权限/违反 Pinned Agent Mode、`4` 资源未找到、`5` 状态冲突/繁忙/限流/等待超时、`6` 结果未知（`outcome_unknown`，重试前必须先运行 `ramulus receipt get <commandId> --json` 核查）。
 - **本地化策略（`src/i18n.ts`）**：面向人类阅读的终端输出会按 `RAMULUS_LOCALE`、`LC_ALL`、`LC_MESSAGES`、`LANG` 解析为英文（`en`，默认）或简体中文（`zh-CN`）；而 `--json`、`--quiet`、机器信封、错误码、退出码以及命令与参数语法无论语言环境如何都严格保持英文与确定性。
 - **Pinned Agent Mode**：CLI 使用 Agent 作用域凭据锁定至签发该凭据的 Host。传入远程 `--host`、`--hosts`、`--all-hosts` 或调用仅限操作者的命令都会返回退出码 `3`。经授权的跨 Host 委派必须经由签发 Host 发起。
-- **35 个命令族（+ `vault` 扩展）**：`version`、`commands`、`schema`、`context`、`receipt`、`status`、`doctor`、`resolve`、`completion`、`skills`、`profile`、`suite`、`project`（别名 `projects`）、`workspace`、`worktree`、`git`、`agent`、`assignment`、`graph`、`computer`、`browser`、`genui`、`plan`、`run`、`terminal`、`library`、`executors`（别名 `agents`）、`extensions`、`cloud`、`host`（`capacity`、`recommend`、`peer`、`pair`、`invite`、`add`、`devices` 及本机服务控制）、`usage`、`voice`、`companion`、`spec`、`history`，另含 `vault` 扩展（`src/commands/auth-vault-software.ts`，同时承接 `agents`/`executors` 的软件与账号子命令）。
+- **命令族**包括 `settings`、`version`、`commands`、`schema`、`context`、`receipt`、`status`、`doctor`、`resolve`、`completion`、`skills`、`profile`、`suite`、`project`（别名 `projects`）、`workspace`、`worktree`、`git`、`agent`、`assignment`、`graph`、`computer`、`browser`、`genui`、`plan`、`run`、`terminal`、`library`、`executors`（别名 `agents`）、`extensions`、`cloud`、`host`（`capacity`、`recommend`、`peer`、`pair`、`invite`、`add`、`devices` 及本机服务控制）、`usage`、`voice`、`companion`、`spec`、`history`，另含 `vault` 扩展（`src/commands/auth-vault-software.ts`，同时承接 `agents`/`executors` 的软件与账号子命令）。
 
 `ramulus agent wait` 可识别已完成的原生子 Agent（`done`）与进入空闲状态的顶层 Agent；它会先读取当前快照，仅在所等待条件尚未满足时才打开事件流。
 

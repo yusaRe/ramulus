@@ -5,6 +5,7 @@ import { formatUserError } from "../../errors.ts";
 import { useLocale, useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import { Disclosure } from "../../ui/Disclosure.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 
 export interface BillingPlanPanelProps {
   cloud: CloudClient;
@@ -184,11 +185,7 @@ export function BillingPlanPanel({ cloud, ensureAccessToken, initialPlan }: Bill
           </div>
         )}
         <p className="rm-acct-sub">{t(cn ? "cloudBilling.cnPreview" : "cloudBilling.preview")}</p>
-        {loading && (
-          <span role="status" className="rm-acct-sub">
-            {t("cloudBilling.loading")}
-          </span>
-        )}
+        {loading && <SurfacePending variant="inline" labelKey="cloudBilling.loading" />}
         {displayPlans.map((tier) => (
           <section key={tier.plan} className="rm-bill-tier">
             <div className="rm-bill-tier-head">

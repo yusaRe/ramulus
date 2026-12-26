@@ -208,6 +208,10 @@ it("authorizes an exact Hook for one Workspace and refreshes a native session af
     expect((await send({ ...edit, commandId: "hooks-edit", revision: 3, resource: edited })).status).toBe("accepted");
     expect(host.snapshot().library[0]?.targets).toEqual([]);
     expect((await send({ ...toggle, commandId: "hooks-stale", revision: 3 })).error?.code).toBe("library_changed");
+    expect(
+      (await send({ ...toggle, commandId: "hooks-mixed-pin", revision: 4, target: { ...target, pinnedRevision: 1 } }))
+        .error?.code,
+    ).toBe("library_changed");
     expect((await send({ ...toggle, commandId: "hooks-new-confirm", revision: 4 })).status).toBe("accepted");
     expect((await prompt("hooks-resume", agentId)).status).toBe("accepted");
     const resumed = await adapter.waitForSend(3);

@@ -181,17 +181,20 @@ const CODE_SKELETON_LINES = [
 ] as const;
 
 /** Content-shaped Ramulus breathing skeleton for file previews, avoiding abrupt blank-to-content jumps. */
-export function VideoLoadingStatus() {
+export function VideoLoadingStatus({ buffering = false }: { buffering?: boolean }) {
   const t = useT();
   return (
-    <div className="preview-video-status-pill is-loading" role="status">
+    <div
+      className={`preview-video-status-pill is-loading${buffering ? " is-buffering" : ""}`}
+      role="status"
+      aria-label={t(buffering ? "preview.buffering" : "genui.kit.loadingMedia")}
+    >
       <span className="spin" aria-hidden="true" />
-      <span>{t("genui.kit.loadingMedia")}</span>
     </div>
   );
 }
 
-function PreviewSkeleton({ kind = "generic" }: { kind?: PreviewSkeletonKind }) {
+export function PreviewSkeleton({ kind = "generic", label }: { kind?: PreviewSkeletonKind; label?: string }) {
   const t = useT();
   if (kind === "video") {
     // Reserve the actual picture and transport slots while the ticket,
@@ -215,13 +218,13 @@ function PreviewSkeleton({ kind = "generic" }: { kind?: PreviewSkeletonKind }) {
   }
   if (kind === "generic") {
     return (
-      <div className="empty-note preview-status" role="status">
-        <span className="spin" /> {t("file.loading")}
+      <div className="empty-note preview-status" role="status" aria-label={label ?? t("file.loading")}>
+        <span className="spin" aria-hidden="true" />
       </div>
     );
   }
   return (
-    <div className="preview-skel" data-kind={kind} role="status" aria-label={t("file.loading")}>
+    <div className="preview-skel" data-kind={kind} role="status" aria-label={label ?? t("file.loading")}>
       <div className="preview-skel-bar" aria-hidden="true">
         <span className="preview-skel-pill is-w-md" />
         <span className="preview-skel-pill is-w-sm" />
@@ -306,13 +309,7 @@ export function PreviewStatus({
 }) {
   const t = useT();
   return error === undefined ? (
-    skeletonKind ? (
-      <PreviewSkeleton kind={skeletonKind} />
-    ) : (
-      <div className="empty-note preview-status" role="status">
-        <span className="spin" /> {t("file.loading")}
-      </div>
-    )
+    <PreviewSkeleton kind={skeletonKind ?? "generic"} />
   ) : (
     <EmptyState
       surface="stage"

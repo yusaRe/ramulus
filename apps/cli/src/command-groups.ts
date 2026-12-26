@@ -177,6 +177,12 @@ export const commandGroups: readonly CommandGroup[] = [
   },
   {
     families: [
+      { name: "settings", category: "domains", summary: "Discover settings and configure a connected workbench" },
+    ],
+    load: async () => (await import("./commands/settings.ts")).registerSettings,
+  },
+  {
+    families: [
       {
         name: "library",
         category: "domains",
@@ -187,6 +193,11 @@ export const commandGroups: readonly CommandGroup[] = [
   },
   {
     families: [
+      {
+        name: "vault",
+        category: "host",
+        summary: "Manage operator credentials and verify configured services",
+      },
       {
         name: "executors",
         aliases: ["agents"],

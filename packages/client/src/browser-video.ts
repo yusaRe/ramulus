@@ -1,9 +1,11 @@
+import type { ViewerRefreshRate } from "@ramulus/core/viewer-timing";
+
 export interface BrowserVideoPlayback {
   track: MediaStreamTrack;
   width: number;
   height: number;
   signal: AbortSignal;
-  presented(): void;
+  presented(displayHz?: ViewerRefreshRate): void;
   failed(): void;
 }
 
@@ -48,7 +50,7 @@ export function browserVideoReceiver(
         if (lifetime.signal.aborted || track.kind !== "video") return;
         track.addEventListener("ended", failed, { once: true, signal: lifetime.signal });
         let lastReport = -Infinity;
-        const presented = () => {
+        const presented = (displayHz?: ViewerRefreshRate) => {
           if (!current || current.peer !== peer) return;
           const now = performance.now();
           if (now - lastReport < 500) return;
@@ -59,7 +61,7 @@ export function browserVideoReceiver(
             current.playing = true;
             accepted();
           }
-          send({ type: "rtc_playing", id });
+          send({ type: "rtc_playing", id, ...(displayHz && { displayHz }) });
         };
         try {
           play({ track, width, height, signal: lifetime.signal, presented, failed });

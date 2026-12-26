@@ -6,6 +6,7 @@ import {
   HostAccessRoutes,
   hostProofPayload,
   type Item,
+  lanRoutesPayload,
   type RemoteHostBinding,
   type Snapshot,
   type StreamDelta,
@@ -556,6 +557,86 @@ it("rejects mixed Library Hosts before transport even for scoped revision maps a
   await expect(store.client.libraryHookTest!(other, workspace)).rejects.toMatchObject(mismatch);
   expect(client.getReceipt).not.toHaveBeenCalled();
   expect(commands).toEqual([]);
+  expect(network).not.toHaveBeenCalled();
+});
+
+it("keeps adoption, launch and session reads on the owning Host with overlapping raw IDs", async () => {
+  const { store, client, network, workspace, entry, other } = pairedLibraryDirectory();
+  const id = (s: string) => workspace.replace(/~same-workspace$/, `~${s}`);
+  client.libraryConsumers = vi.fn(async () => ({
+    entryId: "lib-1",
+    head: 4,
+    sessions: [
+      {
+        agentId: "a",
+        workspaceId: "same-workspace",
+        executor: "codex",
+        archived: false,
+        delegated: false,
+        capturedRevision: 2,
+        accountScoped: false,
+        adoptedAt: 20,
+        refreshPending: true,
+      },
+    ],
+    companions: [{ companionId: "c", source: "local" as const, enabled: true, revision: 4 }],
+    schedules: [{ id: "s", enabled: false, target: "agent" as const, revision: 2, source: "capture" as const }],
+  }));
+  expect(await store.client.libraryConsumers!(entry)).toMatchObject({
+    entryId: entry,
+    sessions: [{ agentId: id("a"), workspaceId: workspace, executor: id("codex") }],
+    companions: [{ companionId: id("c") }],
+    schedules: [{ id: id("s") }],
+  });
+  expect(client.libraryConsumers).toHaveBeenCalledWith("lib-1", undefined);
+  client.libraryResolution = vi.fn(async () => ({
+    workspaceId: "same-workspace",
+    executor: "codex",
+    entries: [],
+    adopted: null,
+    pendingRefresh: false,
+  }));
+  expect(await store.client.libraryResolution!(workspace, id("codex"), id("a"))).toMatchObject({
+    workspaceId: workspace,
+    executor: id("codex"),
+  });
+  expect(client.libraryResolution).toHaveBeenCalledWith("same-workspace", "codex", "a", undefined);
+  await expect(store.client.libraryResolution!(workspace, "codex", other)).rejects.toMatchObject({
+    code: "cross_host_resource",
+  });
+  await expect(store.client.resolveLaunch!(workspace, "codex", "fork", { fromAgent: other })).rejects.toMatchObject({
+    code: "cross_host_resource",
+  });
+  expect(client.libraryResolution).toHaveBeenCalledTimes(1);
+  const layer = {
+    source: "native_default" as const,
+    kind: "native_default" as const,
+    status: "native" as const,
+    reference: null,
+    selectedMemberId: null,
+    recoveryAt: null,
+  };
+  client.agentIdentity = vi.fn(async () => ({
+    agentId: "a",
+    workspaceId: "same-workspace",
+    executor: "codex",
+    busy: false,
+    archived: false,
+    version: "v1",
+    current: layer,
+    inherited: layer,
+    proposed: layer,
+    bindingId: null,
+    customBinary: false,
+    environmentKeys: [],
+    lease: null,
+  }));
+  expect(await store.client.agentIdentity!(id("a"), {})).toMatchObject({
+    agentId: id("a"),
+    workspaceId: workspace,
+    executor: id("codex"),
+  });
+  expect(client.agentIdentity).toHaveBeenCalledWith("a", {}, undefined);
   expect(network).not.toHaveBeenCalled();
 });
 
@@ -3539,3 +3620,188 @@ it.each(["auto", "relay"] as const)(
     expect(live()?.connection).toBe("live");
   },
 );
+
+const tabletLan = { kind: "lan", origin: "http://192.168.41.8:24880" } as const;
+const tabletRelay = {
+  kind: "relay",
+  origin: "wss://relay.example.invalid",
+  hostPublicKey: "K".repeat(43),
+  accessToken: "T".repeat(43),
+} as const;
+
+async function tabletDirectory(
+  options: { saved?: boolean; allowed?: boolean; pinned?: boolean; vpn?: boolean; origins?: string[] | null } = {},
+) {
+  vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+  cleanup.push(() => vi.unstubAllGlobals());
+  const row = source("nightly-host");
+  row.enabled = true;
+  const { binding } = row;
+  const keys = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const encode = (bytes: ArrayBuffer) =>
+    btoa(String.fromCharCode(...new Uint8Array(bytes)))
+      .replaceAll("+", "-")
+      .replaceAll("/", "_")
+      .replace(/=+$/, "");
+  const sign = async (bytes: Uint8Array<ArrayBuffer>) =>
+    encode(await crypto.subtle.sign("Ed25519", keys.privateKey, bytes));
+  binding.publicKey = encode(await crypto.subtle.exportKey("spki", keys.publicKey));
+  const fallback = options.vpn ? { kind: "tailscale" as const, origin: "http://100.88.23.1:24880" } : tabletRelay;
+  binding.routes = options.saved ? [tabletLan, fallback] : [fallback];
+  binding.mode = options.pinned ? "relay" : "auto";
+  binding.grant.paths = options.allowed === false ? [fallback.kind] : ["lan", fallback.kind];
+  const identity = {
+    hostId: binding.hostId,
+    dataEpoch: binding.dataEpoch,
+    instanceId: "instance-one",
+    publicKey: binding.publicKey,
+  };
+  const probes: string[] = [];
+  const writes: RemoteHostBinding[] = [];
+  const net = { up: true, origins: options.origins, wrongGrant: false, failSave: false };
+  const store = createHostDirectoryStore(
+    createHostClient({ baseUrl: "https://local.invalid" }),
+    (route) => async (input, init) => {
+      const url = new URL(String(input));
+      if (url.pathname === HostAccessRoutes.proof) {
+        const auth = new Headers(init?.headers).has("authorization");
+        probes.push(route.kind + (auth ? "-auth" : "-check"));
+        if (route.kind === "lan" && !net.up) throw new TypeError("offline");
+        const nonce = url.searchParams.get("nonce")!;
+        const signature = await sign(hostProofPayload(identity, nonce));
+        const origins = net.origins;
+        const lan =
+          auth && origins !== undefined && url.searchParams.get("routes") === "1"
+            ? {
+                origins,
+                signature: await sign(
+                  lanRoutesPayload(identity, nonce, net.wrongGrant ? "other" : binding.grant.id, origins),
+                ),
+              }
+            : undefined;
+        return Response.json({ ...identity, nonce, signature, ...(auth && { sessionOk: true, lan }) });
+      }
+      if (url.pathname === "/api/snapshot") return Response.json({ ...row.cached.tree, seq: 1, library: [] });
+      if (url.pathname === "/api/events")
+        return new Response(new ReadableStream(), { headers: { "content-type": "text/event-stream" } });
+      return Response.json({ ok: true });
+    },
+    {
+      remoteOnly: true,
+      initialHosts: [row],
+      async saveBinding(_, update) {
+        if (net.failSave) throw new Error("storage full");
+        if (update) writes.push(update.binding);
+      },
+    },
+  );
+  cleanup.push(() => store.dispose?.());
+  const active = () => store.getState().hostSources![0]!;
+  const heal = (withAddress = true, online = true, hostId = binding.hostId) =>
+    store.directory.reconcileCloudHostRoutes!([
+      {
+        hostId,
+        hostPublicKey: binding.publicKey,
+        dataEpoch: identity.dataEpoch,
+        name: "This Mac",
+        platform: "darwin",
+        version: null,
+        routes: withAddress ? [tabletLan, fallback] : [fallback],
+        relayEdge: null,
+        online,
+        lastSeenAt: 1,
+        boundAt: 1,
+      },
+    ]);
+  const recheck = (reason: "manual" | "network" = "manual") => store.directory.recheck(binding.hostId, { reason });
+  store.directory.setNetworkType?.("wifi");
+  store.start();
+  await vi.waitFor(() => expect(active().connection).toBe("live"), { timeout: 3500 });
+  return { active, recheck, heal, probes, writes, net, store };
+}
+
+it.each([false, true])("learns LAN on Wi-Fi and verifies it twice before handoff (VPN %s)", async (vpn) => {
+  const d = await tabletDirectory({ vpn });
+  expect(d.active().path).toBe(vpn ? "tailscale" : "relay");
+  expect(await d.heal(true, true, "other-host")).toBe(0);
+  vi.stubGlobal("navigator", { onLine: false });
+  d.net.origins = [tabletLan.origin, tabletLan.origin];
+  await d.recheck("network");
+  await vi.waitFor(() => expect(d.active().path).toBe("lan"), { timeout: 3500 });
+  expect(d.writes).toHaveLength(1);
+  expect(d.writes[0]).toMatchObject({ syncedLanOrigins: [tabletLan.origin], mode: "auto" });
+  expect(d.probes.filter((p) => p.startsWith("lan"))).toEqual(["lan-check", "lan-auth", "lan-check", "lan-auth"]);
+  expect(await d.heal(false)).toBe(0);
+});
+
+it("bounds LAN updates without evicting the fallback or rewriting the same truncated list", async () => {
+  const d = await tabletDirectory({ pinned: true });
+  d.net.origins = Array.from({ length: 8 }, (_, idx) => `http://192.168.41.${10 + idx}`);
+  await d.recheck();
+  await vi.waitFor(() => expect(d.writes).toHaveLength(1));
+  expect(d.writes[0]?.syncedLanOrigins).toEqual(d.net.origins.slice(0, 7));
+  expect(d.active().routeEndpoints).toHaveLength(8);
+  expect(d.active().path).toBe("relay");
+  await d.recheck();
+  d.net.origins = [tabletLan.origin];
+  await d.recheck();
+  await vi.waitFor(() => expect(d.active().routeEndpoints).toHaveLength(2));
+  expect(d.writes).toHaveLength(2);
+});
+
+it("keeps a known LAN address when a directory heartbeat omits it, even with an older Host", async () => {
+  const d = await tabletDirectory({ saved: true });
+  expect(await d.heal(false, false)).toBe(0);
+  expect(await d.heal(false)).toBe(0);
+  expect(d.active().paths).toEqual(["lan", "relay"]);
+  expect(d.writes).toHaveLength(0);
+});
+
+it("does not infer LAN authorization from a signed address or cloud listing", async () => {
+  const d = await tabletDirectory({ allowed: false, origins: [tabletLan.origin] });
+  await d.recheck();
+  expect(await d.heal()).toBe(0);
+  expect(d.active()).toMatchObject({ lanAccess: "not_granted", paths: ["relay"] });
+  expect(d.writes).toHaveLength(0);
+  expect(d.probes).not.toContain("lan-check");
+});
+
+it("keeps pinned Relay and accepts only valid, persisted LAN changes scoped to this grant", async () => {
+  const d = await tabletDirectory({ pinned: true });
+  d.net.origins = [tabletLan.origin];
+  d.net.wrongGrant = true;
+  await d.recheck();
+  d.net.wrongGrant = false;
+  d.net.origins = ["http://public.example.org"];
+  await d.recheck();
+  expect(d.writes).toHaveLength(0);
+  d.net.origins = [tabletLan.origin];
+  d.net.failSave = true;
+  await d.recheck();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(d.active().paths).toEqual(["relay"]);
+  d.net.failSave = false;
+  await d.recheck();
+  await vi.waitFor(() => expect(d.active().paths).toContain("lan"));
+  expect(d.probes).not.toContain("lan-auth");
+  const changed = "https://new-address.local";
+  d.net.origins = [changed];
+  d.net.up = false;
+  await d.recheck();
+  await vi.waitFor(() => expect(d.active().routeEndpoints?.[0]?.origin).toBe(changed));
+  expect(await d.heal()).toBe(0);
+  d.probes.length = 0;
+  await d.recheck();
+  expect(d.probes).toContain("lan-check");
+  expect(d.probes).not.toContain("lan-auth");
+  expect(d.active().observations.find((o) => o.kind === "lan")?.status).toBe("unavailable");
+  d.net.origins = null;
+  await d.recheck();
+  await vi.waitFor(() => expect(d.active().paths).toEqual(["relay"]));
+  expect(d.active()).toMatchObject({ mode: "relay", path: "relay", connection: "live", lanAccess: "disabled" });
+  expect(await d.heal()).toBe(0);
+  d.net.origins = [tabletLan.origin];
+  await d.recheck();
+  await vi.waitFor(() => expect(d.active().paths).toContain("lan"));
+  expect(d.active().mode).toBe("relay");
+});

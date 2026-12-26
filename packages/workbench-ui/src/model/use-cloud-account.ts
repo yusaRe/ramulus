@@ -573,6 +573,13 @@ export function useCloudDirectoryRouteHealing(hostStore: HostStore, isRemoteOnly
       if (disposed) return;
       void hydrateHostBinding();
       if (isRemoteOnly && loadStoredCloudSession()) {
+        // Opening Account from a device link may finish both reads before the deferred boot.
+        if (
+          getRecentCloudDirectoryHosts(2500) &&
+          !snapshot.lastHostsError &&
+          (snapshot.vaultConfigured !== null || snapshot.syncState === "unlocked")
+        )
+          return;
         void refreshCloudDirectoryAndHeal(hostStore, {
           alsoProbeVault: true,
           ...(nightly ? { distribution: "nightly" as const } : {}),

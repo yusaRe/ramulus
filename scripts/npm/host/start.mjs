@@ -252,8 +252,8 @@ export function runtimeEnv(root, home, port, env, releaseVersion, buildSha) {
   };
 }
 
-function query(cli, command, args = [], env = process.env) {
-  const result = spawnSync(process.execPath, [cli, "host", command, ...args, "--json"], {
+function query(cli, command, args = [], env = process.env, family = "host") {
+  const result = spawnSync(process.execPath, [cli, family, command, ...args, "--json"], {
     env,
     encoding: "utf8",
     timeout: 30000,
@@ -389,6 +389,13 @@ async function main() {
         verified,
         t,
         command,
+        cloud: (cmd) => query(cli, cmd, ["--host", "local"], env, "cloud"),
+        login: () =>
+          spawnSync(process.execPath, [cli, "cloud", "login", "--host", "local"], {
+            env,
+            stdio: "inherit",
+            timeout: 330000,
+          }).status === 0,
         localPair: () => pairingLink(request("pair"), env.RAMULUS_HOST_URL),
       });
     } catch {
@@ -439,6 +446,18 @@ async function main() {
       if (error.code === "EADDRINUSE")
         return fail(t("Port in use. Choose another port with --port.", "端口已占用，请使用 --port 更换端口。"), 1);
       throw error;
+    }
+    if (process.platform === "linux" && existsSync(join(root, "linux-onboard.mjs"))) {
+      console.log(
+        t(
+          "Sign in to your Ramulus account or pair a device in another private terminal",
+          "要登录 Ramulus 账号或配对设备，请在另一个私密终端运行",
+        ),
+        bin,
+        "--port",
+        port,
+        "connect",
+      );
     }
     console.log(connectionHint(bin, port, connectionEnv, t));
     if (virtual) {

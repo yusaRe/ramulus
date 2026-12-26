@@ -108,6 +108,29 @@ describe("Dedicated Computer Destination and touch viewer", () => {
     store.stop();
   });
 
+  it("keeps long owner names in the shrinkable label and full session tooltip", async () => {
+    const client = createFixtureClient({ latencyMs: 0, script: false });
+    const store = createHostStore(client);
+    try {
+      const owner = "Check long conversations and tab switching across multiple workspaces";
+      await client.command("agent.rename", { agentId: "a-review", title: owner });
+      await store.start();
+      render(<Workbench store={store} platform={webPlatform()} storageKey={null} />);
+      chooseDestinationMenuItem(/^电脑/);
+      const browser = await screen.findByRole("treeitem", { name: "Staging Sign-In" }, DEVICE_READY);
+      expect(browser.querySelector(".lbl .t")?.textContent).toBe("Staging Sign-In");
+      expect(browser.querySelector(".lbl .s")?.textContent).toBe(owner);
+      expect(browser.dataset.tip).toContain(owner);
+      const desktop = screen.getByRole("treeitem", { name: "Studio Display" });
+      expect(desktop.querySelector(".lbl .s")?.textContent).toBe("验证虚拟列表滚动修复");
+      const personal = screen.getByRole("treeitem", { name: "Ramulus Local Preview" });
+      expect(personal.querySelector(".meta")?.textContent).toBe("桌面直连");
+    } finally {
+      store.stop();
+      client.dispose();
+    }
+  });
+
   it("recovers a lost browser close receipt without closing Computer sessions", async () => {
     const client = createFixtureClient({ latencyMs: 0 });
     const store = createHostStore(client);

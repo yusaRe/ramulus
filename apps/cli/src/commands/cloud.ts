@@ -4,6 +4,7 @@ import { flagBool, flagStr } from "../framework/args.ts";
 import { isAgentMode, resolveSingleTarget } from "../framework/client.ts";
 import { CliError, EXIT_AUTH, EXIT_ERROR } from "../framework/envelope.ts";
 import type { CommandRegistry } from "../framework/registry.ts";
+import { cliText } from "../i18n.ts";
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -73,6 +74,7 @@ export function registerCloudCommands(registry: CommandRegistry): void {
             message: "Device code login is not supported by this Host",
           });
         }
+        const t = (en: string, zh: string) => cliText(en, zh, env);
         const noWait = flagBool(parsed, "no-wait");
         const timeoutRaw = Number.parseInt(flagStr(parsed, "timeout") ?? "300", 10);
         const timeoutMs = (Number.isFinite(timeoutRaw) ? Math.max(15, Math.min(900, timeoutRaw)) : 300) * 1000;
@@ -82,16 +84,19 @@ export function registerCloudCommands(registry: CommandRegistry): void {
             data: started,
             renderText: () =>
               [
-                `Open: ${started.verificationUriComplete}`,
-                `Code: ${started.userCode}`,
-                `Expires in ${started.expiresIn}s.`,
+                t(`Open: ${started.verificationUriComplete}`, `打开 ${started.verificationUriComplete}`),
+                t(`Code: ${started.userCode}`, `登录码 ${started.userCode}`),
+                t(`Expires in ${started.expiresIn}s.`, `${started.expiresIn} 秒后过期。`),
               ].join("\n"),
           };
         }
 
         if (!flagBool(parsed, "json") && !flagBool(parsed, "quiet")) {
           process.stderr.write(
-            `\nOpen ${started.verificationUriComplete}\nEnter device code: ${started.userCode}\nWaiting for approval…\n`,
+            t(
+              `\nOpen ${started.verificationUriComplete}\nCheck the sign-in code: ${started.userCode}\nYou can also enter this code in Settings → Ramulus Account → Approve sign-in on another computer.\nWaiting for approval…\n`,
+              `\n打开 ${started.verificationUriComplete}\n核对登录码 ${started.userCode}\n也可以在已登录的设备上打开「设置 → Ramulus 账号 → 用登录码授权另一台电脑」，输入上面的登录码。\n等待你在另一台设备上允许登录…\n`,
+            ),
           );
         }
 
@@ -103,8 +108,15 @@ export function registerCloudCommands(registry: CommandRegistry): void {
           if (res.poll.status === "approved") {
             return {
               data: res.status,
-              renderText: () =>
-                `Linked Host to Ramulus Account ${res.status.user?.displayName ?? ""} (${res.status.user?.email ?? res.status.user?.id ?? ""}) · Plan: ${res.status.user?.plan ?? "free"}`,
+              renderText: () => {
+                const user = res.status.user;
+                const name = `${user?.displayName ?? ""} (${user?.email ?? user?.id ?? ""})`;
+                const plan = user?.plan ?? "free";
+                return t(
+                  `Linked Host to Ramulus Account ${name} · Plan: ${plan}`,
+                  `这台主机已登录 Ramulus 账号 ${name} · 套餐 ${plan}`,
+                );
+              },
             };
           }
           if (res.poll.status === "denied") {

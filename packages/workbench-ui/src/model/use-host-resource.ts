@@ -3,7 +3,7 @@
 // HostEvent invalidation subscriptions, and clean AbortController cancellation.
 import { type HostStore, isTransientHostReadError, type ResourceEntry } from "@ramulus/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { formatUserError } from "../errors.ts";
+import { classifyUserError } from "../errors.ts";
 
 export interface UseHostResourceOptions<T = unknown> {
   sizeOf?: (data: T) => number;
@@ -22,6 +22,7 @@ export interface HostResourceState<T> {
   /** True when `data` is a retained value from a previous key while the current key is loading. */
   isPreviousData: boolean;
   error: string | null;
+  retryable?: boolean;
   refresh: (force?: boolean) => Promise<boolean>;
 }
 
@@ -31,6 +32,7 @@ interface FetchStatus {
   inFlight: boolean;
   refreshing: boolean;
   error: string | null;
+  retryable?: boolean;
 }
 
 function isAbortError(err: unknown, signal?: AbortSignal): boolean {
@@ -187,7 +189,15 @@ export function useHostResource<T>(
         return;
       }
       const keepCached = !isManual && isTransientHostReadError(err) && host.resources?.peek(key) != null;
-      setStatus({ host, key, inFlight: false, refreshing: false, error: keepCached ? null : formatUserError(err) });
+      const problem = classifyUserError(err);
+      setStatus({
+        host,
+        key,
+        inFlight: false,
+        refreshing: false,
+        error: keepCached ? null : problem.message,
+        retryable: problem.retryable,
+      });
     };
 
     const runFetch = (signal: AbortSignal): Promise<T> => {
@@ -272,5 +282,13 @@ export function useHostResource<T>(
   const loading = Boolean(enabled && key && host.resources && !hasCached && !showingPrevious && error === null);
   const refreshing = Boolean(enabled && key && ((hasCached && sameKey && status.refreshing) || showingPrevious));
 
-  return { data, loading, refreshing, isPreviousData: showingPrevious, error, refresh };
+  return {
+    data,
+    loading,
+    refreshing,
+    isPreviousData: showingPrevious,
+    error,
+    retryable: sameKey && status.retryable === true,
+    refresh,
+  };
 }

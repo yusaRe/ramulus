@@ -34,6 +34,14 @@ import {
 } from "./overlay-context.ts";
 import { watchSingleTouch } from "./single-touch.ts";
 
+export function MenuIcon({ name }: { name: IconName }) {
+  return (
+    <span className="mi-icon-slot" aria-hidden="true">
+      <Icon name={name} cls="sm" />
+    </span>
+  );
+}
+
 export interface MenuItem {
   label?: string;
   sub?: string;
@@ -916,13 +924,7 @@ export function MenuBody({ items, close }: { items: MenuItem[]; close: () => voi
               it.run?.();
             }}
           >
-            {it.icon ? (
-              <span className="mi-icon-slot" aria-hidden="true">
-                <Icon name={it.icon} cls="sm" />
-              </span>
-            ) : (
-              it.mark
-            )}
+            {it.icon ? <MenuIcon name={it.icon} /> : it.mark}
             {it.preview ? (
               <span className="mi-value">
                 <span>{it.label}</span>

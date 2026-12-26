@@ -26,6 +26,8 @@ The `@ramulus/profile/topics` entry loads the help catalog independently of the 
 
 ## Frontmatter round-trip, validation & `unknown_profile_ref` warnings
 
+Importers call `loadValidatedPackageDirectory()` and use only its validated `pkg`. It shares the single directory read and parse path with `validatePackageDirectory()`. A package may omit `manifest.json`. When present it must be a JSON object, and any declared digest must match the contents. Validation errors return the issues and a null package.
+
 Validation warns above 2,400 estimated tokens for a Skill body and 4,000 for each reference file. The Agent reads these on demand. Active Profile and Suite bodies enter the session instructions directly and retain a 900-token recommendation each. These counts exclude YAML frontmatter on entry files. Warnings preserve the full text. Built-in packages must pass validation without warnings.
 
 - **Deterministic YAML subset (`src/frontmatter.ts`):** `parseFrontmatter`, `parseYaml`, and `renderFrontmatter` parse and serialize scalars, arrays, and nested object arrays (such as `starters: [{ label, prompt }]`) without external YAML dependencies.
@@ -40,7 +42,7 @@ Validation warns above 2,400 estimated tokens for a Skill body and 4,000 for eac
 
 `resolveBuiltinsDir()` locates the unified catalog via `RAMULUS_BUILTINS_DIR` override → packaged app sibling/parent (`Contents/Resources/builtins`) → repository root `builtins/`:
 
-- **17 built-in Skills** under `builtins/skills/`: 14 general built-in Skills (`ramulus-browser`, `ramulus-computer`, `ramulus-computer-live` when available, `ramulus-video-studio`, `ramulus-core`, `ramulus-genui`, `ramulus-help`, `ramulus-history`, `ramulus-library`, `ramulus-orchestration`, `ramulus-plans`, `ramulus-spec`, `ramulus-workspace-ops`, `ramulus-worktree`) plus 3 role-disjoint Companion Skills (`ramulus-companion-main`, `ramulus-companion-worker`, `ramulus-companion-delegate`).
+- **18 built-in Skills** under `builtins/skills/`: 15 general built-in Skills (`ramulus-browser`, `ramulus-computer`, `ramulus-computer-live` when available, `ramulus-video-studio`, `ramulus-core`, `ramulus-genui`, `ramulus-help`, `ramulus-history`, `ramulus-library`, `ramulus-settings`, `ramulus-orchestration`, `ramulus-plans`, `ramulus-spec`, `ramulus-workspace-ops`, `ramulus-worktree`) plus 3 role-disjoint Companion Skills (`ramulus-companion-main`, `ramulus-companion-worker`, `ramulus-companion-delegate`).
 - **5 standalone built-in Profiles** under `builtins/profiles/` mapped 1:1 across all 5 `RoleArchetype`s and both everyday knowledge work and software engineering: `coordinator`, `researcher`, `builder`, `reviewer`, `writer`.
 - **7 generalized paradigm built-in Suites** under `builtins/suites/` (reference-first composition of 3–4 roles from the 5 standalone Profiles, zero suite-local profile clones):
   - `delivery`: `goal-driven` (`hub-spoke`), `spec-driven` (`pipeline-dag`, `requiresSkills: [ramulus-spec]`), `parallel-fanout` (`worktree-fanout`), `pipeline` (`pipeline-dag`)

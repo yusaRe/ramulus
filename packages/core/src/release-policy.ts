@@ -2,12 +2,17 @@
 import * as z from "zod";
 
 // An offline, reviewed trust anchor. Never learn this key from the feed or a device preference.
-// Set to the release team's base64 DER SPKI (P-256) before shipping policy-enabled clients.
-export const RELEASE_POLICY_SIGNER_PUBLIC_KEY =
+// Publisher and clients use the same base64 DER SPKI (P-256).
+export const RELEASE_POLICY_PUBLIC_KEY: string =
   "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEG+Ftx3aKhE/2Lg2kJEjwxSQ0DJIFvtbEU0V/Sof5/Epsj0CUS0FCMMakRR00keeA6/qFkfhujruyF0Ey5pnO7A==";
-// Keep shipped updaters independent of the feed until its first signed revision is live and verified.
-export const RELEASE_POLICY_PUBLIC_KEY: string = "";
 export const RELEASE_POLICY_MAX_BYTES = 64 * 1024;
+
+/** Allow a single retry for transient policy reads under the original request deadline. */
+export function policyReadBackoff(status: number, retryAfter: string | null) {
+  if (![502, 503, 504].includes(status)) return null;
+  if (retryAfter === null) return 250;
+  return /^[01]$/.test(retryAfter) ? Number(retryAfter) * 1000 : null;
+}
 
 const Channel = z.enum(["stable", "beta", "nightly"]);
 const Platform = z.enum(["darwin", "win32", "linux", "ios", "android", "web"]);

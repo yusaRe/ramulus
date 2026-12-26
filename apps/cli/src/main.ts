@@ -15,6 +15,7 @@ try {
     family === "vault" || ((family === "agents" || family === "executors") && subcommand && !wantsHelp);
   const handled =
     mayUseExtension &&
+    !process.env.RAMULUS_AGENT_TOKEN &&
     (await (await import("./commands/auth-vault-software.ts")).maybeRunAuthVaultOrSoftwareCommand(argv, parsed));
   if (!handled) {
     const result = await runCli(argv, process.env, {

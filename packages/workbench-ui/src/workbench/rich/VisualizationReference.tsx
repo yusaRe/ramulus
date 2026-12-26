@@ -5,10 +5,20 @@ import { useHostStore } from "../../host.tsx";
 import { useT } from "../../i18n.tsx";
 import { useHostResource } from "../../model/use-host-resource.ts";
 import { deferredSurface } from "../../ui/lazy-chunk.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { resolveFileTarget, type WorkspacePathCandidate } from "./workspace-href.ts";
 
-const LazyInlineHtmlCard = deferredSurface(() =>
-  import("./InlineHtmlCard.tsx").then((m) => ({ default: m.InlineHtmlCard })),
+function VisualizationPending() {
+  return (
+    <div className="rich-loading" style={{ minHeight: 320 }}>
+      <SurfacePending variant="inline" labelKey="file.loading" />
+    </div>
+  );
+}
+
+const LazyInlineHtmlCard = deferredSurface(
+  () => import("./InlineHtmlCard.tsx").then((m) => ({ default: m.InlineHtmlCard })),
+  <VisualizationPending />,
 );
 
 // Codex emits a private-use delimited JSON object on its own line in the reply.
@@ -99,12 +109,7 @@ export function VisualizationReference({
     },
     { sizeOf: htmlSize, staleTimeMs: 30_000, gcTimeMs: 300_000, tags: target ? [`files:${target.workspaceId}`] : [] },
   );
-  if (streaming || resource.loading)
-    return (
-      <div className="rich-loading" role="status" style={{ minHeight: 320 }}>
-        {t("file.loading")}
-      </div>
-    );
+  if (streaming || resource.loading) return <VisualizationPending />;
   if (!ref || !target || resource.error || !resource.data) {
     return (
       <div className="rich-card rich-err-banner" role="status">

@@ -6,9 +6,7 @@ import {
   exportProfilePackage,
   exportSkillPackage,
   exportSuitePackage,
-  loadProfileDirectory,
-  loadSkillDirectory,
-  loadSuiteDirectory,
+  loadValidatedPackageDirectory,
   validatePackageDirectory,
 } from "@ramulus/profile";
 import { flagBool, flagStr } from "../framework/args.ts";
@@ -16,6 +14,7 @@ import { isAgentMode, requireHostMethod, resolveSingleTarget } from "../framewor
 import { assertReceiptAccepted, CliError, EXIT_AUTH, EXIT_NOT_FOUND, EXIT_USAGE } from "../framework/envelope.ts";
 import { listing, preview } from "../framework/output.ts";
 import type { CommandRegistry } from "../framework/registry.ts";
+import { cliText as t } from "../i18n.ts";
 
 function rethrowAuthError(err: unknown): void {
   if (err instanceof CliError && err.exitCode === EXIT_AUTH && err.code !== "host_token_missing") throw err;
@@ -260,12 +259,17 @@ export function registerPackageCommands(registry: CommandRegistry): void {
           code: "missing_argument",
           message: "Usage: ramulus skills import <dir>",
         });
-      const { pkg, issues } = loadSkillDirectory(resolve(dir), "library");
-      if (!pkg) {
+      const {
+        pkg,
+        validation: { issues },
+      } = loadValidatedPackageDirectory(resolve(dir));
+      if (pkg?.kind !== "skill") {
         throw new CliError({
           exitCode: EXIT_USAGE,
           code: "invalid_skill_package",
-          message: issues.map((i) => `${i.code}: ${i.message}`).join("; "),
+          message:
+            issues.map((i) => `${i.code}: ${i.message}`).join("; ") ||
+            t("Expected a Skill directory", "请指定技能目录"),
         });
       }
       const target = await resolveSingleTarget(parsed, env);
@@ -470,12 +474,17 @@ export function registerPackageCommands(registry: CommandRegistry): void {
           code: "missing_argument",
           message: "Usage: ramulus profile import <dir>",
         });
-      const { pkg, issues } = loadProfileDirectory(resolve(dir), "library");
-      if (!pkg) {
+      const {
+        pkg,
+        validation: { issues },
+      } = loadValidatedPackageDirectory(resolve(dir));
+      if (pkg?.kind !== "profile") {
         throw new CliError({
           exitCode: EXIT_USAGE,
           code: "invalid_profile_package",
-          message: issues.map((i) => `${i.code}: ${i.message}`).join("; "),
+          message:
+            issues.map((i) => `${i.code}: ${i.message}`).join("; ") ||
+            t("Expected a Profile directory", "请指定角色目录"),
         });
       }
       const target = await resolveSingleTarget(parsed, env);
@@ -852,12 +861,17 @@ export function registerPackageCommands(registry: CommandRegistry): void {
           code: "missing_argument",
           message: "Usage: ramulus suite import <dir>",
         });
-      const { pkg, issues } = loadSuiteDirectory(resolve(dir), "library");
-      if (!pkg) {
+      const {
+        pkg,
+        validation: { issues },
+      } = loadValidatedPackageDirectory(resolve(dir));
+      if (pkg?.kind !== "suite") {
         throw new CliError({
           exitCode: EXIT_USAGE,
           code: "invalid_suite_package",
-          message: issues.map((i) => `${i.code}: ${i.message}`).join("; "),
+          message:
+            issues.map((i) => `${i.code}: ${i.message}`).join("; ") ||
+            t("Expected a Suite directory", "请指定套件目录"),
         });
       }
       const target = await resolveSingleTarget(parsed, env);

@@ -2,6 +2,7 @@
 // Living organic topology canvas with Sugiyama-inspired layered layout, obstacle-avoiding
 // Bézier curves, animated signal flow, causal lineage spotlight, Tier-4 frosted glass HUDs,
 // interactive minimap, rich contextual Node Inspector, and hierarchical Task List fallback.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./graph-view.css";
 import "./orchestration-cards.css";
 import {
@@ -43,7 +44,7 @@ import { getInputModality } from "../shell/environment.ts";
 import { isShellResizing } from "../shell/resize-phase.ts";
 import { Collapsible } from "../ui/Collapsible.tsx";
 import { EmptyState } from "../ui/EmptyState.tsx";
-import { useViewportZoomPan } from "../ui/use-viewport-zoom-pan.ts";
+import { useViewportZoomPan, type ViewportTransform } from "../ui/use-viewport-zoom-pan.ts";
 import { archetypeIcon, ROLE_ARCHETYPES } from "./DraftOrchPickers.tsx";
 import { GraphEdgePulse } from "./GraphEdgePulse.tsx";
 import {
@@ -85,9 +86,18 @@ const MIN_SCALE = 0.42;
 const MAX_SCALE = 2.2;
 const FLOATING_INSPECTOR_MIN_W = 860;
 const AUTO_TB_MAX_W = 760;
-const FLOATING_INSPECTOR_W = 332;
+const PHONE_MIN_INITIAL_SCALE = 0.86;
 const CONNECT_SNAP_MARGIN = 28;
 const CONNECT_DRAG_THRESHOLD = 6;
+
+function needsInspectorDetails(item: EnrichedGraphNode): boolean {
+  return (
+    item.openQuestions.length > 0 ||
+    item.displayStatus === "awaiting_approval" ||
+    item.displayStatus === "awaiting_question" ||
+    item.displayStatus === "failed"
+  );
+}
 
 interface ConnectDragState {
   pointerId: number;
@@ -454,11 +464,10 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   const barRef = useRef<HTMLElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
   const tappedNodeIdRef = useRef<string | null>(null);
-  const bgTapRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
-  const nodeDragRef = useRef<{ x: number; y: number; moved: boolean } | null>(null);
   const suppressNextNodeClickRef = useRef(false);
   const animTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const didInitialFitRef = useRef<string | null>(null);
+  const autoPan = useRef<{ before: ViewportTransform; after: ViewportTransform } | null>(null);
   const connectCleanupRef = useRef<(() => void) | null>(null);
   const mountedRef = useRef(true);
 
@@ -546,27 +555,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       if (src) return (host.directory?.hostState?.(src.key)?.connection ?? src.connection) === "live";
     }
     return s.connection === "live";
-  });
-
-  const canvasGesture = useViewportZoomPan({
-    minScale: MIN_SCALE,
-    maxScale: MAX_SCALE,
-    baseScale: 1,
-    doubleTapScale: 1.45,
-    allowPanAtBase: true,
-    onSingleTap: () => {
-      const hit = tappedNodeIdRef.current;
-      tappedNodeIdRef.current = null;
-      if (hit) {
-        setSelectedId(hit);
-        setInspectorOpen(true);
-      } else {
-        setSelectedId(null);
-        setHoveredId(null);
-        setInspectorOpen(false);
-        setDrawerExpanded(false);
-      }
-    },
   });
 
   useEffect(() => {
@@ -899,10 +887,13 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   // Narrow split panes, portrait tablets, and phones flow top-to-bottom naturally;
   // wide landscape stages flow left-to-right.
   const isPortraitViewport = viewportSize.w > 0 && viewportSize.h > viewportSize.w * 1.08;
+  const mobile = tier === "mobile";
+  const phoneLandscape = mobile && stageWidth >= 560 && viewportSize.h < stageWidth;
   const orientation: GraphOrientation =
     userOrientation ??
-    ((stageWidth > 0 && stageWidth < AUTO_TB_MAX_W) || tier === "mobile" || isPortraitViewport ? "tb" : "lr");
-  const wideInspectorMode = stageWidth >= FLOATING_INSPECTOR_MIN_W;
+    (!phoneLandscape && ((stageWidth > 0 && stageWidth < AUTO_TB_MAX_W) || isPortraitViewport) ? "tb" : "lr");
+  const wideInspectorMode = stageWidth >= FLOATING_INSPECTOR_MIN_W || phoneLandscape;
+  const inspectorWidth = phoneLandscape ? Math.max(284, Math.round(stageWidth * 0.36)) : 336;
   const floatingInspectorVisible = wideInspectorMode && inspectorOpen && selectedId !== null;
 
   // Single unified ResizeObserver tracking both stage width (narrow list & inspector layout) and canvas viewport bounds.
@@ -934,12 +925,57 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     return () => ro.disconnect();
   }, [hasDag, effectiveMode]);
 
-  const layout = useMemo(() => (graph ? layoutDelegationGraph(graph, orientation) : null), [graph, orientation]);
+  const layout = useMemo(
+    () =>
+      graph ? layoutDelegationGraph(graph, orientation, { compact: mobile, hideRedundantDelegations: true }) : null,
+    [graph, orientation, mobile],
+  );
 
   const selected: EnrichedGraphNode | null = useMemo(() => {
     if (!graph || !selectedId) return null;
     return graph.nodesById.get(selectedId) ?? null;
   }, [graph, selectedId]);
+
+  // The viewport captures pointer taps. Keyboard activation arrives via the node's click handler.
+  const selectCanvasNode = (id: string) => {
+    const item = graph?.nodesById.get(id);
+    if (!item) return;
+    if (tapConnect) {
+      setTapConnect(null);
+      if (tapConnect.validTargetIds.has(id) && item.node.assignmentId) {
+        void connectDependency(tapConnect.sourceAsgnId, item.node.assignmentId);
+        return;
+      }
+      if (tapConnect.sourceNodeId === id) return;
+    }
+    setSelectedId(id);
+    setInspectorOpen(true);
+    setDrawerExpanded(mobile ? inspectorOpen && selectedId === id : needsInspectorDetails(item));
+  };
+
+  const canvasGesture = useViewportZoomPan({
+    minScale: MIN_SCALE,
+    maxScale: MAX_SCALE,
+    baseScale: 1,
+    doubleTapScale: 1.45,
+    // A second tap on a selected phone card opens its details, even on a fast double tap.
+    ...(mobile && inspectorOpen ? { doubleTapMs: 0 } : {}),
+    allowPanAtBase: true,
+    onSingleTap: () => {
+      const hit = tappedNodeIdRef.current;
+      tappedNodeIdRef.current = null;
+      if (hit) {
+        selectCanvasNode(hit);
+      } else if (tapConnect) {
+        setTapConnect(null);
+      } else {
+        setSelectedId(null);
+        setHoveredId(null);
+        setInspectorOpen(false);
+        setDrawerExpanded(false);
+      }
+    },
+  });
 
   const presentArchetypes = useMemo(() => {
     if (!graph) return [] as RoleArchetype[];
@@ -1025,51 +1061,40 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   const fitToView = useCallback(
     (animate = true, overrideInspectorVisible?: boolean) => {
       if (!layout || viewportSize.w <= 0 || viewportSize.h <= 0) return;
+      autoPan.current = null;
       const insVisible = overrideInspectorVisible ?? floatingInspectorVisible;
-      const rightInset = insVisible ? FLOATING_INSPECTOR_W + 20 : 18;
-      const bottomInset = 56;
+      const edge = mobile ? 0 : 18;
+      // A phone preview can use the space below the graph without shrinking it.
+      const bottom = mobile && !phoneLandscape ? Math.min(168, Math.max(56, viewportSize.h - layout.height)) : 56;
       const next = computeFitTransform(layout, viewportSize.w, viewportSize.h, {
-        left: 18,
-        right: rightInset,
-        top: 18,
-        bottom: bottomInset,
+        left: edge,
+        right: insVisible ? inspectorWidth + 20 : edge,
+        top: edge,
+        bottom,
       });
+      // Start large graphs at a readable scale near the root. Explicit Fit still shows the overview.
+      if (mobile && !animate && next.scale < PHONE_MIN_INITIAL_SCALE) {
+        const root = layout.nodes.find((n) => n.item.isRoot) ?? layout.nodes[0];
+        if (root) {
+          next.scale = PHONE_MIN_INITIAL_SCALE;
+          next.x = orientation === "lr" ? 0 : Math.round(viewportSize.w / 2 - (root.x + root.w / 2) * next.scale);
+          next.y =
+            orientation === "tb" ? 0 : Math.round((viewportSize.h - bottom) / 2 - (root.y + root.h / 2) * next.scale);
+        }
+      }
       triggerCameraGlide(next, animate);
     },
-    [layout, viewportSize.w, viewportSize.h, floatingInspectorVisible, triggerCameraGlide],
-  );
-
-  /** Gently glides camera ONLY if `nodeId` would be obscured behind the bottom sheet or off-screen. */
-  const ensureNodeVisibleAboveSheet = useCallback(
-    (nodeId: string) => {
-      if (!layout || viewportSize.w <= 0 || viewportSize.h <= 0) return;
-      const pos = layout.nodesById.get(nodeId);
-      if (!pos) return;
-      const tr = transformRef.current;
-      const s = tr.scale || 1;
-      const screenTop = pos.y * s + tr.y;
-      const screenBottom = (pos.y + pos.h) * s + tr.y;
-      const screenLeft = pos.x * s + tr.x;
-      const screenRight = (pos.x + pos.w) * s + tr.x;
-      const safeBottom = viewportSize.h * 0.56;
-      const pad = 16;
-      let nextX = tr.x;
-      let nextY = tr.y;
-      if (screenBottom > safeBottom) {
-        nextY -= screenBottom - safeBottom + 12;
-      } else if (screenTop < pad) {
-        nextY += pad - screenTop;
-      }
-      if (screenLeft < pad) {
-        nextX += pad - screenLeft;
-      } else if (screenRight > viewportSize.w - pad) {
-        nextX -= screenRight - (viewportSize.w - pad);
-      }
-      if (Math.abs(nextX - tr.x) > 3 || Math.abs(nextY - tr.y) > 3) {
-        triggerCameraGlide({ scale: s, x: Math.round(nextX), y: Math.round(nextY) }, true);
-      }
-    },
-    [layout, viewportSize.w, viewportSize.h, triggerCameraGlide],
+    [
+      layout,
+      viewportSize.w,
+      viewportSize.h,
+      floatingInspectorVisible,
+      inspectorWidth,
+      triggerCameraGlide,
+      mobile,
+      phoneLandscape,
+      orientation,
+    ],
   );
 
   const panToNode = useCallback(
@@ -1078,9 +1103,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       const pos = layout.nodesById.get(nodeId);
       if (!pos) return;
       const curScale = canvasGesture.transform.scale || 1;
-      const availW = floatingInspectorVisible
-        ? Math.max(240, viewportSize.w - FLOATING_INSPECTOR_W - 20)
-        : viewportSize.w;
+      const availW = floatingInspectorVisible ? Math.max(240, viewportSize.w - inspectorWidth - 20) : viewportSize.w;
       const sheetActive = sheetHint ?? (!wideInspectorMode && inspectorOpen);
       const targetCenterY = sheetActive ? Math.max(72, viewportSize.h * 0.27) : viewportSize.h / 2;
       const cx = pos.x + pos.w / 2;
@@ -1099,6 +1122,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       viewportSize.w,
       viewportSize.h,
       floatingInspectorVisible,
+      inspectorWidth,
       wideInspectorMode,
       inspectorOpen,
       canvasGesture.transform.scale,
@@ -1110,19 +1134,66 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
   useLayoutEffect(() => {
     if (effectiveMode !== "canvas" || !layout || viewportSize.w <= 0 || viewportSize.h <= 0 || isShellResizing())
       return;
-    const fitKey = `${coordinationId}:${orientation}:${layout.nodes.length}:${Math.round(viewportSize.w / 80)}:${Math.round(viewportSize.h / 80)}`;
+    const fitKey = `${coordinationId}:${orientation}:${layout.cardW}:${layout.nodes.length}:${Math.round(viewportSize.w / 80)}:${Math.round(viewportSize.h / 80)}`;
     if (didInitialFitRef.current !== fitKey) {
       didInitialFitRef.current = fitKey;
       fitToView(false);
     }
   }, [effectiveMode, layout, viewportSize.w, viewportSize.h, coordinationId, orientation, fitToView]);
 
-  // Native non-passive wheel listener: keep latest transform in a ref so 60-120fps pan/zoom never re-attaches listeners.
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const transformRef = useRef(canvasGesture.transform);
   transformRef.current = canvasGesture.transform;
+
+  // Recheck only when the selection or the available canvas changes. Panning and zooming
+  // remain under user control. Layout offsets ignore the inspector's entrance transform.
+  const inspectedId = effectiveMode === "canvas" && inspectorOpen ? selected?.id : null;
+  useLayoutEffect(() => {
+    // Undo only the movement needed to clear a phone preview. A manual pan,
+    // pinch or resize while inspecting a node must keep its own position.
+    const last = autoPan.current;
+    const current = transformRef.current;
+    if (last && (last.after.x !== current.x || last.after.y !== current.y || last.after.scale !== current.scale)) {
+      autoPan.current = null;
+    }
+    if (!inspectedId && autoPan.current) {
+      if (mobile) triggerCameraGlide(autoPan.current.before);
+      autoPan.current = null;
+    }
+    // Reading details temporarily covers the graph. Keep the preview position for collapse.
+    if (!inspectedId || (mobile && !wideInspectorMode && drawerExpanded) || typeof ResizeObserver === "undefined")
+      return;
+    const panel = stageRef.current?.querySelector<HTMLElement>(".graph-inspector");
+    if (!panel || viewportSize.w <= 0 || viewportSize.h <= 0) return;
+    const observer = new ResizeObserver(() => {
+      if (panel.getAnimations?.().some((a) => a.id === "graph-sheet-resize")) return;
+      const pos = layoutRef.current?.nodesById.get(inspectedId);
+      if (!pos || !panel.offsetHeight) return;
+      const { scale, x, y } = transformRef.current;
+      const width = wideInspectorMode ? panel.offsetLeft : viewportSize.w;
+      const height = wideInspectorMode ? viewportSize.h : panel.offsetTop;
+      const reveal = (offset: number, size: number, space: number) => {
+        const pad = 12;
+        if (space < size + 2 * pad) return (space - size) / 2 - offset;
+        return Math.min(space - pad - size, Math.max(pad, offset)) - offset;
+      };
+      const dx = reveal(pos.x * scale + x, pos.w * scale, width);
+      const dy = reveal(pos.y * scale + y, pos.h * scale, height);
+      if (Math.abs(dx) > 1 || Math.abs(dy) > 1) {
+        const after = { scale, x: Math.round(x + dx), y: Math.round(y + dy) };
+        if (mobile) autoPan.current = { before: autoPan.current?.before ?? transformRef.current, after };
+        triggerCameraGlide(after);
+      }
+    });
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [inspectedId, wideInspectorMode, viewportSize.w, viewportSize.h, triggerCameraGlide, mobile, drawerExpanded]);
+
+  // Keep the native non-passive wheel listener stable during pan/zoom.
   useEffect(() => {
     const el = viewportRef.current;
-    if (!el || effectiveMode !== "canvas") return;
+    if (!el || !hasDag || effectiveMode !== "canvas") return;
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       setCameraAnimating(false);
@@ -1144,7 +1215,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     };
     el.addEventListener("wheel", onWheel, { passive: false });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [effectiveMode, canvasGesture.zoomAt, canvasGesture.setTransform]);
+  }, [effectiveMode, canvasGesture.zoomAt, canvasGesture.setTransform, hasDag]);
 
   // Commands
   const runGraphCmd = useCallback(
@@ -1415,8 +1486,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   // Synchronous window-scoped pointer tracking for zero-lag drag-to-connect from pixel 1,
   // with automatic tap-to-connect fallback when clicking/tapping an output port cleanly.
-  const layoutRef = useRef(layout);
-  layoutRef.current = layout;
   const connectDepRef = useRef(connectDependency);
   connectDepRef.current = connectDependency;
   const startConnectDrag = useCallback((initial: ConnectDragState) => {
@@ -1678,9 +1747,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     const targetNode = graph.nodesById.get(targetId);
     setSelectedId(targetId);
     setInspectorOpen(true);
-    setDrawerExpanded(
-      Boolean(targetNode && (targetNode.openQuestions.length > 0 || targetNode.displayStatus === "awaiting_approval")),
-    );
+    setDrawerExpanded(Boolean(targetNode && needsInspectorDetails(targetNode)));
     if (effectiveMode === "canvas") panToNode(targetId, true);
     else focusListRow(targetId);
   }, [graph, blockerCursor, effectiveMode, panToNode, focusListRow]);
@@ -1708,7 +1775,8 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       if (
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
-        (e.target as HTMLElement | null)?.isContentEditable
+        (e.target as HTMLElement | null)?.isContentEditable ||
+        (e.key !== "Escape" && e.target instanceof Element && e.target.closest(".graph-inspector"))
       ) {
         return;
       }
@@ -1733,7 +1801,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
         if (api.overlays.hasOverlay()) return;
         if (tapConnect) setTapConnect(null);
         else if (criticalSpotlight) setCriticalSpotlight(false);
-        else if (drawerExpanded) setDrawerExpanded(false);
+        else if (!wideInspectorMode && drawerExpanded) setDrawerExpanded(false);
         else if (inspectorOpen) {
           setInspectorOpen(false);
           setSelectedId(null);
@@ -1780,6 +1848,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
       api.overlays,
       tapConnect,
       criticalSpotlight,
+      wideInspectorMode,
       drawerExpanded,
       inspectorOpen,
       layout,
@@ -1799,12 +1868,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   // Loading / Error / Empty states
   if (loading && !mergedDag) {
-    return (
-      <div className="empty-note conv-loading" role="status">
-        <span className="spin" />
-        {t("conv.loading")}
-      </div>
-    );
+    return <SurfacePending />;
   }
 
   if (graphRes.error && !mergedDag) {
@@ -1886,27 +1950,18 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
     return { dimmed, emphasized, inLineage };
   };
 
-  const sortedEdges = layout.edges
-    .filter((re) => {
-      // Omit visually redundant skip-layer `delegates` arcs when the downstream node already flows through explicit `depends_on` edges.
-      if (re.edge.kind === "delegates" && re.isSkipLayer) {
-        const target = graph.nodesById.get(re.edge.to);
-        if (target && target.dependencyIds.length > 0) return false;
-      }
-      return true;
-    })
-    .sort((a, b) => {
-      const ca = classifyEdge(a);
-      const cb = classifyEdge(b);
-      const score = (re: RoutedGraphEdge, c: ReturnType<typeof classifyEdge>) =>
-        (c.dimmed ? 0 : 10) + (re.isSkipLayer ? 0 : 4) + (c.emphasized ? 20 : 0) + (re.edge.isCritical ? 6 : 0);
-      return score(a, ca) - score(b, cb);
-    });
+  const sortedEdges = [...layout.edges].sort((a, b) => {
+    const ca = classifyEdge(a);
+    const cb = classifyEdge(b);
+    const score = (re: RoutedGraphEdge, c: ReturnType<typeof classifyEdge>) =>
+      (c.dimmed ? 0 : 10) + (re.isSkipLayer ? 0 : 4) + (c.emphasized ? 20 : 0) + (re.edge.isCritical ? 6 : 0);
+    return score(a, ca) - score(b, cb);
+  });
 
   const compactBar = stageWidth > 0 && stageWidth < 460;
   const showGatesInBar =
     graph.acceptanceGates.length > 0 && !showLaunchGraphBtn && (stageWidth === 0 || stageWidth >= 560);
-  const sheetObstructingHud = !wideInspectorMode && inspectorOpen && Boolean(selected);
+  const sheetObstructingHud = (!wideInspectorMode || mobile) && inspectorOpen && Boolean(selected);
 
   const markerForEdge = (re: RoutedGraphEdge, dimmed: boolean, emphasized: boolean): string => {
     if (dimmed) return `url(#${markerUid}-dim)`;
@@ -1952,7 +2007,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               </span>
             ) : null}
             <span className="graph-progress-label num">
-              {compactBar
+              {compactBar && (!mobile || showLaunchGraphBtn)
                 ? `${counts.done}/${counts.total}`
                 : t("graph.progress", { done: counts.done, total: counts.total })}
             </span>
@@ -2039,10 +2094,11 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               disabled={busyAction !== null}
               aria-expanded={openPop === "addNode"}
               aria-haspopup="dialog"
+              aria-label={t("graph.addNode")}
               data-tip={t("graph.addNode")}
               onClick={(e) => openAddNodeOverlay(e.currentTarget)}
             >
-              <Icon name="plus" cls="xs" />
+              <Icon name="plus" cls={mobile ? "sm" : "xs"} />
               <span className="graph-bar-pill-lbl">{t("graph.addNode")}</span>
             </button>
           ) : null}
@@ -2086,7 +2142,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               );
             }}
           >
-            <Icon name="sliders" cls="xs" />
+            <Icon name="sliders" cls={mobile ? "sm" : "xs"} />
             <span className="graph-bar-pill-lbl">{t("dest.filter")}</span>
             {activeFilterCount > 0 ? <span className="graph-filter-badge num">{activeFilterCount}</span> : null}
           </button>
@@ -2125,7 +2181,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
         </div>
       ) : null}
 
-      <div className="graph-body">
+      <div className="graph-body" style={{ "--graph-inspector-width": `${inspectorWidth}px` } as CSSProperties}>
         {effectiveMode === "canvas" ? (
           <div
             data-gesture-lock="all"
@@ -2139,55 +2195,21 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
               if (interactivePort) return;
               const btn = (e.target as HTMLElement | null)?.closest<HTMLElement>("[data-graph-node-id]");
               const hud = (e.target as HTMLElement | null)?.closest<HTMLElement>(
-                ".graph-hud, .graph-minimap, .graph-inspector, .graph-canvas-whisper",
+                ".graph-hud, .graph-minimap, .graph-canvas-whisper",
               );
               if (hud) return;
               if (getInputModality().keyboardMode !== "virtual") {
                 stageRef.current?.focus({ preventScroll: true });
               }
               tappedNodeIdRef.current = btn?.dataset.graphNodeId ?? null;
-              nodeDragRef.current = btn ? { x: e.clientX, y: e.clientY, moved: false } : null;
-              bgTapRef.current = !btn ? { x: e.clientX, y: e.clientY, moved: false } : null;
               suppressNextNodeClickRef.current = false;
               setCameraAnimating(false);
               canvasGesture.onPointerDown(e);
             }}
-            onPointerMove={(e) => {
-              const drag = nodeDragRef.current;
-              if (drag && !drag.moved && Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-                drag.moved = true;
-                tappedNodeIdRef.current = null;
-              }
-              const bg = bgTapRef.current;
-              if (bg && !bg.moved && Math.hypot(e.clientX - bg.x, e.clientY - bg.y) > 5) {
-                bg.moved = true;
-              }
-              canvasGesture.onPointerMove(e);
-            }}
-            onPointerUp={(e) => {
-              if (nodeDragRef.current?.moved) {
-                suppressNextNodeClickRef.current = true;
-                queueMicrotask(() => {
-                  suppressNextNodeClickRef.current = false;
-                });
-              }
-              if (bgTapRef.current && !bgTapRef.current.moved) {
-                if (tapConnect) {
-                  setTapConnect(null);
-                } else if (inspectorOpen) {
-                  setInspectorOpen(false);
-                  setDrawerExpanded(false);
-                  setSelectedId(null);
-                }
-              }
-              nodeDragRef.current = null;
-              bgTapRef.current = null;
-              canvasGesture.onPointerUp(e);
-            }}
+            onPointerMove={canvasGesture.onPointerMove}
+            onPointerUp={canvasGesture.onPointerUp}
             onPointerCancel={(e) => {
               tappedNodeIdRef.current = null;
-              nodeDragRef.current = null;
-              bgTapRef.current = null;
               suppressNextNodeClickRef.current = false;
               canvasGesture.onPointerCancel(e);
             }}
@@ -2356,7 +2378,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                   displayStatus === "pending_gate" &&
                   Boolean(item.assignment?.graphConfirmGate || node.graphConfirmGate);
                 const isUnlaunchedDraftNode = isEditableUnlaunchedNode(item);
-                const showNodeElapsed = !isUnlaunchedDraftNode && !(isRoot && displayStatus === "idle");
+                const showNodeElapsed = !mobile && !isUnlaunchedDraftNode && !(isRoot && displayStatus === "idle");
                 const canStartConnect = Boolean(
                   hasAnyEditableTarget &&
                     canBeDependencySource(item) &&
@@ -2376,6 +2398,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                     key={item.id}
                     type="button"
                     data-graph-node-id={item.id}
+                    aria-pressed={isSelected}
                     data-tone={tone}
                     data-staged={isConfirmGateNode ? "true" : undefined}
                     className={`graph-node${isRoot ? " is-root" : ""}${isSelected ? " is-selected" : ""}${isHovered ? " is-hovered" : ""}${inLineage ? " is-lineage" : ""}${softRecede ? " is-recede" : ""}${isCritical ? " is-crit" : ""}${isBlocked && !isConfirmGateNode ? " is-blocked" : ""}${isRunning ? " is-running" : ""}${node.offline ? " is-offline" : ""}${dimmed || isConnectDim ? " is-dim" : ""}${isConnectValid ? " is-connect-valid" : ""}${isConnectSnap ? " is-connect-snap" : ""}${isConnectSource ? " is-connect-src" : ""}`}
@@ -2389,39 +2412,23 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                       } as CSSProperties
                     }
                     onMouseEnter={() => {
+                      if (mobile) return;
                       setHoveredId(item.id);
                       if (node.agentId) {
                         void api.host.loadConversation(node.agentId, { silent: true, prefetch: true });
                       }
                     }}
                     onMouseLeave={() => setHoveredId((cur) => (cur === item.id ? null : cur))}
-                    onClick={() => {
-                      if (suppressNextNodeClickRef.current) {
-                        suppressNextNodeClickRef.current = false;
-                        return;
-                      }
-                      if (tapConnect) {
-                        if (tapConnect.validTargetIds.has(item.id) && node.assignmentId) {
-                          const srcAsgn = tapConnect.sourceAsgnId;
-                          const tgtAsgn = node.assignmentId;
-                          setTapConnect(null);
-                          void connectDependency(srcAsgn, tgtAsgn);
-                          return;
-                        }
-                        setTapConnect(null);
-                        if (tapConnect.sourceNodeId === item.id) return;
-                      }
+                    onClick={(event) => {
+                      // Pointer activation is owned by the viewport, including touch slop and pinch cancellation.
+                      if (event.detail > 0 || suppressNextNodeClickRef.current) return;
                       if (getInputModality().keyboardMode !== "virtual") {
                         stageRef.current?.focus({ preventScroll: true });
                       }
-                      setSelectedId(item.id);
-                      setInspectorOpen(true);
-                      setDrawerExpanded(item.openQuestions.length > 0 || displayStatus === "awaiting_approval");
-                      if (!wideInspectorMode) {
-                        ensureNodeVisibleAboveSheet(item.id);
-                      }
+                      selectCanvasNode(item.id);
                     }}
                     onDoubleClick={() => {
+                      if (mobile) return;
                       if (node.agentId) {
                         const dest = api.ui.getState().dest === "companion" ? "companion" : "workbench";
                         api.openTab(agentKey(node.agentId), {
@@ -2487,7 +2494,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                           <CompanionAvatar
                             appearance={companionMeta.companion?.appearance ?? DEFAULT_COMPANION_APPEARANCE}
                             state={isBlocked ? "waiting" : isRunning ? "running" : "idle"}
-                            size={24}
+                            size={mobile ? 18 : 24}
                           />
                         ) : (
                           <ExecLogo executor={node.executor} />
@@ -2516,50 +2523,52 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                     </div>
 
                     {/* Band 2: Concise primary context (max 2 quiet tags + attention counts) */}
-                    <div className="graph-node-meta">
-                      {isRoot ? (
-                        <span className="graph-root-tag">
-                          <BrandEmblem size={10} variant="nav" />
-                          <span>{t("graph.rootBadge")}</span>
-                        </span>
-                      ) : companionMeta ? (
-                        <span className="orch-chip">
-                          <Icon name="companion" cls="xs" />
-                          <span>{t(companionProfileLabelKey(companionMeta.kind))}</span>
-                        </span>
-                      ) : node.profile ? (
-                        <span className="orch-chip mono">{node.profile}</span>
-                      ) : null}
-                      {node.scope === "cross-host" && node.hostName ? (
-                        <span className="orch-chip is-remote-host" title={node.hostName}>
-                          <Icon name="server" cls="xs" />
-                          <span>{node.hostName}</span>
-                        </span>
-                      ) : node.scope === "sibling-worktree" && node.branch ? (
-                        <span className="orch-chip mono is-worktree" title={node.branch}>
-                          <Icon name="branch" cls="xs" />
-                          <span>{node.branch}</span>
-                        </span>
-                      ) : null}
-                      {item.openQuestions.length > 0 ? (
-                        <span className="graph-mini-badge is-att" title={t("graph.inspector.openQuestion")}>
-                          <Icon name="comment" cls="xs" />
-                          <span className="num">{item.openQuestions.length}</span>
-                        </span>
-                      ) : null}
-                      {item.findingsCount > 0 ? (
-                        <span
-                          className={`graph-mini-badge${item.severeFindingsCount > 0 ? " is-err" : " is-muted"}`}
-                          title={t("orch.findings", { n: item.findingsCount })}
-                        >
-                          <Icon name="info" cls="xs" />
-                          <span className="num">{item.findingsCount}</span>
-                        </span>
-                      ) : null}
-                    </div>
+                    {!mobile ? (
+                      <div className="graph-node-meta">
+                        {isRoot ? (
+                          <span className="graph-root-tag">
+                            <BrandEmblem size={10} variant="nav" />
+                            <span>{t("graph.rootBadge")}</span>
+                          </span>
+                        ) : companionMeta ? (
+                          <span className="orch-chip">
+                            <Icon name="companion" cls="xs" />
+                            <span>{t(companionProfileLabelKey(companionMeta.kind))}</span>
+                          </span>
+                        ) : node.profile ? (
+                          <span className="orch-chip mono">{node.profile}</span>
+                        ) : null}
+                        {node.scope === "cross-host" && node.hostName ? (
+                          <span className="orch-chip is-remote-host" title={node.hostName}>
+                            <Icon name="server" cls="xs" />
+                            <span>{node.hostName}</span>
+                          </span>
+                        ) : node.scope === "sibling-worktree" && node.branch ? (
+                          <span className="orch-chip mono is-worktree" title={node.branch}>
+                            <Icon name="branch" cls="xs" />
+                            <span>{node.branch}</span>
+                          </span>
+                        ) : null}
+                        {item.openQuestions.length > 0 ? (
+                          <span className="graph-mini-badge is-att" title={t("graph.inspector.openQuestion")}>
+                            <Icon name="comment" cls="xs" />
+                            <span className="num">{item.openQuestions.length}</span>
+                          </span>
+                        ) : null}
+                        {item.findingsCount > 0 ? (
+                          <span
+                            className={`graph-mini-badge${item.severeFindingsCount > 0 ? " is-err" : " is-muted"}`}
+                            title={t("orch.findings", { n: item.findingsCount })}
+                          >
+                            <Icon name="info" cls="xs" />
+                            <span className="num">{item.findingsCount}</span>
+                          </span>
+                        ) : null}
+                      </div>
+                    ) : null}
 
                     {/* Band 3: Grounded actionable whisper */}
-                    {insightCopy ? (
+                    {!mobile && insightCopy ? (
                       <div className={`graph-node-foot is-${item.insightKind ?? "muted"}`}>
                         {item.insightKind === "question" ? (
                           <Icon name="comment" cls="xs" />
@@ -2597,7 +2606,10 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
             ) : null}
 
             {/* Compact Floating Bottom-Left Camera Pill (quietly yields when bottom sheet is open) */}
-            <div className={`graph-hud-stack${sheetObstructingHud ? " is-obstructed" : ""}`}>
+            <div
+              className={`graph-hud-stack${sheetObstructingHud ? " is-obstructed" : ""}`}
+              inert={sheetObstructingHud}
+            >
               {minimapEnabled ? (
                 <GraphMinimap
                   layout={layout}
@@ -2608,7 +2620,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                   onPanTo={(worldX, worldY) => {
                     const s = canvasGesture.transform.scale || 1;
                     const availW = floatingInspectorVisible
-                      ? Math.max(240, viewportSize.w - FLOATING_INSPECTOR_W - 20)
+                      ? Math.max(240, viewportSize.w - inspectorWidth - 20)
                       : viewportSize.w;
                     triggerCameraGlide(
                       {
@@ -2686,32 +2698,6 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
                 ) : null}
               </div>
             </div>
-
-            {/* Contextual Frosted Glass Node Inspector — appears only when user selects a node */}
-            {inspectorOpen && selected ? (
-              <GraphInspectorPanel
-                item={selected}
-                graph={graph}
-                mode={wideInspectorMode ? "floating" : "sheet"}
-                expanded={wideInspectorMode ? true : drawerExpanded}
-                onToggleExpanded={() => {
-                  if (wideInspectorMode) {
-                    setInspectorOpen(false);
-                    setSelectedId(null);
-                    fitToView(true, false);
-                  } else {
-                    setDrawerExpanded((v) => !v);
-                  }
-                }}
-                onClose={() => {
-                  setInspectorOpen(false);
-                  setDrawerExpanded(false);
-                  setSelectedId(null);
-                  if (wideInspectorMode) fitToView(true, false);
-                }}
-                actions={inspectorActions}
-              />
-            ) : null}
           </div>
         ) : (
           /* Clean Hierarchical Task List with vertical tree guides & inline collapsible details */
@@ -2901,6 +2887,23 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
             )}
           </div>
         )}
+        {/* Keep the inspector outside the canvas pan/zoom and touch-action boundary. */}
+        {effectiveMode === "canvas" && inspectorOpen && selected ? (
+          <GraphInspectorPanel
+            item={selected}
+            graph={graph}
+            mode={wideInspectorMode ? "floating" : "sheet"}
+            expanded={drawerExpanded}
+            onToggleExpanded={() => setDrawerExpanded((v) => !v)}
+            onClose={() => {
+              setInspectorOpen(false);
+              setDrawerExpanded(false);
+              setSelectedId(null);
+              if (wideInspectorMode && !mobile) fitToView(true, false);
+            }}
+            actions={inspectorActions}
+          />
+        ) : null}
       </div>
     </div>
   );

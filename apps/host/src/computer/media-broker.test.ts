@@ -1752,7 +1752,9 @@ describe("MediaBroker native Rust WebRTC delegation (T7)", () => {
   });
 
   it("registers single-use direct Rust WS tickets with scoped Loopback/LAN/Tailscale candidates and zero UDS copy (T10)", async () => {
-    const { ipc, broker, devices, session } = await setupBroker();
+    const { ipc, broker, devices, session, coordinator, actor } = await setupBroker();
+    const settings = coordinator.getSettings();
+    coordinator.updateSettings({ ...settings, streaming: { ...settings.streaming, maxFps: 120 } }, actor);
     ipc.mediaCapabilities = {
       rustWebrtc: true,
       hevcWebrtc: true,
@@ -1805,6 +1807,18 @@ describe("MediaBroker native Rust WebRTC delegation (T7)", () => {
     });
     await vi.waitFor(() => expect(ipc.directSendControlCalls.length).toBeGreaterThanOrEqual(1));
     expect(JSON.parse(String(ipc.directSendControlCalls[0]!.json))).toMatchObject({ type: "stream.pong", id: 77 });
+
+    for (const hz of [60, 90, 120]) {
+      ipc.emit("media.direct.control", {
+        connId: "direct-1",
+        sessionId: session.id,
+        actorId: viewer.actorId,
+        deviceGrantId: viewer.deviceGrant!.id,
+        text: JSON.stringify({ type: "stream.telemetry", playbackFpsLimit: hz === 120 ? undefined : hz }),
+      });
+      await vi.waitFor(() => expect(ipc.reconfigureCalls.at(-1)).toMatchObject({ maxFps: hz }));
+      expect(ipc.reconfigureCalls.at(-1)?.dynamicSmooth120).toBe(hz === 60 ? true : undefined);
+    }
 
     devices.revoke(viewer.deviceGrant!.id);
     expect(ipc.deviceRevokeCalls.some((c) => c.deviceGrantId === viewer.deviceGrant!.id)).toBe(true);

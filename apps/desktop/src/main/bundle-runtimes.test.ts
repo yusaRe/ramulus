@@ -376,14 +376,15 @@ describe("stageBuiltinsCatalog", () => {
     const resDir = makeTempDir("ramulus-builtins-res-");
     const stagedDir = stageBuiltinsCatalog(resDir);
 
-    const listDirs = (sub: string) =>
-      readdirSync(join(stagedDir, sub), { withFileTypes: true })
+    const listDirs = (sub: string, root = stagedDir) =>
+      readdirSync(join(root, sub), { withFileTypes: true })
         .filter((d) => d.isDirectory() && !d.name.startsWith("."))
         .map((d) => d.name)
         .sort();
 
     const skills = listDirs("skills");
-    expect(skills).toHaveLength(17);
+    expect(skills).toEqual(listDirs("skills", join(import.meta.dirname, "../../../../builtins")));
+    expect(skills).toContain("ramulus-settings");
     expect(skills).toContain("ramulus-video-studio");
     for (const page of ["timeline.md", "production.md"]) {
       expect(existsSync(join(stagedDir, "skills", "ramulus-video-studio", "references", page))).toBe(true);

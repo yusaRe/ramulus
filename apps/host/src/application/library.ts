@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { NATIVE_SYNC_SPECS } from "@ramulus/agents";
 import {
   type CommandOf,
@@ -108,6 +109,11 @@ function readBatch(
 export function changeLibrary(repo: CommandStore, cmd: LibraryCommand, now: () => number) {
   if (cmd.type === "library.settings.update") {
     const prior = repo.librarySettings();
+    if (
+      cmd.expectedVersion !== undefined &&
+      createHash("sha256").update(JSON.stringify(prior)).digest("hex") !== cmd.expectedVersion
+    )
+      throw new CommandError("library_changed", "Library settings changed");
     if (
       cmd.expectedActiveSetId !== undefined &&
       (prior.activeInstructionSetId !== cmd.expectedActiveSetId ||
@@ -275,6 +281,30 @@ export function changeLibrary(repo: CommandStore, cmd: LibraryCommand, now: () =
   const entry = repo.libraryEntry(cmd.entryId);
   if (!entry) throw new CommandError("not_found", "Library entry not found");
 
+  if (
+    (cmd.type === "library.target" || cmd.type === "library.assign") &&
+    cmd.revision !== undefined &&
+    entry.revision !== cmd.revision
+  )
+    throw new CommandError("library_changed", "Refresh the Library entry before updating its targets");
+  if (
+    cmd.type === "library.target" &&
+    cmd.target.pinnedRevision &&
+    cmd.target.pinnedRevision !== entry.revision &&
+    !repo.libraryEntryRevision(entry.id, cmd.target.pinnedRevision)
+  )
+    throw new CommandError("invalid_revision", "Unknown Library revision");
+  if (
+    cmd.type === "library.target" &&
+    entry.resource.kind === "hook" &&
+    cmd.enabled &&
+    cmd.target.pinnedRevision &&
+    cmd.target.pinnedRevision !== entry.revision
+  ) {
+    const pinned = repo.libraryEntryRevision(entry.id, cmd.target.pinnedRevision);
+    if (!pinned || pinned.kind !== "hook" || !sameLibraryHook(entry.resource, pinned))
+      throw new CommandError("library_changed", "Restore and review the Hook before enabling it");
+  }
   if (cmd.type === "library.assign") {
     if (entry.resource.kind === "hook" || entry.resource.kind === "suite")
       throw new CommandError("unsupported", "This resource cannot be assigned in bulk");

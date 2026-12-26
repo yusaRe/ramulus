@@ -123,9 +123,10 @@ export function SystemPermissionsPage({
   const [localNetLiveResult, setLocalNetLiveResult] = useState<LocalNetworkTestResult | null>(null);
 
   // Guided one-click sequential setup state
+  const cancelledGuide = useRef(false);
   const [guidedQueue, setGuidedQueue] = useState<SystemPermissionId[]>([]);
   const [guidedIdx, setGuidedIdx] = useState(0);
-  const [guidedPhase, setGuidedPhase] = useState<"idle" | "prompting" | "waiting" | "done">("idle");
+  const [guidedPhase, setGuidedPhase] = useState<"idle" | "prompting" | "waiting">("idle");
 
   const nativeGuide = useNativePermissionGuide(adapter);
 
@@ -352,7 +353,7 @@ export function SystemPermissionsPage({
     return null;
   }, [isMac, signature, t, verifiableStats.missing.length]);
 
-  const activeGuidedId = guidedPhase !== "idle" && guidedPhase !== "done" ? (guidedQueue[guidedIdx] ?? null) : null;
+  const activeGuidedId = guidedPhase !== "idle" ? (guidedQueue[guidedIdx] ?? null) : null;
   const activeGuidedEntry = activeGuidedId ? (entriesById.get(activeGuidedId) ?? null) : null;
   const activeGuidedGranted = activeGuidedEntry?.status === "granted";
 
@@ -452,7 +453,7 @@ export function SystemPermissionsPage({
           } else if (res.message === "local_network_blocked") {
             api.overlays.toast(t("sysPerm.localNet.err.local_network_blocked"), { kind: "err" });
           } else {
-            api.overlays.toast(t("sysPerm.localNet.probeSent"), { kind: "ok" });
+            api.overlays.toast(t("err.generic"), { kind: "err" });
           }
         } else if (id === "notifications" && res.triggered) {
           api.overlays.toast(t("sysPerm.item.notifications.sent"), { kind: "ok" });
@@ -475,13 +476,20 @@ export function SystemPermissionsPage({
     async (queue: SystemPermissionId[], idx: number) => {
       const targetId = queue[idx];
       if (!targetId) {
-        setGuidedPhase("done");
+        setGuidedQueue([]);
+        setGuidedIdx(0);
+        setGuidedPhase("idle");
         api.overlays.toast(t("sysPerm.guideDone"), { kind: "ok" });
         return;
       }
       setGuidedIdx(idx);
       const entry = entriesById.get(targetId);
-      const willPromptDirectly = (targetId === "microphone" || targetId === "camera") && entry?.canRequest === true;
+      const willPromptDirectly =
+        (targetId === "microphone" ||
+          targetId === "camera" ||
+          targetId === "automation" ||
+          targetId === "local_network") &&
+        entry?.canRequest === true;
       setGuidedPhase(willPromptDirectly ? "prompting" : "waiting");
       if (!willPromptDirectly && canLaunchNativeGuide && dragSupportedSet.has(targetId)) {
         const remainingDrag = queue.slice(idx).filter((item) => dragSupportedSet.has(item));
@@ -491,15 +499,10 @@ export function SystemPermissionsPage({
       }
       const mode: "request" | "open_settings" = targetId === "full_disk_access" ? "open_settings" : "request";
       const res = await runPermissionAction(targetId, mode);
-      if (!mountedRef.current) return;
-      if (willPromptDirectly && res?.status === "granted") {
-        // Direct native dialog granted immediately — step smoothly into the next permission!
-        if (idx + 1 < queue.length) {
-          await runGuidedStep(queue, idx + 1);
-        } else {
-          setGuidedPhase("done");
-          api.overlays.toast(t("sysPerm.guideDone"), { kind: "ok" });
-        }
+      if (!mountedRef.current || cancelledGuide.current) return;
+      // A successful LAN request only means the probe was sent. macOS owns the decision.
+      if (willPromptDirectly && (targetId === "local_network" ? res?.triggered : res?.status === "granted")) {
+        await runGuidedStep(queue, idx + 1);
       } else {
         setGuidedPhase("waiting");
       }
@@ -508,8 +511,9 @@ export function SystemPermissionsPage({
   );
 
   const startGuidedSetup = () => {
-    const queue = verifiableStats.missing;
+    const queue = reconciled.guidedPending;
     if (queue.length === 0) return;
+    cancelledGuide.current = false;
     setGuidedQueue(queue);
     void runGuidedStep(queue, 0);
   };
@@ -530,6 +534,7 @@ export function SystemPermissionsPage({
   };
 
   const closeGuided = () => {
+    cancelledGuide.current = true;
     setGuidedQueue([]);
     setGuidedIdx(0);
     setGuidedPhase("idle");
@@ -1061,7 +1066,7 @@ export function SystemPermissionsPage({
               </div>
               <span>{t("sysPerm.envelopeDesc")}</span>
             </div>
-            {verifiableStats.missing.length > 0 && guidedPhase === "idle" && !nativeGuide.guideState.active ? (
+            {reconciled.guidedPending.length > 0 && guidedPhase === "idle" && !nativeGuide.guideState.active ? (
               <div className="sysperm-env-cta">
                 <button
                   type="button"
@@ -1075,7 +1080,7 @@ export function SystemPermissionsPage({
                   ) : (
                     <Icon name="sparkles" cls="xs" />
                   )}
-                  <span>{t("sysPerm.setupRemaining", { count: verifiableStats.missing.length })}</span>
+                  <span>{t("sysPerm.setupRemaining", { count: reconciled.guidedPending.length })}</span>
                 </button>
               </div>
             ) : null}

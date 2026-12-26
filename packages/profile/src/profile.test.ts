@@ -69,7 +69,7 @@ describe("@ramulus/profile built-in catalog", () => {
     }
   });
 
-  it("loads and validates all 17 built-in Skills, 5 standalone built-in Profiles, and 7 paradigm built-in Suites from unified builtins/", () => {
+  it("loads and validates all 18 built-in Skills, 5 standalone built-in Profiles, and 7 paradigm built-in Suites from unified builtins/", () => {
     // The outer Host may point RAMULUS_BUILTINS_DIR at a packaged release.
     const catalog = new ProfileCatalog(resolveBuiltinsDir({ env: {} }));
     const skills = catalog.listSkills();
@@ -90,6 +90,7 @@ describe("@ramulus/profile built-in catalog", () => {
       "ramulus-library",
       "ramulus-orchestration",
       "ramulus-plans",
+      "ramulus-settings",
       "ramulus-spec",
       "ramulus-video-studio",
       "ramulus-workspace-ops",
@@ -1878,6 +1879,8 @@ describe("portable package security & export/import round-trip", () => {
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("Bound computer cs-live-1 [live] (Xcode)");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("ramulus-computer-live");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("Verify bound Live session `cs-live-1` is still active");
+    expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain('"$RAMULUS_CLI_BIN" computer session list --json');
+    expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("controller.liveGesture");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("`guide` only annotates");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("`act` allows requested actions");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("physical_preempt");

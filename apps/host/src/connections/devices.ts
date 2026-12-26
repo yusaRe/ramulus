@@ -14,6 +14,7 @@ import {
   InvitePreview,
   InviteRequest,
   isTailscaleIpv4Hostname,
+  mayTrustDevice,
   normalizeShortInviteCode,
   type RedeemInvite,
   SHORT_INVITE_CODE_ALPHABET,
@@ -102,6 +103,13 @@ export class DeviceAccess {
     this.host = host;
     this.name = name;
     this.routes = routes;
+  }
+
+  lanOrigins(): string[] {
+    return this.routes()
+      .filter((route) => route.kind === "lan" && route.origin.length <= 512)
+      .slice(0, 8)
+      .map((route) => route.origin);
   }
 
   tailscaleHttpsOrigin(): string | null {
@@ -490,8 +498,31 @@ export class DeviceAccess {
         } catch {
           return null;
         }
+        const prior = DeviceGrant.parse(stored);
+        if (input.management && input.management.expectedRevision !== (prior.management?.revision ?? null)) return null;
+        const eligible = mayTrustDevice(prior.scope, input.capabilities);
+        if (input.management?.domains.length && !eligible) return null;
+        const current = prior.management;
+        const valid =
+          current &&
+          current.dataEpoch === this.host.dataEpoch &&
+          current.hostId === this.host.hostId &&
+          current.expiresAt > now;
+        const domains = input.management?.domains ?? (valid ? current.domains : []);
+        const management =
+          eligible && domains.length
+            ? {
+                domains,
+                binding: valid ? current.binding : randomUUID(),
+                revision: randomUUID(),
+                hostId: this.host.hostId,
+                dataEpoch: this.host.dataEpoch,
+                expiresAt: input.management ? prior.expiresAt : Math.min(prior.expiresAt, current?.expiresAt ?? now),
+              }
+            : null;
         const next = DeviceGrant.parse({
           ...stored,
+          management,
           capabilities: [...new Set(["read", ...input.capabilities])],
           hostMaintenance: canMaintainHost({
             scope: stored.scope === "full" ? "full" : "restricted",
@@ -504,9 +535,11 @@ export class DeviceAccess {
           // The existing stream can keep its original scope when only adding a direct address.
           // Any simultaneous permission edit still tears down all sessions under this grant.
           routeOnly =
+            !input.management &&
             JSON.stringify(stored.capabilities) === JSON.stringify(next.capabilities) &&
             JSON.stringify(stored.agentDispatchWorkspaceIds ?? []) === JSON.stringify(next.agentDispatchWorkspaceIds) &&
             (stored.hostMaintenance === true) === next.hostMaintenance;
+          if (routeOnly) next.management = prior.management ?? null;
           if (!next.paths.includes("tailscale")) next.paths.push("tailscale");
         }
         this.db
@@ -563,7 +596,11 @@ export class DeviceAccess {
             : current.expiresAt - GRANT_TTL;
         const nextExpiresAt = Math.min(now + GRANT_TTL, createdAt + MAX_GRANT_LIFETIME);
         if (nextExpiresAt <= now) return null;
-        const nextGrant: DeviceGrant = { ...current, expiresAt: nextExpiresAt };
+        const nextGrant: DeviceGrant = {
+          ...current,
+          expiresAt: nextExpiresAt,
+          ...(current.management && { management: { ...current.management, revision: randomUUID() } }),
+        };
         const storedData = JSON.stringify({ ...nextGrant, createdAt });
         const result = this.db
           .stmt<[string, number, string, string, string, number]>(

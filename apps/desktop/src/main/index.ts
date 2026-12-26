@@ -80,6 +80,7 @@ import { invokeDesktopStop, liveTarget } from "./live-stop.ts";
 import { buildDesktopMenuTemplate, resolveAppMenuItem, serializeMenuItems } from "./menu.ts";
 import { createMacPermissionGuideController, resolvePermissionGuideBinaryPath } from "./permission-guide.ts";
 import {
+  defaultDesktopShellPreferences,
   loadDesktopShellPreferences,
   loadDesktopUpdateHistory,
   mergeDesktopShellPreferences,
@@ -1871,6 +1872,27 @@ function visibleShellPreferences() {
   return supportsSilentPatches ? { ...prefs, silentHostPatches: silentHostPatches === true } : prefs;
 }
 handle("ramulus:desktop-get-prefs", visibleShellPreferences);
+handle("ramulus:desktop-pref-status", (_win, shortcut: unknown) => {
+  let launchAtLogin: boolean | null = null;
+  if (!localPreview && (process.platform === "darwin" || process.platform === "win32")) {
+    try {
+      launchAtLogin = app.getLoginItemSettings().openAtLogin;
+    } catch {
+      /* Keep unknown OS state distinct from disabled. */
+    }
+  }
+  const shortcutValue = typeof shortcut === "string" ? validateQuickEntryShortcut(shortcut, currentLocale) : null;
+  return {
+    launchAtLogin,
+    quickEntryShortcut: registeredQuickEntryAccelerator,
+    validatedShortcut: shortcutValue?.ok ? shortcutValue.accelerator : null,
+    defaults: defaultDesktopShellPreferences(
+      process.platform,
+      app.isPackaged && !localPreview ? DESKTOP_DISTRIBUTION : undefined,
+    ),
+    channelLocked: DESKTOP_DISTRIBUTION === "nightly",
+  };
+});
 
 handle("ramulus:desktop-set-prefs", async (_win, patch: unknown) => {
   const prev = shellPrefs;
@@ -2908,6 +2930,9 @@ if (gotSingleInstanceLock) {
     await webAuthnReady;
     if (quitting) return;
     if (process.platform === "darwin") {
+      // Older desktop builds could leave a numeric badge on the Dock tile.
+      app.dock?.setBadge("");
+      app.on("activate", () => app.dock?.setBadge(""));
       nativeTheme.on("updated", () => {
         const reduced = nativeTheme.prefersReducedTransparency;
         for (const { win } of content.ordered()) windowMaterials.get(win)?.update(reduced);

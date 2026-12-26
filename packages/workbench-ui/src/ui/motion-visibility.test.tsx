@@ -47,6 +47,33 @@ it("cancels queued reveals on native hide and resumes at the latest text without
   expect(frames).toHaveBeenCalledTimes(1);
 });
 
+it("stops observing tab, window and reduced motion once a streamed message finishes", () => {
+  const seen = vi.fn();
+  const remove = vi.fn();
+  const match = vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: remove }));
+  vi.stubGlobal("matchMedia", match);
+  function Message({ streaming }: { streaming: boolean }) {
+    seen(useSmoothStreamFrame("done", streaming).text);
+    return null;
+  }
+  const done = <Message streaming={false} />;
+  const view = (hidden: boolean, child: ReactNode) => (
+    <TabVisibilityContext.Provider value={hidden}>{child}</TabVisibilityContext.Provider>
+  );
+  const { rerender } = render(view(false, <Message streaming />));
+  match.mockClear();
+  rerender(view(false, <Message streaming />));
+  expect(match).not.toHaveBeenCalled();
+  rerender(view(false, done));
+  expect(remove).toHaveBeenCalledTimes(1);
+  seen.mockClear();
+  rerender(view(true, done));
+  act(() => setWindowInactive(true));
+  rerender(view(false, done));
+  act(() => setWindowInactive(false));
+  expect(seen).not.toHaveBeenCalled();
+});
+
 it("reveals the first grapheme of a new packet immediately without replaying existing text", () => {
   vi.useFakeTimers();
   const text = "👩🏽‍💻开始核对文档里的中英文引用。";
@@ -160,6 +187,20 @@ it("checkpoints ordinary code without interpreting embedded shorter fences as pr
   expect(advancePastActiveVisualFence(text, text.indexOf("<svg"), cursor)).toBe(text.indexOf("end"));
   expect(advancePastActiveVisualFence(text, 12, cursor)).toBe(12);
   expect(advancePastActiveVisualFence("~~~html\n<div>", 9, cursor)).toBe(13);
+});
+
+it("checkpoints visual preview lines and handles split markers, rewrites and following prose", () => {
+  const cursor = { source: "", offset: 0 };
+  const body = `Intro\n~~~html\n${"<p>Preview</p>\n".repeat(500)}`;
+  const partial = `${body}~~`;
+  expect(advancePastActiveVisualFence(partial, body.length, cursor)).toBe(partial.length);
+  expect(cursor.offset).toBe(body.length);
+  const complete = `${partial}~\nDone`;
+  expect(advancePastActiveVisualFence(complete, partial.length, cursor)).toBe(complete.indexOf("Done"));
+  for (const source of ["Intro\n~", "Intro\n~~", "Intro\n~~~svg\n<svg/>", complete.replace("html", "ts")]) {
+    const index = source.length - 1;
+    expect(advancePastActiveVisualFence(source, index, cursor)).toBe(advancePastActiveVisualFence(source, index));
+  }
 });
 
 it("resumes the visual fence scan only after complete lines outside fences", () => {

@@ -6,7 +6,7 @@ export function verifyNightlyGate(plan, results) {
     !plan ||
     results.plan !== "success" ||
     !["schedule", "workflow_dispatch"].includes(plan.event) ||
-    !["full", "audit-only"].includes(plan.mode)
+    !["full", "audit-only", "duplicate"].includes(plan.mode)
   ) {
     throw new Error("No successful Nightly plan");
   }
@@ -24,6 +24,14 @@ export function verifyNightlyGate(plan, results) {
     android: Boolean(plan.android),
     ios: Boolean(plan.ios),
   };
+  if (
+    plan.mode === "duplicate" &&
+    (plan.event !== "schedule" ||
+      !Number.isSafeInteger(plan.owner) ||
+      plan.owner < 1 ||
+      Object.values(expected).some(Boolean))
+  )
+    throw new Error("Invalid duplicate Nightly plan");
   for (const [name, selected] of Object.entries(expected)) {
     if (results[name] !== (selected ? "success" : "skipped")) {
       throw new Error(`Unexpected Nightly ${name} result: ${results[name]} (selected: ${selected})`);

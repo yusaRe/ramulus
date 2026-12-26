@@ -35,6 +35,7 @@ export interface ComputerHudBarProps {
   canControl: boolean;
   takeOverDisabled?: boolean;
   hasControl: boolean;
+  sharedControl?: boolean;
   remoteOs: string | null;
   transport: string;
   relayLite?: boolean;
@@ -113,7 +114,9 @@ export function ComputerHudBar(p: ComputerHudBarProps) {
   const targetLabel = p.session?.target.label ?? t("computer.target");
   const deviceLabel = isRemote ? `${hostName} · ${targetLabel}` : targetLabel;
   const showControl = p.sessionState !== "stopped" && p.session?.handoff?.status !== "waiting";
-  const controlLabel = t(p.hasControl ? "computer.mode.observe" : "computer.mode.takeOver");
+  const controlLabel = p.sharedControl
+    ? t(p.hasControl ? "computer.liveBar.resumeControl" : "computer.liveBar.onlyMe")
+    : t(p.hasControl ? "computer.mode.observe" : "computer.mode.takeOver");
   const controlDisabled = p.busyControl || !p.canControl || (!p.hasControl && p.takeOverDisabled);
   const stopLabel = t("computer.mode.emergencyStop");
   const immersiveLabel = t(p.immersive ? "computer.hud.immersiveExit" : "computer.hud.immersiveEnter");

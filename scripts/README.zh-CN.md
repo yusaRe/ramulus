@@ -36,11 +36,19 @@
 
 `dev.ts`（`pnpm dev:all`）联动启动两级热重载 Host 与 Desktop（加 `--web` 同时启动 Web/H5），支持可选的 `--defer-busy` 与 `--takeover` 参数。
 
+**在 PRoot 下使用 Firefox ESR（可选）。** 在 UserLAnd 的 Debian arm64 环境中，开启沙箱的 Firefox 打开已安装字体时可能收到 `ENOSYS`。如果本机工作台标签页崩溃或文字缺失，请保持沙箱开启，在本机 X11 会话中以普通用户身份进入可信的源码目录，运行 `bash scripts/firefox-proot/open.sh 5173`。请把 `5173` 换成 `pnpm dev:all --web` 输出的端口或其他可信的本机工作台端口。脚本会打开 `http://127.0.0.1:PORT/`，再次运行会复用窗口。请单独启动服务，只传端口号，妥善保管配对链接。
+
+脚本需要 `firefox-esr`、`wmctrl`、`curl`、`util-linux`、`build-essential`、`libfreetype-dev`、`fonts-dejavu-core` 和 `fonts-noto-cjk`。运行 `bash scripts/firefox-proot/test.sh` 即可在不启动 Firefox 的情况下检查字体回退、共享内存标志和输入校验。升级浏览器或 PRoot 后请重新验证。
+
+每次冷启动都会编译一个[小型兼容库](firefox-proot/compat.c)，仅供本次 Firefox 进程树使用。它按固定清单只读映射公开的系统字体，仅在遇到特定的 FreeType 错误时从内存重试，并向 libc 传递全部 32 位共享内存标志。专用配置目录 `~/.ramulus-firefox-proot/PORT` 保存站点数据和 `startup.log`。该配置关闭进程预启动、磁盘缓存和数据提交，减少动画并采用每秒 24 帧的软件渲染。首次启动时设置 `LANGUAGE=zh_CN` 可优先使用简体中文。关闭此浏览器并用常规入口打开即可停用兼容库。默认浏览器配置、Host 和已打包的客户端保持不变。
+
 `accept-env.ts`（`pnpm accept:env up|status|cli|restart-host|fault|smoke|down`）一键拉起、巡检并清理隔离的测试端口验收环境（默认 `dev-h5` 热更新开发态 H5 + 隔离测试端口 Host，按需支持 `prod-h5`、`host-only`，以及仅在触及 T3/T5 边界时才启用的 `desktop` 与 `multi-host` 多 Host / `--peers` / 本地隔离 `--relay`），内置仓库外 `RAMULUS_HOME`、外层 Ramulus 会话令牌剥离、`inner-ramulus` CLI 封装、临时 Git 工作区预置、开发态 H5 代理实时弱网/断流故障注入（`fault`）、一键端到端巡检（`smoke`，支持 `--browser-smoke`、`--tablet-cdp`、`--prod-h5`、`--multi-host` 且失败自动保留日志）、定向重启 Host/Peer/Relay 校验以及空闲 TTL 自动回收看门狗。
 
 `accept-tablet.ts`（`pnpm accept:tablet --env <name> | --url <webUrl> --out <dir> [--driver auto|ramulus|cdp] [--skip-screenshots] [--json]`）通过外层 `ramulus browser`（Ramulus 会话内）或独立无头 Chrome CDP（`--driver cdp`，支持 CI 与独立终端）对隔离 `accept:env` Web/H5 实例执行标准横屏与竖屏平板矩阵巡检（`860 × 640`、`1024 × 640`、`1180 × 820`、`820 × 1180`），覆盖粗指针触控、浅色/深色、玉绿色板与 `zh-CN`/`en` 双语，自动硬断言左下角菜单零纵向溢出、不撞顶栏、英文底栏零截断、语言/显示原地钻取、切换左侧导航栏无感重锚、再点关闭、`medium-sheet` 顶栏 `inert` 与零控制台报错，并输出 PNG 截图供人工看图复核。
 
 `accept-mobile.ts`（`pnpm accept:mobile doctor|devices|boot|build|install|launch|connect|open-url|screenshot|ui-tree|tap|swipe|type|key|webview-eval|webview-console|appearance|font-scale|logs|shutdown`）直接基于系统 Android SDK（`adb` / `emulator` + `adb forward` 调试 WebView CDP）与 Xcode（`xcrun simctl` / `xcodebuild`，打开 Simulator.app 时通过外层 `ramulus computer` 桥接 `ui-tree`/`tap`/`swipe`/`type`/`key`）驱动原生移动端模拟器，零外部编排依赖；通过 `adb reverse`（Android）或共享回环（iOS）配合一次性 `ramulus://invite#...` 深链直连 `pnpm accept:env` 隔离 Host。仅在触及 T3 `@ramulus/mobile` 原生桥/系统栏/输入法/深链边界时使用。
+
+在 iOS 上，`pnpm accept:mobile launch --platform ios --device <UDID> --timeout 4m` 直接在指定模拟器上启动已安装的应用。按名称选择时，仍需查询已启动的设备。查询和启动默认共用两分钟，CI 为冷启动预留四分钟。只有收到目标应用的进程 ID 才算启动成功。超时会标明失败阶段并停止后续深链交付。重试前请先检查设备状态。
 
 在搭载 Apple 芯片的 Mac 上，`boot --platform android --headless` 为新建的测试手机申请 2 个虚拟 CPU 和 2 GiB 内存。模拟器可能会按系统镜像的最低要求上调内存（实测 Android 36 镜像为 2.5 GiB）。已有 AVD 文件保留原有资源配置。无窗口启动时使用 `-feature -ModemSimulator` 避免 Cuttlefish 调制解调器空转。测试蜂窝网络时请去掉 `--headless` 启动模拟器。
 

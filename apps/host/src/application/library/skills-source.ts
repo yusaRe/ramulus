@@ -42,6 +42,7 @@ import {
   loadProfileDirectory,
   loadSkillDirectory,
   loadSuiteDirectory,
+  loadValidatedPackageDirectory,
   parseFrontmatter,
   validatePackageDirectory,
 } from "@ramulus/profile";
@@ -1166,6 +1167,7 @@ export class SkillsSourceService {
   }
 
   async installFromSource(options: {
+    reviewed?: { commit: string; name: string; subpath: string; authorize: () => void };
     source: string;
     subpaths?: readonly string[];
     /** Optional single skill name/slug to isolate when installing one skill from a multi-skill repo (e.g. skills.sh). */
@@ -1210,6 +1212,11 @@ export class SkillsSourceService {
     });
     const baseRoot = fetched.baseRoot;
     const commit = fetched.commit;
+    if (options.reviewed) {
+      if (commit !== options.reviewed.commit || options.replaceExisting || options.linkLocal)
+        throw new Error("Skill preview changed");
+      options.reviewed.authorize();
+    }
     const resolvedRef = fetched.ref || parsed.ref || "main";
 
     const scanRoot = parsed.kind !== "local_dir" && parsed.subpath ? join(baseRoot, parsed.subpath) : baseRoot;
@@ -1227,6 +1234,7 @@ export class SkillsSourceService {
     for (const dir of allDirs) {
       const rel = relative(baseRoot, dir).split(sep).join("/");
       const relFromScan = relative(scanRoot, dir).split(sep).join("/");
+      if (options.reviewed && rel !== options.reviewed.subpath) continue;
       if (filterSet && !filterSet.has(rel) && !filterSet.has(relFromScan)) {
         continue;
       }
@@ -1249,6 +1257,7 @@ export class SkillsSourceService {
       ) {
         continue;
       }
+      if (options.reviewed && baseName !== options.reviewed.name) throw new Error("Skill preview changed");
       let targetName = baseName;
       let rewriteName: string | undefined;
 
@@ -2259,8 +2268,8 @@ export class SkillsSourceService {
   ): { entryId: string; kind: "skill" | "profile" | "suite"; name: string } {
     const dir = resolve(dirPath);
     const knownProfiles = this.#knownProfileNames(options.knownProfileNames);
-    const validation = validatePackageDirectory(dir, { knownProfileNames: knownProfiles });
-    if (!validation.ok || !validation.kind) {
+    const { validation, pkg } = loadValidatedPackageDirectory(dir, { knownProfileNames: knownProfiles });
+    if (!pkg) {
       throw new Error(
         validation.issues.map((i) => `${i.code}: ${i.message}`).join("; ") || "Invalid package directory",
       );
@@ -2276,9 +2285,7 @@ export class SkillsSourceService {
       return res.entryId;
     };
 
-    if (validation.kind === "skill") {
-      const { pkg, issues } = loadSkillDirectory(dir, "library");
-      if (!pkg) throw new Error(issues.map((i) => i.message).join("; "));
+    if (pkg.kind === "skill") {
       const stored = this.#skillStore?.installDirectory(pkg.name, dir, { link: false });
       const entryId = saveImported(
         {
@@ -2299,15 +2306,11 @@ export class SkillsSourceService {
       return { entryId, kind: "skill", name: pkg.name };
     }
 
-    if (validation.kind === "profile") {
-      const { pkg, issues } = loadProfileDirectory(dir, "library");
-      if (!pkg) throw new Error(issues.map((i) => i.message).join("; "));
+    if (pkg.kind === "profile") {
       const entryId = saveImported(profilePackageToLibraryResource(pkg), pkg.digest);
       return { entryId, kind: "profile", name: pkg.name };
     }
 
-    const { pkg, issues } = loadSuiteDirectory(dir, "library", { knownProfileNames: knownProfiles });
-    if (!pkg) throw new Error(issues.map((i) => i.message).join("; "));
     const entryId = saveImported(suitePackageToLibraryResource(pkg), pkg.digest);
     return { entryId, kind: "suite", name: pkg.name };
   }

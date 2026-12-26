@@ -1,3 +1,5 @@
+import { useDeviceAccess } from "../device-management/access.ts";
+import { openManagement } from "../device-management/DevicePanel.tsx";
 // Built-in Ramulus capability skills controls:
 // - New Agent tray trigger and a picker shared with the conversation Add menu.
 // - Unified Tier-4 frosted-glass Popover (auto-upgraded to BottomSheet on mobile) with
@@ -50,6 +52,7 @@ const BUILTIN_SKILL_GROUP_BY_NAME: Readonly<Record<string, BuiltinSkillGroupId>>
   "ramulus-workspace-ops": "core",
   "ramulus-history": "core",
   "ramulus-library": "core",
+  "ramulus-settings": "core",
   "ramulus-core": "core",
   "ramulus-help": "core",
 };
@@ -67,6 +70,7 @@ const BUILTIN_SKILL_ICON_BY_NAME: Readonly<Record<string, IconName>> = {
   "ramulus-workspace-ops": "term",
   "ramulus-history": "history",
   "ramulus-library": "puzzle",
+  "ramulus-settings": "gear",
   "ramulus-core": "code",
   "ramulus-help": "info",
 };
@@ -138,6 +142,7 @@ export function BuiltinSkillsPopover(p: BuiltinSkillsPopoverProps) {
   }, [isVirtualKb, isMobileTier]);
 
   const hostStore = useOptionalHostStore();
+  const management = useDeviceAccess();
   const liveLibrarySettings = useOptionalHostTree((s) => s.librarySettings, undefined);
   const computerSettings = useOptionalHostTree((s) => s.computerSettings, undefined);
   const hostLiveDisabled = computerSettings?.live?.enabled === false;
@@ -224,6 +229,13 @@ export function BuiltinSkillsPopover(p: BuiltinSkillsPopoverProps) {
     try {
       const baseSettings = liveLibrarySettings ?? hostStore.getState().librarySettings ?? DEFAULT_LIBRARY_SETTINGS;
       const normalized = normalizeBuiltinSkillsPolicy(policy);
+      if (management.remote) {
+        openManagement(api, {
+          task: { kind: "defaults", expected: baseSettings.builtinSkills, value: normalized },
+          saved: () => p.onSavedAsGlobal?.(normalized),
+        });
+        return;
+      }
       const res = await runCommand(
         hostStore,
         "library.settings.update",
@@ -396,7 +408,11 @@ export function BuiltinSkillsPopover(p: BuiltinSkillsPopoverProps) {
               >
                 <Icon name="reset" cls="xs" />
               </button>
-              {hostStore ? (
+              {management.remote && !management.trust?.domains.includes("defaults") ? (
+                <button className="builtin-foot-default" type="button" onClick={() => openManagement(api)}>
+                  {t("management.access")}
+                </button>
+              ) : hostStore ? (
                 <button
                   type="button"
                   className="builtin-foot-default"

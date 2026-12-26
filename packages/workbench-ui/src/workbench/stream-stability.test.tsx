@@ -792,12 +792,14 @@ describe("useThreadScroll & useLiveArrivals stability", () => {
     });
     expect(scans.mock.calls.filter(([selector]) => selector === "[data-find-entry]")).toHaveLength(1);
     expect(ctrl.readingEntryId).toBeNull();
+    // The compositor moved again, but the tab is hidden before the next scroll event.
+    metrics.set({ scrollTop: 608 });
     rerender(view(true));
     tops[1] = 780;
     metrics.set({ scrollHeight: 1780, scrollTop: 0 });
     rerender(view(false));
     act(resize);
-    expect(el.scrollTop).toBe(830);
+    expect(el.scrollTop).toBe(788);
     expect(ctrl.readingEntryId).toBe("1");
     expect(ctrl.pinned).toBe(false);
 
@@ -1822,8 +1824,22 @@ describe("useThreadScroll & useLiveArrivals stability", () => {
     });
     expect(el.scrollTop).toBe(messageTop);
     expect(el.dataset.restoringAnchor).toBe("true");
+    // The last overscan row leaves after the observer ran. The list can
+    // keep its total height while padding moves the bookmarked message.
+    messageTop += 12;
     act(() => vi.advanceTimersToNextFrame());
     expect(el.dataset.restoringAnchor).toBeUndefined();
+    expect(el.scrollTop).toBe(messageTop);
+
+    // A real gesture before that last measurement has priority.
+    act(() => {
+      metrics.set({ clientWidth: 390 });
+      for (const ro of MockResizeObserver.instances) ro.trigger();
+      fireEvent.wheel(el, { deltaY: -40 });
+      metrics.set({ scrollTop: messageTop - 40 });
+      vi.advanceTimersToNextFrame();
+    });
+    expect(el.scrollTop).toBe(messageTop - 40);
   });
 
   it("keeps a manually opened summary below floating chrome without detaching for short disclosures", () => {

@@ -1,6 +1,7 @@
 // Guided creation & multi-source import dialogs (DESIGN.md Interaction surfaces).
 // Supports local multi-folder pick, bounded root-folder scanning (3 strategies),
 // GitHub / Git URL cloning, new folder/Git init, target-Host selection, and cross-Host linking.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./creation-dialogs.css";
 import { findGitCloneProgress, type HostSourceSummary, newCommandId } from "@ramulus/client";
 import {
@@ -16,7 +17,7 @@ import {
   workspaceNameFromPath,
 } from "@ramulus/core";
 import { type FormEvent, type KeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
-import { sourceDisplayName } from "../host/use-connection-state.ts";
+import { useHostLabels } from "../host/display-names.ts";
 import { runCommand, useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon, type IconName } from "../icons.tsx";
@@ -159,6 +160,7 @@ function CreateProjectDialog({ api, close }: { api: ShellApi; close: () => void 
   const inputId = useId();
   const groupKeyId = useId();
   const directory = api.host.directory;
+  const labels = useHostLabels();
   const hostSources = useHostTree((s) => s.hostSources ?? EMPTY_HOST_SOURCES);
   const liveProjectHosts = useMemo(
     () =>
@@ -282,7 +284,7 @@ function CreateProjectDialog({ api, close }: { api: ShellApi; close: () => void 
                   key={src.key}
                   compact
                   icon={src.local ? "monitor" : "server"}
-                  title={sourceDisplayName(src) || t("host.localService")}
+                  title={labels.name(src) || t("host.localService")}
                   selected={hostKey === src.key}
                   onSelect={() => setHostKey(src.key)}
                 />
@@ -430,6 +432,7 @@ function AddWorkspaceDialog({
   const hostState = useHostTree((s) => s);
   const pending = useUi((s) => s.workspaceRegistration);
   const directory = api.host.directory;
+  const labels = useHostLabels();
   const hostSources = hostState.hostSources ?? [];
   const pick = api.platform.pickFolder;
   const pickMany = api.platform.pickFolders;
@@ -547,7 +550,7 @@ function AddWorkspaceDialog({
 
   const selectedSource = hostSources.find((source) => source.key === host) ?? hostSources[0];
   const resolvedHostKey = selectedSource?.key ?? host;
-  const hostName = sourceDisplayName(selectedSource) || hostState.host?.name || t("host.localService");
+  const hostName = labels.name(selectedSource) || hostState.host?.name || t("host.localService");
   const multiHost = !!directory && hostSources.length > 1;
   const hostProjects = useMemo(
     () =>
@@ -807,14 +810,14 @@ function AddWorkspaceDialog({
       if (detectedSlugs.has(slug)) {
         return {
           project: otherProj,
-          hostName: sourceDisplayName(otherSrc) || otherSrc.name,
+          hostName: labels.name(otherSrc) || otherSrc.name,
           repo: `${gh.owner}/${gh.repo}`,
           groupKey: otherProj.groupKey || `github:${slug}`,
         };
       }
     }
     return null;
-  }, [directory, detectedSlugs, hostState.projects, hostState.workspaces, resolvedHostKey]);
+  }, [directory, detectedSlugs, hostState.projects, hostState.workspaces, resolvedHostKey, labels.name]);
 
   const derivedName = useMemo(() => {
     if (mode === "local") return plannedLocalItems[0]?.name ?? (path.trim() ? workspaceNameFromPath(path.trim()) : "");
@@ -1218,7 +1221,7 @@ function AddWorkspaceDialog({
       : api.host;
     const targetProjectId = !effectiveProject || effectiveProject === "__new" ? null : effectiveProject;
     const resolvedHostName =
-      sourceDisplayName(current.hostSources?.find((source) => source.key === targetHost)) ||
+      labels.name(current.hostSources?.find((source) => source.key === targetHost)) ||
       current.host?.name ||
       t("host.localService");
 
@@ -1582,7 +1585,7 @@ function AddWorkspaceDialog({
               { label: t("create.ws.path"), value: pending.command.path, mono: true },
               {
                 label: t("create.ws.hostLabel"),
-                value: sourceDisplayName(hostSources.find((s) => s.key === pending.host)) || hostName,
+                value: labels.name(hostSources.find((s) => s.key === pending.host)) || hostName,
               },
               { label: t("host.operation"), value: pending.command.commandId, mono: true },
             ]}
@@ -1781,7 +1784,7 @@ function AddWorkspaceDialog({
                       key={source.key}
                       compact
                       icon={source.local ? "monitor" : "server"}
-                      title={sourceDisplayName(source) || t("host.localService")}
+                      title={labels.name(source) || t("host.localService")}
                       description={
                         <span className="ws-host-status">
                           <span className={`ws-host-dot is-${status.tone}`} aria-hidden="true" />
@@ -2317,8 +2320,7 @@ function AddWorkspaceDialog({
 
                 {ghState.loading ? (
                   <div className="ws-gh-loading">
-                    <span className="spin" />
-                    <span>{t("create.clone.ghLoading")}</span>
+                    <SurfacePending variant="lines" labelKey="create.clone.ghLoading" />
                   </div>
                 ) : ghState.data?.available ? (
                   <div className="gh-repo-picker">

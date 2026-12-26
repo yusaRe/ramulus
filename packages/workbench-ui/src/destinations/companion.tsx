@@ -23,6 +23,7 @@ import {
   isBorrowedWorkbenchTabKey,
   openCompanionViewTab,
 } from "../companion/keys.ts";
+import { openTalkTabMenu, useTalkInTab } from "../companion/talk-tab.ts";
 import { useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { FileIcon, type IconName } from "../icons.tsx";
@@ -50,6 +51,7 @@ const CompanionSidebar = companionViews.pick("CompanionSidebar", null);
 const NewCompanionAction = companionViews.pick("NewCompanionAction", null);
 const CompanionTabRender = companionViews.pick("CompanionTabRender", <SurfacePending />);
 const CompanionCrumb = companionViews.pick("CompanionCrumb", null);
+const CompanionActivityLabel = companionViews.pick("CompanionActivityLabel", null);
 const CompanionTopActions = companionViews.pick("CompanionTopActions", null);
 const CompanionPanel = companionViews.pick("CompanionPanel", null);
 const LazyCompanionAvatar = deferredSurface(
@@ -180,6 +182,7 @@ function appendFileMentionToCompanionTalk(api: ShellApi, companionId: string, re
 export function useCompanionTabInfo(key: string): TabInfo {
   const t = useT();
   const type = keyType(key);
+  const talkInTab = useTalkInTab(type === "companion-talk");
   const isBorrowed = isBorrowedWorkbenchTabKey(key);
   const wbInfo = useWorkbenchTabInfo(isBorrowed ? key : "");
   const tabCompanionId = companionIdOfTabKey(key);
@@ -236,9 +239,17 @@ export function useCompanionTabInfo(key: string): TabInfo {
         ...(companion
           ? {
               menu: (api) => companionCopyItems(api, companion),
+              ...(talkInTab && {
+                activeMenu: {
+                  open: openTalkTabMenu,
+                  label: effectivePhase ? (
+                    <CompanionActivityLabel name={companion.name} status={status} phase={effectivePhase} />
+                  ) : null,
+                },
+              }),
               mark: (
                 <span className="companion-tab-av" aria-hidden="true">
-                  <LazyCompanionAvatar appearance={companion.appearance} state={pose} size={18} />
+                  <LazyCompanionAvatar appearance={companion.appearance} state={pose} size={talkInTab ? 24 : 18} />
                 </span>
               ),
             }

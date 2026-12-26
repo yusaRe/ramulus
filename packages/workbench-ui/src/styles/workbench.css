@@ -1455,14 +1455,11 @@
 .thread-loading {
   flex-direction: column;
   align-items: stretch;
-  justify-content: flex-end;
-  gap: 20px;
   padding: 16px 0 8px;
   opacity: 0;
-  animation: thread-loading-in var(--motion-surface) var(--ease-standard) 120ms both;
+  animation: thread-loading-in var(--motion-surface) var(--ease-standard) var(--motion-feedback) both;
 }
 .thread-loading.is-compact {
-  gap: 16px;
   padding: 8px 0 16px;
 }
 .thread-skel {
@@ -1559,34 +1556,6 @@
 .thread-skel-line.is-w5::after {
   animation-delay: 300ms;
 }
-.thread-loading-foot {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  align-self: center;
-  font-size: var(--text-caption);
-  color: color-mix(in oklab, var(--secondary) 82%, transparent);
-}
-.thread-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-.thread-dots > i {
-  display: block;
-  width: 4.5px;
-  height: 4.5px;
-  border-radius: var(--radius-round);
-  background: color-mix(in oklab, var(--brand-accent) 68%, var(--secondary));
-  animation: thread-dot-breathe 1.55s cubic-bezier(0.45, 0, 0.55, 1) infinite;
-}
-.thread-dots > i:nth-child(2) {
-  animation-delay: 200ms;
-}
-.thread-dots > i:nth-child(3) {
-  animation-delay: 400ms;
-}
 @keyframes thread-loading-in {
   from {
     opacity: 0;
@@ -1603,17 +1572,6 @@
     transform: translate3d(100%, 0, 0);
   }
 }
-@keyframes thread-dot-breathe {
-  0%,
-  100% {
-    opacity: 0.28;
-    transform: scale(0.8);
-  }
-  45% {
-    opacity: 0.92;
-    transform: scale(1.08);
-  }
-}
 @media (prefers-reduced-motion: reduce) {
   .thread-loading {
     animation: none;
@@ -1623,10 +1581,6 @@
   .thread-skel-line::after {
     animation: none;
     display: none;
-  }
-  .thread-dots > i {
-    animation: none;
-    opacity: 0.55;
   }
 }
 .inline-err {

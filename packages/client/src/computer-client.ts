@@ -292,7 +292,8 @@ export interface ComputerRelayLiteInfo {
 
 export interface ComputerStreamCallbacks {
   onDirectState?(state: "connecting" | "connected" | "fallback" | "off", mode: "direct" | "turn"): void;
-  onFrame(frame: { meta: ComputerBinaryFrameMeta; payload: Uint8Array }): void;
+  /** A dedicated socket message can be transferred to a decoder. Other payloads may share a receive buffer. */
+  onFrame(frame: { meta: ComputerBinaryFrameMeta; payload: Uint8Array; transferable?: true }): void;
   onAudio?(frame: ComputerAudioFrame): void;
   onTrack?(track: MediaStreamTrack, stream?: MediaStream): void;
   onControl?(envelope: ComputerControlEnvelope): void;
@@ -316,7 +317,7 @@ export interface ComputerStreamOptions {
   /** Prefer the compositor video track if this renderer cannot decode binary media. */
   preferVideoTrack?: boolean;
   /** The direct connection can request a capture cap while it is the only viewer. */
-  getPlaybackFpsLimit?: () => 60 | 90 | undefined;
+  getPlaybackFpsLimit?: () => 60 | 90 | 120 | undefined;
   signal?: AbortSignal;
   iceBudgetMs?: number;
   readTimeoutMs?: number;
@@ -396,7 +397,11 @@ export interface ComputerClient {
   ): Promise<ComputerSession>;
   resumeSession?(sessionId: string, signal?: AbortSignal): Promise<ComputerSession>;
   closeSession(sessionId: string, signal?: AbortSignal): Promise<void>;
-  takeControl(sessionId: string, signal?: AbortSignal): Promise<ComputerInputLease>;
+  takeControl(
+    sessionId: string,
+    signal?: AbortSignal,
+    options?: { liveGesture?: boolean },
+  ): Promise<ComputerInputLease>;
   renewLease?(sessionId: string, leaseId: string, signal?: AbortSignal): Promise<ComputerInputLease>;
   releaseControl(sessionId: string, leaseId: string, signal?: AbortSignal): Promise<void>;
   emergencyStop(
@@ -826,7 +831,13 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
       });
     },
 
-    takeControl: (sessionId, signal) => postJson(ComputerInputLease, ComputerRoutes.lease(sessionId), {}, signal),
+    takeControl: (sessionId, signal, options) =>
+      postJson(
+        ComputerInputLease,
+        ComputerRoutes.lease(sessionId) + (options?.liveGesture ? "?liveGesture=1" : ""),
+        {},
+        signal,
+      ),
 
     renewLease: (sessionId, leaseId, signal) =>
       postJson(ComputerInputLease, ComputerRoutes.leaseRenew(sessionId, leaseId), {}, signal),
@@ -1483,7 +1494,7 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
         }
       }
 
-      function emitPacket(packetType: number, payload: Uint8Array): number | undefined {
+      function emitPacket(packetType: number, payload: Uint8Array, owned = false): number | undefined {
         if (payload.byteLength === 0) return; // Ignore zero-length keepalive frames
         if (packetType === COMPUTER_STREAM_PACKET_MEDIA) {
           if (payload.byteLength < COMPUTER_FRAME_HEADER_BYTES) return;
@@ -1497,7 +1508,7 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
           const mediaPayload = payload.subarray(headerBytes, headerBytes + meta.payloadLen);
           if (mediaPayload.byteLength !== meta.payloadLen) return;
           reconnectAttempt = 0;
-          callbacks.onFrame({ meta, payload: mediaPayload });
+          callbacks.onFrame({ meta, payload: mediaPayload, ...(owned && { transferable: true }) });
           return meta.frameSeq;
         }
         if (packetType === COMPUTER_STREAM_PACKET_CURSOR_POSE) {
@@ -1515,10 +1526,10 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
         }
       }
 
-      function handleWirePacketBuffer(data: Uint8Array): number | undefined {
+      function handleWirePacketBuffer(data: Uint8Array, owned = false): number | undefined {
         const packet = decodeComputerStreamPacket(data);
         if (packet) {
-          return emitPacket(packet.packetType, packet.payload);
+          return emitPacket(packet.packetType, packet.payload, owned && packet.byteLength === data.byteLength);
         }
         // Ignore lightweight keepalive packet headers (e.g. 0x00 / 0x05)
         if (data.byteLength >= COMPUTER_STREAM_PACKET_HEADER_BYTES) {
@@ -1528,7 +1539,7 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
         // Raw RMC2 frame fallback
         const meta = decodeComputerFrameHeaderAny(data);
         if (meta) {
-          return emitPacket(COMPUTER_STREAM_PACKET_MEDIA, data);
+          return emitPacket(COMPUTER_STREAM_PACKET_MEDIA, data, owned);
         }
       }
 
@@ -1762,18 +1773,20 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
           receivedSinceAck = 0;
           if (frameSeq === undefined || closed || socket.readyState !== 1) return;
           try {
+            const refresh = options.getPlaybackFpsLimit?.();
             const payload = isFlowV2
               ? {
                   type: "frame_ack",
                   frameSeq,
                   ...(lastPresentedFrameSeq !== undefined ? { presentedFrameSeq: lastPresentedFrameSeq } : {}),
                   ...(lastPresentedDecodeUs !== undefined ? { decodeUs: lastPresentedDecodeUs } : {}),
-                  playbackFpsLimit: options.getPlaybackFpsLimit?.(),
+                  // The native bandwidth controller consumes displayHz and retains it until updated.
+                  displayHz: refresh,
                 }
               : {
                   type: "stream.frame_ack",
                   frameSeq,
-                  playbackFpsLimit: options.getPlaybackFpsLimit?.(),
+                  playbackFpsLimit: refresh === 120 ? undefined : refresh,
                 };
             socket.send(
               encodeComputerStreamPacket(COMPUTER_STREAM_PACKET_CONTROL, textEncoder.encode(JSON.stringify(payload))),
@@ -1796,7 +1809,7 @@ export function createComputerClient(deps: ComputerClientDeps): ComputerClient {
             return;
           }
           if (event.data instanceof ArrayBuffer) {
-            acknowledge(handleWirePacketBuffer(new Uint8Array(event.data)));
+            acknowledge(handleWirePacketBuffer(new Uint8Array(event.data), true));
           } else if (ArrayBuffer.isView(event.data)) {
             acknowledge(
               handleWirePacketBuffer(new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)),

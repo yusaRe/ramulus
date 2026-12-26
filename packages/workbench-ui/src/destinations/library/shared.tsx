@@ -18,6 +18,7 @@ import {
 } from "@ramulus/core";
 import type { MessageKey } from "@ramulus/i18n";
 import { type KeyboardEvent, useMemo, useRef, useState } from "react";
+import { useDeviceAccess } from "../../device-management/access.ts";
 import { formatUserError } from "../../errors.ts";
 import { runCommand, useHostStore, useHostTree } from "../../host.tsx";
 import { useT } from "../../i18n.tsx";
@@ -274,6 +275,17 @@ export function estimateTokens(text: string): number {
 
 export function useLibraryMutation(workspaceId?: string | null) {
   const host = useHostStore();
+  const target = useDeviceAccess();
+  const source = useHostTree(() => (workspaceId ? host.directory?.sourceForWorkspace(workspaceId) : target.source));
+  const restricted = source ? !source.local : target.remote;
+  const canWrite =
+    !restricted ||
+    !!(
+      source && source.key !== target.source?.key
+        ? source.capabilities
+        : (target.grant?.capabilities ?? source?.capabilities)
+    )?.includes("operate");
+  const t = useT();
   const live = useHostTree(
     (state) =>
       (workspaceId ? (host.connectionForWorkspace?.(workspaceId) ?? state.connection) : state.connection) === "live",
@@ -287,11 +299,29 @@ export function useLibraryMutation(workspaceId?: string | null) {
   const queues = useRef(new Map<string, AssignmentQueue>());
   const [intents, setIntents] = useState(new Map<string, Map<string, Assignment>>());
   const unresolved = useRef<LibraryMutationCommand | null>(null);
+  const authorized = (command: LibraryMutationCommand) => {
+    const allowed =
+      canWrite &&
+      (!restricted ||
+        ![
+          "library.settings.update",
+          "library.editBatch",
+          "library.switchInstructionSet",
+          "library.setOffHere",
+        ].includes(command.type));
+    if (!allowed)
+      setProblem({
+        message: t(canWrite ? "management.local" : "management.scope", { host: source?.name ?? target.name }),
+        unresolved: null,
+      });
+    return allowed;
+  };
   const perform = async (
     command: LibraryMutationCommand,
     onAccepted?: (result: Record<string, string> | null) => void,
   ) => {
     if (inFlight.current || !live || (problem?.unresolved && problem.unresolved !== command)) return false;
+    if (!authorized(command)) return false;
     inFlight.current = true;
     setBusy(true);
     // Query the original owning Host first. If no receipt exists, only the same
@@ -324,7 +354,7 @@ export function useLibraryMutation(workspaceId?: string | null) {
   };
 
   const performItem = async (itemKey: string, command: LibraryMutationCommand) => {
-    if (inFlightKeys.current.has(itemKey) || !live || unresolved.current) return false;
+    if (inFlightKeys.current.has(itemKey) || !live || unresolved.current || !authorized(command)) return false;
     inFlightKeys.current.add(itemKey);
     setPendingKeys((prev) => new Set(prev).add(itemKey));
     try {
@@ -350,7 +380,7 @@ export function useLibraryMutation(workspaceId?: string | null) {
 
   const rowKey = (entryId: string) => JSON.stringify([workspaceId ?? null, entryId]);
   const assign = (entryId: string, changes: Assignment[], atomic: boolean) => {
-    if (!changes.length || !live || unresolved.current) return;
+    if (!canWrite || !changes.length || !live || unresolved.current) return;
     const key = rowKey(entryId);
     setIntents((prev) => {
       const row = new Map(prev.get(key));
@@ -416,12 +446,13 @@ export function useLibraryMutation(workspaceId?: string | null) {
     intentsFor: (id: string) => intents.get(rowKey(id)),
     busy,
     pendingKeys,
+    canWrite,
     live,
     problem,
     clearRejected: () => setProblem((prev) => (prev?.unresolved ? prev : null)),
     perform,
     performItem,
-    locked: busy || !live || !!problem?.unresolved,
+    locked: !canWrite || busy || !live || !!problem?.unresolved,
   };
 }
 

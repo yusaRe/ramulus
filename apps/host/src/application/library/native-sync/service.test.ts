@@ -503,9 +503,18 @@ it("scans & imports Goose YAML MCP, Hooks, shared ~/.agents/skills, OMP agent pa
     expect(globals.find((g) => g.executor === "agy")?.extraPaths.skill).toBe("~/.gemini/config/skills");
     expect(globals.find((g) => g.executor === "claude")?.exists).toBe(true);
 
+    const original = host.nativeSync.readGlobalAgentFile("claude");
+    const proposal = host.nativeSync.reviewGlobalAgentFile("claude", { text: "preview" });
+    expect(proposal?.result).toBe("preview");
+    expect(host.nativeSync.readGlobalAgentFile("claude")).toEqual(original);
+    expect(
+      host.nativeSync.reviewGlobalAgentFile("claude", { text: "different", version: proposal?.version }),
+    ).toBeNull();
     // Explicit edit creates backup and updates file
     const saved = host.nativeSync.saveGlobalAgentFile("claude", "# Updated global Claude rules\n");
     expect(saved.text).toBe("# Updated global Claude rules\n");
+    expect(host.nativeSync.reviewGlobalAgentFile("claude", { text: "preview", version: proposal?.version })).toBeNull();
+    expect(host.nativeSync.readGlobalAgentFile("claude")).toEqual(saved);
     expect(host.nativeSync.backups.list().some((b) => b.reason === "global-file-edit:claude")).toBe(true);
 
     // Explicit write-block merges active Global Library instruction for Grok Build (`~/.grok/AGENTS.md`)
@@ -515,6 +524,10 @@ it("scans & imports Goose YAML MCP, Hooks, shared ~/.agents/skills, OMP agent pa
       resource: { kind: "instruction", name: "Global Guard", order: 0, text: "Always verify tests." },
       targets: [{ workspaceId: null, executor: "grok" }],
     });
+    const review = host.nativeSync.reviewGlobalAgentFile("grok", {});
+    expect(review?.after.text).toContain("Always verify tests.");
+    expect(host.nativeSync.reviewGlobalAgentFile("grok", { version: review?.version })?.result).toBe("applied");
+    expect(host.nativeSync.reviewGlobalAgentFile("grok", {})?.result).toBe("unchanged");
     const grokBlock = host.nativeSync.writeGlobalAgentFileBlock("grok");
     expect(grokBlock.hasRamulusBlock).toBe(true);
     expect(grokBlock.text).toContain("Always verify tests.");

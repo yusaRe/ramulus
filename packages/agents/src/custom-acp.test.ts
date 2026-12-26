@@ -865,20 +865,42 @@ rl.on("line", (line) => {
     // 1. OMP: mirrors auth/models/config while stripping mcp.json & sessions (keeps sessions on history)
     const srcOmp = join(dir, "omp-src");
     await mkdir(join(srcOmp, "sessions"), { recursive: true });
+    await mkdir(join(dir, ".omp", "natives"), { recursive: true });
+    await writeFile(join(srcOmp, "agent.db"), "credential store");
     await writeFile(join(srcOmp, "auth.json"), '{"key":"secret"}');
     await writeFile(join(srcOmp, "models.yml"), "models: []\n");
     await writeFile(join(srcOmp, "mcp.json"), '{"mcpServers":{"heavy":{"command":"npx"}}}');
     await writeFile(join(srcOmp, "sessions", "s1.jsonl"), "{}\n");
+    const transientFiles = [
+      "history.db",
+      "history.db-wal",
+      "models.db",
+      "skill-descriptions.db.lock",
+      "config.yml.lock",
+    ];
+    for (const name of transientFiles) await writeFile(join(srcOmp, name), "native");
+    await mkdir(join(srcOmp, "custom-session-files"));
+    await mkdir(join(srcOmp, "cache"));
 
     const dstOmpCatalog = join(dir, "omp-dst-cat");
     await mkdir(dstOmpCatalog, { recursive: true });
     const ompCat = await isolateOmpDiscovery(
       dstOmpCatalog,
       dir,
-      { env: { OMP_AGENT_DIR: srcOmp }, extraArgs: [] },
+      { env: { HOME: dir, OMP_AGENT_DIR: srcOmp }, extraArgs: ["--session-dir", "old", "--verbose"] },
       "catalog",
     );
     expect(ompCat.env.OMP_AGENT_DIR).toBe(join(dstOmpCatalog, "agent"));
+    expect(ompCat.env.PI_CODING_AGENT_DIR).toBe(ompCat.env.OMP_AGENT_DIR);
+    expect(ompCat.env.HOME).toBe(dstOmpCatalog);
+    expect(ompCat.extraArgs).toEqual(["--verbose", "--session-dir", join(dstOmpCatalog, "sessions")]);
+    expect((await lstat(join(dstOmpCatalog, ".omp", "natives"))).isSymbolicLink()).toBe(true);
+    expect((await lstat(join(dstOmpCatalog, "agent", "agent.db"))).isSymbolicLink()).toBe(true);
+    for (const name of [...transientFiles, "custom-session-files", "cache"]) {
+      await expect(access(join(dstOmpCatalog, "agent", name))).rejects.toThrow();
+    }
+    await writeFile(join(dstOmpCatalog, "agent", "models.db"), "private");
+    expect(await readFile(join(srcOmp, "models.db"), "utf8")).toBe("native");
     expect((await lstat(join(dstOmpCatalog, "agent", "auth.json"))).isSymbolicLink()).toBe(true);
     expect((await lstat(join(dstOmpCatalog, "agent", "models.yml"))).isSymbolicLink()).toBe(true);
     await expect(access(join(dstOmpCatalog, "agent", "mcp.json"))).rejects.toThrow();
@@ -886,7 +908,12 @@ rl.on("line", (line) => {
 
     const dstOmpHistory = join(dir, "omp-dst-hist");
     await mkdir(dstOmpHistory, { recursive: true });
-    await isolateOmpDiscovery(dstOmpHistory, dir, { env: { OMP_AGENT_DIR: srcOmp }, extraArgs: [] }, "history");
+    await isolateOmpDiscovery(
+      dstOmpHistory,
+      dir,
+      { env: { HOME: dir, OMP_AGENT_DIR: srcOmp }, extraArgs: [] },
+      "history",
+    );
     expect((await lstat(join(dstOmpHistory, "agent", "sessions"))).isSymbolicLink()).toBe(true);
     await expect(access(join(dstOmpHistory, "agent", "mcp.json"))).rejects.toThrow();
 

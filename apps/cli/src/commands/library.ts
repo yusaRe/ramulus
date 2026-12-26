@@ -19,16 +19,36 @@ import { isAgentMode, requireHostMethod, resolveSingleTarget } from "../framewor
 import { assertReceiptAccepted, CliError, EXIT_AUTH, EXIT_NOT_FOUND, EXIT_USAGE } from "../framework/envelope.ts";
 import { listing, preview } from "../framework/output.ts";
 import type { CommandRegistry } from "../framework/registry.ts";
+import { selectWorkspace } from "../framework/workspace-selector.ts";
 import { cliText } from "../i18n.ts";
 import { terminalText } from "../terminal-text.ts";
+import { registerLibraryManagement } from "./library-management.ts";
+import {
+  checked,
+  invalid,
+  management,
+  missing,
+  previewFlags,
+  requireOperator,
+  reviewedVersion,
+  switches,
+} from "./manage.ts";
 
 export function registerLibraryCommands(registry: CommandRegistry): void {
+  registerLibraryManagement(registry);
   // ── library ──
   registry.register({
     family: "library",
     subcommand: "list",
     view: "list",
-    flags: [{ name: "kind", type: "string", description: "Resource kind" }],
+    flags: [
+      { name: "kind", type: "string", description: "Resource kind" },
+      {
+        name: "search",
+        type: "string",
+        description: cliText("Search by ID, name, group or note", "按 ID、名称、分组或备注搜索"),
+      },
+    ],
     summary: "List Workspace Library resources (instructions, skills, profiles, suites, mcp, hooks)",
     requiredCapabilities: ["library.read"],
     handler: async ({ parsed, env }) => {
@@ -36,7 +56,12 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
       const target = await resolveSingleTarget(parsed, env);
       try {
         const snap = await target.client.snapshot();
-        const rows = snap.library.filter((e) => !kindFilter || e.resource.kind === kindFilter);
+        const needle = flagStr(parsed, "search")?.trim().toLowerCase();
+        const rows = snap.library.filter(
+          (e) =>
+            (!kindFilter || e.resource.kind === kindFilter) &&
+            (!needle || [e.id, e.resource.name, e.group, e.note].some((v) => v?.toLowerCase().includes(needle))),
+        );
         return {
           ...listing(rows, parsed, env, kindFilter ?? target.label, (e) => ({
             id: e.id,
@@ -135,6 +160,9 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
       { name: "executor", type: "string", description: "Executor ID" },
       { name: "global", type: "boolean", description: "Apply globally" },
       { name: "workspace", type: "string", description: "Workspace ID" },
+      { name: "dry-run", type: "boolean", description: "Preview the target without writing" },
+      { name: "pin", type: "integer", description: "Pin to a revision, or 0 for latest" },
+      { name: "if-revision", type: "integer", description: "Expected entry revision" },
       { name: "inherit", type: "boolean", description: "Restore inherited behavior" },
       { name: "disable", type: "boolean", description: "Disable the target" },
     ],
@@ -177,15 +205,59 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
       try {
         const snap = await target.client.snapshot();
         const existing = snap.library.find((e) => e.id === entryId);
+        const pin = flagInt(parsed, "pin");
+        const expected = flagInt(parsed, "if-revision");
+        if (parsed.flags.has("if-revision") && (!expected || expected < 1 || !Number.isSafeInteger(expected)))
+          throw new CliError({ exitCode: EXIT_USAGE, code: "invalid_revision", message: "--if-revision <revision>" });
+        if (flagBool(parsed, "dry-run") && !existing)
+          throw new CliError({
+            exitCode: EXIT_NOT_FOUND,
+            code: "not_found",
+            message: cliText("Entry unavailable", "条目不可用", env),
+          });
+        if (expected !== undefined && existing?.revision !== expected)
+          throw new CliError({
+            exitCode: 5,
+            code: "library_changed",
+            message: cliText("Review the latest revision", "请核对最新修订", env),
+          });
+        if (parsed.flags.has("pin") && (!Number.isSafeInteger(pin) || Number(pin) < 0 || inherit || !enabled))
+          throw new CliError({ exitCode: EXIT_USAGE, code: "invalid_pin", message: "--pin <revision>" });
+        const approvingHook = existing?.resource.kind === "hook" && enabled;
+        if (approvingHook && !flagBool(parsed, "dry-run") && expected === undefined)
+          throw new CliError({
+            exitCode: EXIT_USAGE,
+            code: "review_required",
+            message: cliText(
+              "Review the Hook and pass --if-revision <revision>.",
+              "核对 Hook 后请传入 --if-revision <修订>。",
+              env,
+            ),
+          });
+        if (flagBool(parsed, "dry-run"))
+          return {
+            data: {
+              ...(approvingHook ? { requiresOperator: true, review: "library show" } : {}),
+              entryId,
+              workspaceId,
+              executor,
+              enabled,
+              inherit,
+              pin,
+              revision: existing?.revision,
+              targets: existing?.targets,
+              nativeSync: snap.librarySettings?.nativeSync.enabled ?? null,
+            },
+          };
         const receipt = assertReceiptAccepted(
           await target.client.command(
             "library.target",
             {
               entryId,
-              target: { workspaceId, executor },
+              target: { workspaceId, executor, ...(pin !== undefined ? { pinnedRevision: pin } : {}) },
               enabled,
               ...(inherit ? { inherit: true } : {}),
-              ...(existing?.resource.kind === "hook" && enabled ? { revision: existing.revision } : {}),
+              ...(expected !== undefined ? { revision: expected } : {}),
             },
             flagStr(parsed, "command-id"),
           ),
@@ -289,17 +361,56 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     flags: [
       { name: "workspace", type: "string", description: "Workspace ID" },
       { name: "executor", type: "string", description: "Executor ID" },
+      { name: "compare-agent", type: "string", description: "Compare with a session on this executor" },
     ],
     summary: "Preview effective Instructions, Skills, MCP servers, and Hooks for a Workspace and executor",
-    usage: "ramulus library effective --workspace <wsId> --executor <exec>",
+    usage:
+      "ramulus library effective --workspace <wsId|current|branch:name> --executor <exec> [--compare-agent <agentId>]",
     requiredCapabilities: ["library.read"],
     handler: async ({ parsed, env }) => {
-      const wsId = flagStr(parsed, "workspace") ?? env.RAMULUS_WORKSPACE_ID;
-      const executor = (flagStr(parsed, "executor") ?? "claude") as ExecutorId;
-      if (!wsId)
+      const selector = flagStr(parsed, "workspace") ?? env.RAMULUS_WORKSPACE_ID;
+      const requested = flagStr(parsed, "executor");
+      if (!selector)
         throw new CliError({ exitCode: EXIT_USAGE, code: "missing_argument", message: "Provide --workspace <wsId>" });
       const target = await resolveSingleTarget(parsed, env);
       try {
+        const wsId = await selectWorkspace(selector, target, env);
+        const compare =
+          flagStr(parsed, "compare-agent") ??
+          (!requested && isAgentMode(env) && env.RAMULUS_WORKSPACE_ID === wsId ? env.RAMULUS_AGENT_ID : undefined);
+        const executor =
+          requested ?? (compare ? (await requireHostMethod(target.client, "agentConfig")(compare)).executor : "claude");
+        if (isAgentMode(env) || compare) {
+          const resolution = await requireHostMethod(target.client, "libraryResolution")(wsId, executor, compare);
+          const { adopted, entries } = resolution;
+          const names = adopted
+            ? new Set([
+                ...adopted.skills.map((s) => `skill:${s.name}`),
+                ...adopted.mcpNames.map((n) => `mcp:${n}`),
+                ...adopted.hookNames.map((n) => `hook:${n}`),
+              ])
+            : null;
+          const data = {
+            ...resolution,
+            entries: entries.map((e) => ({
+              ...e,
+              adoptedByName:
+                names && ["skill", "mcp", "hook"].includes(e.kind)
+                  ? names.has(`${e.kind}:${e.name}`) || (e.kind === "mcp" && names.has(`mcp:ramulus-${e.name}`))
+                  : null,
+            })),
+            runtime: "unknown",
+          };
+          return {
+            data,
+            summary: () => ({
+              data: {
+                ...data,
+                entries: data.entries.filter((e) => e.reason !== "unassigned" || e.comparison === "session_only"),
+              },
+            }),
+          };
+        }
         const preview = await requireHostMethod(target.client, "libraryEffective")(wsId, executor);
         return {
           data: preview,
@@ -378,14 +489,23 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
               };
             }
           }
-          await target.client.command("library.settings.update", {
-            settings: {
-              ...cur,
-              nativeSync: { ...cur.nativeSync, enabled: action === "on", includeBuiltinSkills, executors },
-            },
-          });
+          const receipt = assertReceiptAccepted(
+            await target.client.command(
+              "library.settings.update",
+              {
+                expectedVersion: reviewedVersion(cur),
+                settings: {
+                  ...cur,
+                  nativeSync: { ...cur.nativeSync, enabled: action === "on", includeBuiltinSkills, executors },
+                },
+              },
+              flagStr(parsed, "command-id"),
+            ),
+            "library sync",
+          );
           const status = await requireHostMethod(target.client, "libraryNativeSyncRun")();
           return {
+            receipt,
             data: status,
             renderText: () =>
               `Native sync ${status.enabled ? "enabled" : "disabled"} · builtins=${includeBuiltinSkills ? "on" : "off"} · problems=${status.problems.length}`,
@@ -471,7 +591,10 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
             data: reports,
             renderText: () =>
               reports
-                .map((r) => `${r.name.padEnd(22)} ${r.status.padEnd(12)} tools=${r.tools.length} ${r.error ?? ""}`)
+                .map(
+                  (r) =>
+                    `${r.name.padEnd(22)} ${r.status.padEnd(12)} tools=${r.enabledToolNames?.length ?? r.tools.length}/${r.tools.length} ${r.error ?? ""}`,
+                )
                 .join("\n"),
           };
         }
@@ -487,9 +610,17 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           if (modeArg === "on" || modeArg === "off") {
             const snap = await target.client.snapshot();
             const cur = snap.librarySettings ?? DEFAULT_LIBRARY_SETTINGS;
-            await target.client.command("library.settings.update", {
-              settings: { ...cur, mcpRouter: { ...cur.mcpRouter, enabled: modeArg === "on" } },
-            });
+            assertReceiptAccepted(
+              await target.client.command(
+                "library.settings.update",
+                {
+                  settings: { ...cur, mcpRouter: { ...cur.mcpRouter, enabled: modeArg === "on" } },
+                  expectedVersion: reviewedVersion(cur),
+                },
+                flagStr(parsed, "command-id"),
+              ),
+              "library mcp router",
+            );
           }
           const st = await requireHostMethod(target.client, "libraryMcpRouterStatus")();
           return {
@@ -502,8 +633,12 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
         return {
           data: reports,
           renderText: () =>
-            reports.map((r) => `${r.name.padEnd(22)} ${r.status.padEnd(12)} tools=${r.tools.length}`).join("\n") ||
-            "No MCP health records.",
+            reports
+              .map(
+                (r) =>
+                  `${r.name.padEnd(22)} ${r.status.padEnd(12)} tools=${r.enabledToolNames?.length ?? r.tools.length}/${r.tools.length}`,
+              )
+              .join("\n") || "No MCP health records.",
         };
       } finally {
         target.close();
@@ -559,16 +694,28 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           const modeArg = args[1];
           const snap = await target.client.snapshot();
           const cur = snap.librarySettings ?? DEFAULT_LIBRARY_SETTINGS;
-          if (modeArg === "on" || modeArg === "off") {
-            await target.client.command("library.settings.update", {
-              settings: { ...cur, skillRouter: { ...cur.skillRouter, enabled: modeArg === "on" } },
-            });
-          }
-          const enabled = modeArg ? modeArg === "on" : cur.skillRouter.enabled;
+          if (args.length > 2 || (modeArg !== undefined && modeArg !== "on" && modeArg !== "off")) invalid("mode");
+          const receipt =
+            modeArg && (modeArg === "on") !== cur.skillRouter.enabled
+              ? assertReceiptAccepted(
+                  await target.client.command(
+                    "library.settings.update",
+                    {
+                      settings: { ...cur, skillRouter: { ...cur.skillRouter, enabled: modeArg === "on" } },
+                      expectedVersion: reviewedVersion(cur),
+                    },
+                    flagStr(parsed, "command-id"),
+                  ),
+                  "library skill router",
+                )
+              : null;
+          const { enabled, generateSlashStubs } = receipt
+            ? ((await target.client.snapshot()).librarySettings ?? missing("librarySettings")).skillRouter
+            : cur.skillRouter;
           return {
-            data: { enabled, generateSlashStubs: cur.skillRouter.generateSlashStubs },
-            renderText: () =>
-              `Skill Router: ${enabled ? "ON" : "OFF"} · slashStubs=${cur.skillRouter.generateSlashStubs}`,
+            data: { enabled, generateSlashStubs },
+            ...(receipt ? { receipt } : {}),
+            renderText: () => `Skill Router: ${enabled ? "ON" : "OFF"} · slashStubs=${generateSlashStubs}`,
           };
         }
         const report = await requireHostMethod(target.client, "librarySkillsUpdates")();
@@ -932,7 +1079,7 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
         const receipt = assertReceiptAccepted(
           await target.client.command(
             "library.settings.update",
-            { settings: nextSettings },
+            { settings: nextSettings, expectedVersion: reviewedVersion(curSettings) },
             flagStr(parsed, "command-id"),
           ),
           "library routing set",
@@ -986,7 +1133,10 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           receipt = assertReceiptAccepted(
             await target.client.command(
               "library.settings.update",
-              { settings: { ...curSettings, capabilityRouting: rec.recommended } },
+              {
+                settings: { ...curSettings, capabilityRouting: rec.recommended },
+                expectedVersion: reviewedVersion(curSettings),
+              },
               flagStr(parsed, "command-id"),
             ),
             "library routing recommend",
@@ -1140,9 +1290,20 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
       try {
         const snap = await target.client.snapshot();
         const entry = findLibraryEntry(snap.library, "mcp", ref);
+        const data = isAgentMode(env)
+          ? {
+              id: entry.id,
+              name: entry.resource.name,
+              revision: entry.revision,
+              targets: entry.targets,
+              disabled: !!entry.disabled,
+              offHere: !!entry.offHere,
+              serverRedacted: true,
+            }
+          : entry;
         return {
-          data: entry,
-          renderText: () => JSON.stringify(entry, null, 2),
+          data,
+          renderText: () => JSON.stringify(data, null, 2),
         };
       } finally {
         target.close();
@@ -1150,100 +1311,87 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     },
   });
 
-  registry.register({
-    family: "library",
-    subcommand: "mcp off",
-    summary: "Turn an MCP server off (globally, or on this machine only with --here)",
-    usage: "ramulus library mcp off <name|id> [--here]",
-    flags: [{ name: "here", type: "boolean", description: "Turn off on this machine only (machine-local)" }],
-    mutating: true,
-    requiredCapabilities: ["library.manage"],
-    handler: async ({ parsed, args, env }) => {
-      const ref = args[0]?.trim();
-      if (!ref)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library mcp off <name|id> [--here]",
-        });
-      const here = flagBool(parsed, "here");
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const snap = await target.client.snapshot();
-        const entry = findLibraryEntry(snap.library, "mcp", ref);
-        const receipt = here
-          ? assertReceiptAccepted(
-              await target.client.command(
-                "library.setOffHere",
-                { entryId: entry.id, offHere: true },
-                flagStr(parsed, "command-id"),
-              ),
-              "library mcp off --here",
-            )
-          : assertReceiptAccepted(
-              await target.client.command(
-                "library.setDisabled",
-                { entryId: entry.id, disabled: true },
-                flagStr(parsed, "command-id"),
-              ),
-              "library mcp off",
-            );
-        return { data: { entryId: entry.id, name: entry.resource.name, offHere: here, disabled: !here }, receipt };
-      } finally {
-        target.close();
-      }
-    },
-  });
-
-  registry.register({
-    family: "library",
-    subcommand: "mcp on",
-    summary: "Turn an MCP server back on (clears pause and machine-local offHere)",
-    usage: "ramulus library mcp on <name|id>",
-    mutating: true,
-    requiredCapabilities: ["library.manage"],
-    handler: async ({ parsed, args, env }) => {
-      const ref = args[0]?.trim();
-      if (!ref)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library mcp on <name|id>",
-        });
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const snap = await target.client.snapshot();
-        const entry = findLibraryEntry(snap.library, "mcp", ref);
-        if (entry.offHere) {
-          assertReceiptAccepted(
-            await target.client.command("library.setOffHere", { entryId: entry.id, offHere: false }),
-            "library mcp on (clear offHere)",
+  for (const action of ["on", "off"] as const) {
+    const on = action === "on";
+    registry.register({
+      family: "library",
+      subcommand: `mcp ${action}`,
+      summary: on
+        ? cliText("Resume an MCP server locally, globally or at both scopes", "在本机、全局或两个范围恢复 MCP 服务")
+        : cliText("Pause an MCP server globally or on this machine", "在全局或仅本机暂停 MCP 服务"),
+      usage: `ramulus library mcp ${action} <name|id> [--here | --global]`,
+      flags: switches("here", "global"),
+      mutating: true,
+      requiredCapabilities: ["library.manage"],
+      handler: async ({ parsed, args, env }) => {
+        const ref = (args.length === 1 && args[0]?.trim()) || invalid("entryId");
+        const here = flagBool(parsed, "here");
+        const global = flagBool(parsed, "global");
+        if (here && global) invalid("scope");
+        if (here) requireOperator(env);
+        const target = await resolveSingleTarget(parsed, env);
+        try {
+          const read = async () => findLibraryEntry((await target.client.snapshot()).library, "mcp", ref);
+          const entry = await read();
+          const id = flagStr(parsed, "command-id");
+          const command = `library mcp ${action}`;
+          // Preserve the legacy two-scope resume. Explicit scopes change only their own bit.
+          const clearBoth = on && !here && !global && entry.offHere;
+          if (clearBoth) requireOperator(env);
+          const local =
+            here || clearBoth
+              ? assertReceiptAccepted(
+                  await target.client.command(
+                    "library.setOffHere",
+                    { entryId: entry.id, offHere: !on },
+                    here ? id : id ? `${id}-local` : undefined,
+                  ),
+                  command,
+                )
+              : null;
+          const receipt = here
+            ? local
+            : assertReceiptAccepted(
+                await target.client.command("library.setDisabled", { entryId: entry.id, disabled: !on }, id),
+                command,
+              );
+          const current = await target.client.snapshot().then(
+            (s) => s.library.find((e) => e.id === entry.id),
+            () => undefined,
           );
+          const data = {
+            entryId: entry.id,
+            name: entry.resource.name,
+            ...(clearBoth ? { localCommandId: local?.commandId } : {}),
+            ...(current
+              ? {
+                  readback: "observed",
+                  revision: current.revision,
+                  disabled: !!current.disabled,
+                  offHere: !!current.offHere,
+                  enabled: !current.disabled && !current.offHere,
+                }
+              : { readback: "unavailable" }),
+          };
+          return { data, ...(receipt ? { receipt } : {}) };
+        } finally {
+          target.close();
         }
-        const receipt = assertReceiptAccepted(
-          await target.client.command(
-            "library.setDisabled",
-            { entryId: entry.id, disabled: false },
-            flagStr(parsed, "command-id"),
-          ),
-          "library mcp on",
-        );
-        return { data: { entryId: entry.id, name: entry.resource.name, enabled: true }, receipt };
-      } finally {
-        target.close();
-      }
-    },
-  });
+      },
+    });
+  }
 
   registry.register({
     family: "library",
     subcommand: "mcp local",
+    operatorOnly: true,
     summary: "Mark or unmark an MCP server as machine-local only (omitted from backups)",
     usage: "ramulus library mcp local <name|id> [--clear]",
     flags: [{ name: "clear", type: "boolean", description: "Make this MCP server portable again" }],
     mutating: true,
     requiredCapabilities: ["library.manage"],
     handler: async ({ parsed, args, env }) => {
+      requireOperator(env);
       const ref = args[0]?.trim();
       if (!ref)
         throw new CliError({
@@ -1274,6 +1422,7 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
   registry.register({
     family: "library",
     subcommand: "mcp here",
+    operatorOnly: true,
     summary: "Set or clear a machine-local stdio command/args override for an MCP server",
     usage: "ramulus library mcp here <name|id> (--command <cmd> [--args '...'] | --clear)",
     flags: [
@@ -1284,6 +1433,7 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     mutating: true,
     requiredCapabilities: ["library.manage"],
     handler: async ({ parsed, args, env }) => {
+      requireOperator(env);
       const ref = args[0]?.trim();
       if (!ref)
         throw new CliError({
@@ -1338,7 +1488,7 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     family: "library",
     subcommand: "mcp router",
     summary: "Inspect or toggle MCP Router (--on / --off / --connect)",
-    usage: "ramulus library mcp router [--on | --off | --connect]",
+    usage: "ramulus library mcp router [on | off | --on | --off] [--connect]",
     flags: [
       { name: "on", type: "boolean", description: "Enable MCP Router" },
       { name: "off", type: "boolean", description: "Disable MCP Router" },
@@ -1350,32 +1500,42 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     ],
     operatorOnly: true,
     mutating: true,
-    handler: async ({ parsed, env }) => {
+    handler: async ({ parsed, env, args }) => {
       if (isAgentMode(env)) {
         throw new CliError({
           exitCode: EXIT_AUTH,
           code: "operator_required",
-          message: "MCP Router control requires local operator mode.",
+          message: cliText("MCP Router control requires local operator mode.", "MCP 路由管理仅限本机操作者。"),
         });
       }
-      const turnOn = flagBool(parsed, "on");
-      const turnOff = flagBool(parsed, "off");
+      if (args.length > 1 || (args.length === 1 && args[0] !== "on" && args[0] !== "off")) invalid("mode");
+      const turnOn = flagBool(parsed, "on") || args[0] === "on";
+      const turnOff = flagBool(parsed, "off") || args[0] === "off";
+      if (turnOn && turnOff) invalid("mode");
       const showConnect = flagBool(parsed, "connect");
       const target = await resolveSingleTarget(parsed, env);
       try {
+        let receipt = null;
         if (turnOn || turnOff) {
           const snap = await target.client.snapshot();
-          const cur = snap.librarySettings ?? DEFAULT_LIBRARY_SETTINGS;
-          assertReceiptAccepted(
-            await target.client.command("library.settings.update", {
-              settings: { ...cur, mcpRouter: { ...cur.mcpRouter, enabled: turnOn } },
-            }),
-            "library mcp router",
-          );
+          const cur = snap.librarySettings ?? missing("librarySettings");
+          if (cur.mcpRouter.enabled !== turnOn)
+            receipt = assertReceiptAccepted(
+              await target.client.command(
+                "library.settings.update",
+                {
+                  settings: { ...cur, mcpRouter: { ...cur.mcpRouter, enabled: turnOn } },
+                  expectedVersion: reviewedVersion(cur),
+                },
+                flagStr(parsed, "command-id"),
+              ),
+              "library mcp router",
+            );
         }
         if (showConnect && target.client.libraryMcpRouterConnect) {
           const info = await target.client.libraryMcpRouterConnect();
           return {
+            ...(receipt ? { receipt } : {}),
             data: info,
             renderText: () =>
               [
@@ -1387,6 +1547,7 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
         }
         const status = await requireHostMethod(target.client, "libraryMcpRouterStatus")();
         return {
+          ...(receipt ? { receipt } : {}),
           data: status,
           renderText: () =>
             `MCP Router: ${status.enabled ? "ON" : "OFF"} · ${status.serverCount} servers · ${status.toolCount} tools · ${status.sharedEndpointPath}`,
@@ -1581,9 +1742,14 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
         }
         const shared = mode === "shared";
         const receipt = assertReceiptAccepted(
-          await target.client.command("library.settings.update", {
-            settings: { ...cur, nativeSync: { ...cur.nativeSync, sharedAgentsSkillsDir: shared } },
-          }),
+          await target.client.command(
+            "library.settings.update",
+            {
+              settings: { ...cur, nativeSync: { ...cur.nativeSync, sharedAgentsSkillsDir: shared } },
+              expectedVersion: reviewedVersion(cur),
+            },
+            flagStr(parsed, "command-id"),
+          ),
           "library skill where",
         );
         return { data: { where: mode }, receipt };
@@ -1622,9 +1788,14 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           throw new CliError({ exitCode: EXIT_USAGE, code: "invalid", message: "Expected 'link' or 'copy'" });
         }
         const receipt = assertReceiptAccepted(
-          await target.client.command("library.settings.update", {
-            settings: { ...cur, nativeSync: { ...cur.nativeSync, skillDelivery: mode } },
-          }),
+          await target.client.command(
+            "library.settings.update",
+            {
+              settings: { ...cur, nativeSync: { ...cur.nativeSync, skillDelivery: mode } },
+              expectedVersion: reviewedVersion(cur),
+            },
+            flagStr(parsed, "command-id"),
+          ),
           "library skill how",
         );
         return { data: { delivery: mode }, receipt };
@@ -1663,9 +1834,14 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           throw new CliError({ exitCode: EXIT_USAGE, code: "invalid", message: "Expected 'on' or 'off'" });
         }
         const receipt = assertReceiptAccepted(
-          await target.client.command("library.settings.update", {
-            settings: { ...cur, nativeSync: { ...cur.nativeSync, skillAutoUpdate: mode === "on" } },
-          }),
+          await target.client.command(
+            "library.settings.update",
+            {
+              settings: { ...cur, nativeSync: { ...cur.nativeSync, skillAutoUpdate: mode === "on" } },
+              expectedVersion: reviewedVersion(cur),
+            },
+            flagStr(parsed, "command-id"),
+          ),
           "library skill auto-update",
         );
         return { data: { skillAutoUpdate: mode === "on" }, receipt };
@@ -1711,11 +1887,12 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     family: "library",
     subcommand: "plugin import",
     summary: "Install a Claude Code, Codex, or Pi plugin (or marketplace) from GitHub, Git, or local directory",
-    usage: "ramulus library plugin import <source> [--names a,b] [--agents claude,codex] [--replace]",
+    usage: "ramulus library plugin import <source> [--names a,b] [--agents claude,codex] [--replace] [--dry-run]",
     flags: [
       { name: "names", type: "string", description: "Comma-separated plugin names to install from a marketplace" },
       { name: "agents", type: "string", description: "Comma-separated target agents" },
       { name: "replace", type: "boolean", description: "Replace already installed plugins with the same name" },
+      ...switches("dry-run"),
     ],
     mutating: true,
     operatorOnly: true,
@@ -1744,6 +1921,12 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
       const replaceExisting = flagBool(parsed, "replace");
       const target = await resolveSingleTarget(parsed, env);
       try {
+        if (flagBool(parsed, "dry-run")) {
+          const probe = await requireHostMethod(target.client, "libraryPluginsProbe")(source);
+          const candidates = probe.candidates.filter((p) => !names || names.includes(p.name));
+          if (!candidates.length || (names && new Set(names).size !== candidates.length)) invalid("names");
+          return { data: { result: "preview", candidates, executors, replaceExisting } };
+        }
         const res = await requireHostMethod(
           target.client,
           "libraryPluginsInstall",
@@ -1766,129 +1949,62 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
     },
   });
 
-  registry.register({
-    family: "library",
-    subcommand: "plugin on",
-    summary: "Enable an installed Library plugin bundle",
-    usage: "ramulus library plugin on <name>",
-    mutating: true,
-    operatorOnly: true,
-    handler: async ({ parsed, args, env }) => {
-      if (isAgentMode(env))
-        throw new CliError({
-          exitCode: EXIT_AUTH,
-          code: "operator_required",
-          message: "Requires local operator mode.",
-        });
-      const name = args[0]?.trim();
-      if (!name)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library plugin on <name>",
-        });
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const res = await requireHostMethod(target.client, "libraryPluginToggle")(name, false);
-        return { data: res, renderText: () => `Enabled plugin ${res.name}` };
-      } finally {
-        target.close();
-      }
-    },
-  });
-
-  registry.register({
-    family: "library",
-    subcommand: "plugin off",
-    summary: "Disable an installed Library plugin bundle without removing it",
-    usage: "ramulus library plugin off <name>",
-    mutating: true,
-    operatorOnly: true,
-    handler: async ({ parsed, args, env }) => {
-      if (isAgentMode(env))
-        throw new CliError({
-          exitCode: EXIT_AUTH,
-          code: "operator_required",
-          message: "Requires local operator mode.",
-        });
-      const name = args[0]?.trim();
-      if (!name)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library plugin off <name>",
-        });
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const res = await requireHostMethod(target.client, "libraryPluginToggle")(name, true);
-        return { data: res, renderText: () => `Disabled plugin ${res.name}` };
-      } finally {
-        target.close();
-      }
-    },
-  });
-
-  registry.register({
-    family: "library",
-    subcommand: "plugin update",
-    summary: "Update an installed Library plugin bundle from its source",
-    usage: "ramulus library plugin update <name>",
-    mutating: true,
-    operatorOnly: true,
-    handler: async ({ parsed, args, env }) => {
-      if (isAgentMode(env))
-        throw new CliError({
-          exitCode: EXIT_AUTH,
-          code: "operator_required",
-          message: "Requires local operator mode.",
-        });
-      const name = args[0]?.trim();
-      if (!name)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library plugin update <name>",
-        });
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const res = await requireHostMethod(target.client, "libraryPluginUpdate")(name);
-        return { data: res, renderText: () => `Updated plugin ${res.name}` };
-      } finally {
-        target.close();
-      }
-    },
-  });
-
-  registry.register({
-    family: "library",
-    subcommand: "plugin rm",
-    summary: "Remove an installed Library plugin bundle and all its managed entries",
-    usage: "ramulus library plugin rm <name>",
-    mutating: true,
-    operatorOnly: true,
-    handler: async ({ parsed, args, env }) => {
-      if (isAgentMode(env))
-        throw new CliError({
-          exitCode: EXIT_AUTH,
-          code: "operator_required",
-          message: "Requires local operator mode.",
-        });
-      const name = args[0]?.trim();
-      if (!name)
-        throw new CliError({
-          exitCode: EXIT_USAGE,
-          code: "missing_argument",
-          message: "Usage: ramulus library plugin rm <name>",
-        });
-      const target = await resolveSingleTarget(parsed, env);
-      try {
-        const res = await requireHostMethod(target.client, "libraryPluginRemove")(name);
-        return { data: res, renderText: () => `Removed plugin ${name} (${res.removedEntries} entries)` };
-      } finally {
-        target.close();
-      }
-    },
-  });
+  const plugin = management(registry, "library");
+  for (const [verb, action, summary] of [
+    ["on", "enable", cliText("Enable a plugin and its previously active items", "启用插件及先前活跃的条目")],
+    ["off", "disable", cliText("Pause a plugin and its managed items", "暂停插件及托管条目")],
+    ["update", "update", cliText("Review or update a plugin from its original source", "复核或从原始来源更新插件")],
+    ["rm", "remove", cliText("Review or remove a plugin and its managed items", "复核或移除插件及托管条目")],
+  ] as const) {
+    const destructive = action === "update" || action === "remove";
+    plugin(
+      `plugin ${verb}`,
+      summary,
+      [...previewFlags, ...(destructive ? switches("replace-local") : [])],
+      async ({ client, args, parsed, dry, value }) => {
+        const name = args.length === 1 ? args[0]?.trim() || invalid("name") : invalid("name");
+        const version = value("if-version");
+        const replaceLocal = flagBool(parsed, "replace-local");
+        if (replaceLocal && (!version || dry)) invalid("if-version");
+        if (dry && version) invalid("dry-run");
+        if (dry || version) {
+          const impact = await requireHostMethod(
+            client,
+            "libraryPluginChange",
+          )({ name, action, version, replaceLocal });
+          return { data: impact };
+        }
+        // Preserve legacy response formats for callers that did not request a review.
+        if (action === "remove") {
+          const res = await requireHostMethod(client, "libraryPluginRemove")(name);
+          return {
+            data: res,
+            renderText: () =>
+              cliText(
+                `Removed plugin ${name} (${res.removedEntries} entries)`,
+                `已移除插件 ${name}（${res.removedEntries} 个条目）`,
+              ),
+          };
+        }
+        const res =
+          action === "update"
+            ? await requireHostMethod(client, "libraryPluginUpdate")(name)
+            : await requireHostMethod(client, "libraryPluginToggle")(name, action === "disable");
+        const verbLabel =
+          action === "update"
+            ? cliText("Updated plugin", "已更新插件")
+            : action === "disable"
+              ? cliText("Disabled plugin", "已停用插件")
+              : cliText("Enabled plugin", "已启用插件");
+        return { data: res, renderText: () => `${verbLabel} ${res.name}` };
+      },
+      {
+        operatorOnly: true,
+        mutating: true,
+        usage: `ramulus library plugin ${verb} <name> [--dry-run | --if-version <version>${destructive ? " [--replace-local]" : ""}]`,
+      },
+    );
+  }
 
   // ── Projects (Workspace-level native sync & export/apply) CLI ──
   registry.register({
@@ -1976,8 +2092,8 @@ export function registerLibraryCommands(registry: CommandRegistry): void {
           message: "Usage: ramulus library project apply <workspaceId> --file <bundle.json>",
         });
       }
-      const raw = JSON.parse(readFileSync(resolve(filePath), "utf8"));
-      const bundle = ProjectExportBundle.parse(raw);
+      if (args.length > 1 || parsed.flags.get("file")?.length !== 1) invalid("--file");
+      const bundle = checked(ProjectExportBundle, readJsonInput(parsed, ["file"]));
       const target = await resolveSingleTarget(parsed, env);
       try {
         const res = await requireHostMethod(target.client, "libraryProjectApply")(wsId, bundle);

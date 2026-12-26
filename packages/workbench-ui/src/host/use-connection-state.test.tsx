@@ -5,9 +5,10 @@ import {
   type HostStore,
   SILENT_RECONNECT_GRACE_MS,
 } from "@ramulus/client";
+import * as releasePolicy from "@ramulus/client/release-policy";
 import { createI18n } from "@ramulus/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient } from "../fixtures/fixture-client.ts";
 import { type WorkbenchPlatform, webPlatform } from "../platform.ts";
 import * as platformIO from "../platform-io.ts";
@@ -90,6 +91,12 @@ function wrapStoreState(
     },
   };
 }
+
+beforeEach(() => {
+  // Mounting the mobile shell must not contact the public policy service in connection tests.
+  const read = vi.spyOn(releasePolicy, "readPolicy").mockRejectedValue(new Error("Policy unavailable"));
+  return () => read.mockRestore();
+});
 
 afterEach(() => {
   cleanup();
@@ -721,6 +728,63 @@ describe("Mobile & Tablet connection guidance UI", () => {
     }
   });
 
+  it("uses the active tablet Host's live Tailscale session even when the WebView reports offline", async () => {
+    const prevW = window.innerWidth;
+    const prevH = window.innerHeight;
+    const client = createFixtureClient({ script: false, latencyMs: 0 });
+    const baseStore = createHostStore(client);
+    const cached = await client.snapshot();
+    const remote: HostSourceSummary = {
+      key: cached.host.id,
+      reference: "host:studio",
+      host: cached.host,
+      name: cached.host.name,
+      local: false,
+      enabled: true,
+      path: "tailscale",
+      observations: [],
+      observedAt: Date.now(),
+      capabilities: ["read"],
+      authorization: null,
+      paths: ["tailscale", "relay"],
+      mode: "auto",
+      lanAccess: "not_granted",
+      connection: "live",
+      error: null,
+      rttMs: 30,
+    };
+    const store = wrapStoreState(baseStore, () => ({
+      host: cached.host,
+      hostSources: [remote],
+      connection: "live",
+    }));
+    try {
+      setViewport(820, 1180);
+      setOnline(false);
+      render(<Workbench store={store} platform={createMobileMockPlatform()} storageKey={null} autoOnboard={false} />);
+      const tag = await waitFor(() => {
+        const tag = document.querySelector<HTMLButtonElement>(".topbar .conn-tag");
+        expect(tag?.dataset.phase).toBe("live");
+        return tag!;
+      });
+      expect(tag.dataset.tip).toContain("Tailscale");
+      fireEvent.click(tag);
+      const pop = await waitFor(() => {
+        const pop = document.querySelector(".pop.conn-pop");
+        expect(pop?.querySelector(".conn-live-path")?.textContent).toContain("Tailscale");
+        return pop!;
+      });
+      expect(pop.querySelector(".conn-pop-guide")).toBeNull();
+      expect(pop.textContent).not.toContain(createI18n("zh-CN").t("conn.guide.offlineBody"));
+      expect(pop.textContent).toContain(createI18n("zh-CN").t("host.detail.lanNotGranted"));
+    } finally {
+      setOnline(true);
+      setViewport(prevW, prevH);
+      baseStore.stop();
+      client.dispose();
+    }
+  });
+
   it("shows calm device_offline state with zero spinner when phone loses network", async () => {
     const prevW = window.innerWidth;
     const prevH = window.innerHeight;
@@ -770,7 +834,7 @@ describe("Mobile & Tablet connection guidance UI", () => {
     }
   });
 
-  it("keeps cached Hub and conversation content available with a stable header connection action offline", async () => {
+  it("keeps live LAN content and the mobile header consistent when the WebView reports offline", async () => {
     const prevW = window.innerWidth;
     const prevH = window.innerHeight;
     const client = createFixtureClient({ script: false, latencyMs: 0 });
@@ -814,8 +878,8 @@ describe("Mobile & Tablet connection guidance UI", () => {
       expect(list?.firstElementChild).toBeTruthy();
 
       await act(async () => setOnline(false));
-      expect(button?.dataset.phase).toBe("device_offline");
-      expect(button?.classList.contains("is-pill")).toBe(false);
+      expect(button?.dataset.phase).toBe("live");
+      expect(button?.querySelector(".mob-host-btn-meta")).toBeNull();
       expect(container.querySelector('[data-act="host-connection"]')).toBe(button);
       expect(container.querySelector(".mob-card-list")).toBe(list);
       expect(container.querySelector(".mob-conn-banner")).toBeNull();
@@ -833,8 +897,8 @@ describe("Mobile & Tablet connection guidance UI", () => {
       });
       await act(async () => setOnline(false));
       expect(container.querySelector(detail)).toBe(control);
-      expect(control?.dataset.phase).toBe("device_offline");
-      expect(title?.textContent).toContain(createI18n("zh-CN").t("conn.deviceOffline"));
+      expect(control?.dataset.phase).toBe("live");
+      expect(title?.textContent).not.toContain(createI18n("zh-CN").t("conn.deviceOffline"));
       expect(container.querySelector(".stage > .conn-tag")).toBeNull();
       expect(container.querySelector(".mob-title-btn")).toBe(title);
       expect(container.querySelector(".mob-title-btn button")).toBeNull();

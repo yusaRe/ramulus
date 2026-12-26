@@ -795,10 +795,12 @@ export function SystemDoctorPage({
             type="button"
             className="btn sm"
             disabled={loading || refreshing || installingId !== null}
+            aria-busy={loading || refreshing}
+            aria-label={loading || refreshing ? t("sys.refreshing") : undefined}
             onClick={() => void loadDoctor(Boolean(report), true)}
           >
             {loading || refreshing ? <span className="spin" aria-hidden="true" /> : <Icon name="reload" cls="xs" />}
-            <span>{loading || refreshing ? t("sys.refreshing") : t("sys.refresh")}</span>
+            <span>{t("sys.refresh")}</span>
           </button>
         </div>
       </div>

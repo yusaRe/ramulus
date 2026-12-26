@@ -8,6 +8,24 @@ import {
   encodeBrowserVideoFrame,
 } from "./browser-stream.ts";
 
+it("borrows only whole single-packet socket messages, preserving fragmented and batched frames", () => {
+  const reader = new BrowserFrameReader();
+  const payload = new Uint8Array([4, 5, 6]);
+  const video = encodeBrowserVideoFrame(payload, 1080, 720, true);
+  const emit = vi.fn();
+  reader.pushMessage(video.buffer, emit);
+  expect(emit.mock.calls[0]?.[0].buffer).toBe(video.buffer);
+  expect(emit).toHaveBeenCalledWith(payload, 1080, 720, { codec: "h264", isKeyframe: true });
+  reader.pushMessage(video.slice(0, 9).buffer, emit);
+  reader.pushMessage(new Uint8Array([...video.slice(9), ...video]).buffer, emit);
+  reader.pushMessage(encodeBrowserFrame(new Uint8Array(), 0, 0).buffer, emit);
+  expect(emit).toHaveBeenCalledTimes(3);
+  expect(emit.mock.calls[1]?.[0]).toEqual(payload);
+  expect(emit.mock.calls[2]?.[0]).toEqual(payload);
+  new DataView(video.buffer).setUint32(0, BROWSER_FRAME_LIMIT + 1);
+  expect(() => reader.pushMessage(video.buffer, emit)).toThrow(RangeError);
+});
+
 it("reassembles independent frames across chunk boundaries and skips heartbeats", () => {
   const first = new Uint8Array([1, 2, 3]);
   const last = new Uint8Array([4, 5]);

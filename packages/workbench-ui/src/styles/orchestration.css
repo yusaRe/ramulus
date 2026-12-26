@@ -1103,11 +1103,8 @@
   gap: 8px;
   margin: 0 10px 8px;
   font-size: var(--text-control);
-  color: var(--secondary);
-  overflow-wrap: anywhere;
-}
-.draft-wt-status[role="alert"] {
   color: var(--status-error);
+  overflow-wrap: anywhere;
 }
 .draft-wt-fields {
   display: grid;

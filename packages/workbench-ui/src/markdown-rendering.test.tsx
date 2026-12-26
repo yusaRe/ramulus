@@ -10,6 +10,7 @@ import { createFixtureClient } from "./fixtures/index.ts";
 import { HostProvider } from "./host.tsx";
 import { I18nProvider } from "./i18n.tsx";
 import {
+  hasClosingFence,
   Markdown,
   parseMarkdown,
   stabilizeStreamingMarkdown,
@@ -36,6 +37,37 @@ afterEach(() => {
 function wrap(ui: React.ReactNode, locale: "zh-CN" | "en" = "zh-CN") {
   return <I18nProvider i18n={createI18n(locale)}>{ui}</I18nProvider>;
 }
+
+describe("long Markdown and streaming completion", () => {
+  it("checks only matching final fence lines across newline styles and trailing blanks", () => {
+    for (const newline of ["\n", "\r", "\r\n"]) {
+      for (const marker of ["````", "~~~"]) {
+        const body = `  ${marker}ts${newline}${`code${newline}`.repeat(1_000)}`;
+        expect(hasClosingFence(`${body}${marker}`)).toBe(true);
+        expect(hasClosingFence(`${body}   ${marker}${marker}\t${newline}   ${newline}`)).toBe(true);
+        expect(hasClosingFence(`${body}    ${marker}`)).toBe(false);
+        expect(hasClosingFence(`${body}${marker.slice(1)}`)).toBe(false);
+        expect(hasClosingFence(`${body}${marker}${newline}more`)).toBe(false);
+        expect(hasClosingFence(`${body}${marker.startsWith("~") ? "```" : "~~~~"}`)).toBe(false);
+        expect(hasClosingFence(marker)).toBe(false);
+      }
+    }
+    expect(hasClosingFence("    indented code")).toBe(true);
+    expect(hasClosingFence("")).toBe(false);
+  });
+
+  it("places attachments once without repeating settled paragraphs after a stream", () => {
+    const text = "First line.\n\nSecond line.\n\n[Preview](result.png)";
+    const view = render(wrap(<Markdown text={text} streaming />));
+    const media = {
+      ids: ["result"],
+      resolve: (href: string) => (href === "result.png" ? "result" : undefined),
+      render: (ids: readonly string[]) => <span key="media">{ids.join(",")}</span>,
+    };
+    view.rerender(wrap(<Markdown text={text} media={media} />));
+    expect(view.container.textContent?.trim().split(/\n+/)).toEqual(["First line.", "Second line.", "result"]);
+  });
+});
 
 describe("CJK-friendly Markdown emphasis, strikethrough & inline math", () => {
   it("renders Chinese bold/italic/strikethrough adjacent to punctuation, inline code, links, and symbols without leaking ** or inverting spans", () => {

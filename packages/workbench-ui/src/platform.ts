@@ -225,6 +225,13 @@ export interface DesktopDiagnosticsExportResult {
 export interface WorkbenchDesktopShellAdapter {
   windows?: import("./windows.ts").DesktopWindows;
   getPreferences(): Promise<DesktopShellPreferences>;
+  inspectPreferences?(shortcut?: string): Promise<{
+    launchAtLogin: boolean | null;
+    quickEntryShortcut: string | null;
+    validatedShortcut: string | null;
+    defaults: DesktopShellPreferences;
+    channelLocked: boolean;
+  }>;
   setPreferences(patch: Partial<DesktopShellPreferences>): Promise<{
     prefs: DesktopShellPreferences;
     shortcutRegistered?: boolean;

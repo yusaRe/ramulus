@@ -10,6 +10,16 @@ export type FileViewMode = "preview" | "split" | "source";
 export interface FileViewState {
   scrollTop: number;
   cursorOffset?: number | undefined;
+  preview?: { version: string; top: number; left: number; section?: { index: number; offset: number } };
+  pdf?: {
+    fingerprint: string;
+    page: number;
+    fraction: number;
+    center: number;
+    zoom: "fit" | "fit-width" | number;
+    rotation: number;
+    layout: "continuous" | "single";
+  };
 }
 
 export interface FileJumpRequest {

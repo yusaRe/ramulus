@@ -1273,6 +1273,17 @@ describe("Wave 5 Host Backend", () => {
           ],
         },
       ];
+      const beforeCount = h.host.repo.agentCount();
+      const preview = await fetch(h.origin + DataPortabilityRoutes.previewChats, {
+        method: "POST",
+        headers: { ...h.operator, "content-type": "application/json" },
+        body: JSON.stringify({ source: "claude", jsonText: JSON.stringify(claudeExport) }),
+      });
+      expect(preview.status).toBe(200);
+      const parsed = await preview.json();
+      expect(parsed).toMatchObject({ conversations: 1, messages: 2 });
+      expect(JSON.stringify(parsed)).not.toContain("Ownership");
+      expect(h.host.repo.agentCount()).toBe(beforeCount);
       const clRes = await fetch(h.origin + DataPortabilityRoutes.importChats, {
         method: "POST",
         headers: { ...h.operator, "content-type": "application/json" },
@@ -1373,6 +1384,69 @@ describe("Wave 5 Host Backend", () => {
       });
       expect(secondRestore.restored).toEqual({ preferencesRestored: false, budgetRestored: false });
       expect(settingsWrites).toHaveBeenCalledTimes(1);
+    });
+
+    it("checks the reviewed destination, keeps later writes and strips prior Hook approvals on overwrite", async () => {
+      const from = await startHarness();
+      const to = await startHarness();
+      const hook = {
+        kind: "hook" as const,
+        event: "before-tool" as const,
+        matcher: "Shell",
+        timeout: 10,
+        name: "test",
+        command: "printf updated",
+      };
+      const skill = { kind: "skill" as const, name: "backup-demo", description: "Demo", text: "incoming" };
+      const now = Date.now();
+      from.host.repo.write(() => {
+        from.host.repo.saveLibraryEntry({ id: "hook-a", createdAt: now, revision: 1, resource: hook, targets: [] });
+        from.host.repo.saveLibraryEntry({ id: "skill-a", createdAt: now, revision: 1, resource: skill, targets: [] });
+      });
+      to.host.repo.write(() => {
+        to.host.repo.saveLibraryEntry({
+          id: "hook-b",
+          createdAt: now,
+          revision: 1,
+          resource: { ...hook, command: "printf old" },
+          targets: [{ workspaceId: null, executor: "codex" }],
+        });
+        to.host.repo.saveLibraryEntry({
+          id: "skill-b",
+          createdAt: now,
+          revision: 1,
+          resource: { ...skill, text: "local" },
+          targets: [],
+        });
+      });
+      const local = to.host.skillStore.syncFromResource({ ...skill, text: "local" }).dirPath;
+      const path = join(local, "SKILL.md");
+      const untouched = join(local, "untouched.md");
+      writeFileSync(untouched, "unrelated user file");
+      const passphrase = "fixture-backup-passphrase";
+      const { archiveBase64 } = await from.host.dataPortability.exportBackup({ passphrase });
+      const body = { archiveBase64, passphrase, mergeMode: "overwrite_settings" as const };
+      const review = await to.host.dataPortability.previewRestore(body);
+      expect(review).toMatchObject({ verified: true, replaced: 2, untargetedHooks: 1, skillDirectories: 1 });
+      expect(JSON.stringify(review)).not.toMatch(/printf|incoming|fixture-backup/);
+      expect(to.host.repo.libraryEntry("hook-b")?.targets).toHaveLength(1);
+      writeFileSync(path, "later");
+      await expect(to.host.dataPortability.restoreReviewed(body, review.version)).rejects.toMatchObject({
+        code: "command_conflict",
+      });
+      expect(readFileSync(path, "utf8")).toBe("later");
+      const current = await to.host.dataPortability.previewRestore(body);
+      const fail = vi.spyOn(to.host.repo, "saveLibraryEntry").mockImplementationOnce(() => {
+        throw new Error("restore failed");
+      });
+      await expect(to.host.dataPortability.restoreReviewed(body, current.version)).rejects.toThrow("restore failed");
+      fail.mockRestore();
+      expect(readFileSync(path, "utf8")).toBe("later");
+      expect(to.host.repo.libraryEntry("hook-b")?.targets).toHaveLength(1);
+      await to.host.dataPortability.restoreReviewed(body, current.version);
+      expect(to.host.repo.libraryEntry("hook-b")?.targets).toEqual([]);
+      expect(readFileSync(path, "utf8")).toContain("incoming");
+      expect(readFileSync(untouched, "utf8")).toBe("unrelated user file");
     });
 
     it("bounds concurrent archive work and releases the slot after a failed restore", async () => {

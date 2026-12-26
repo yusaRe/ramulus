@@ -1,5 +1,6 @@
 // Workspace `@file:line` inline chip HoverCard peek.
 // Isolated from `HoverPeeks.tsx` so `markdown.tsx` can import it with zero circular dependencies.
+
 import type { FileContent } from "@ramulus/core";
 import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { useHostStore } from "../host.tsx";
@@ -8,6 +9,7 @@ import { FileIcon, Icon } from "../icons.tsx";
 import { useHostResource } from "../model/use-host-resource.ts";
 import { ShellContext } from "../shell/context.ts";
 import { HoverCardCopyBtn, type HoverCardRenderContext, HoverCardShell } from "../ui/HoverCard.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { writeClipboardText } from "./actions.tsx";
 import { FILE_RESOURCE_STALE_MS } from "./model/file-preload.ts";
 import { FileActions, workspaceFileSource } from "./rich/FileActions.tsx";
@@ -128,9 +130,8 @@ export const FileChipHoverPeek = memo(function FileChipHoverPeek({
       }
     >
       {resource.loading && !resource.data ? (
-        <div className="hcard-loading" role="status">
-          <span className="spin" />
-          <span>{t("hover.loadingPreview")}</span>
+        <div className="hcard-loading">
+          <SurfacePending variant="lines" labelKey="hover.loadingPreview" />
         </div>
       ) : resource.error && !resource.data ? (
         <div className="hcard-empty">{resource.error}</div>

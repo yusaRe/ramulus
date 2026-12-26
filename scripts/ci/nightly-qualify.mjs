@@ -110,6 +110,18 @@ export function isExpectedAuditOnlyNightlyJobs(jobs) {
   });
 }
 
+// A redundant schedule is neither an audit nor evidence that delivery succeeded.
+function duplicateSchedule(jobs) {
+  const plan = jobs.find((job) => job.name === "Select Nightly scope");
+  const gate = jobs.find((job) => job.name === "Nightly gate");
+  return (
+    plan?.conclusion === "success" &&
+    gate?.conclusion === "success" &&
+    gate.steps?.some((step) => step.name === "Record duplicate Nightly trigger" && step.conclusion === "success") &&
+    jobs.every((job) => job.status === "completed" && (job === plan || job === gate || job.conclusion === "skipped"))
+  );
+}
+
 export function validateFullNightlyJobs(jobs, event) {
   if (!Array.isArray(jobs)) return "full_job_list_incomplete";
   const independentIos =
@@ -265,6 +277,9 @@ export function verifyNightlyAttempt(api, { runId, attempt, branch = "main", now
   }
   const jobError = validateFullNightlyJobs(jobs, run.event);
   if (jobError) {
+    if (run.event === "schedule" && duplicateSchedule(jobs)) {
+      return { eligible: false, sha, reason: "duplicate_schedule", run, jobs };
+    }
     if (run.event === "schedule" && run.conclusion === "success" && isExpectedAuditOnlyNightlyJobs(jobs)) {
       return { eligible: false, sha, reason: "expected_audit_only", run, jobs };
     }
@@ -426,6 +441,7 @@ export function createGhApi(repo, token, execFile = execFileSync) {
       execFile("gh", ["api", `repos/${repo}/${path}`], {
         encoding: "utf8",
         timeout: 20_000,
+        maxBuffer: 16 * 1024 * 1024,
         env: { ...process.env, GH_TOKEN: token },
       }),
     );
@@ -458,7 +474,9 @@ if (import.meta.main) {
       attempt: result.attempt,
     }),
   );
-  if (!result.eligible && !(env.GITHUB_EVENT_NAME === "workflow_run" && result.reason === "expected_audit_only")) {
+  const expectedSkip =
+    env.GITHUB_EVENT_NAME === "workflow_run" && ["expected_audit_only", "duplicate_schedule"].includes(result.reason);
+  if (!result.eligible && !expectedSkip) {
     process.exitCode = 1;
   }
 }

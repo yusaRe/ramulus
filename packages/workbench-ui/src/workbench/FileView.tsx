@@ -109,6 +109,7 @@ import {
 import type { MediaSiblingImage } from "./preview/MediaPreview.tsx";
 import { parseMarkdownDocument, toggleMarkdownTask } from "./preview/markdown-doc.ts";
 import { playbackSource } from "./preview/media-playback.ts";
+import { PreviewFileContext } from "./preview/preview-position.ts";
 import { buildSelectionTargetMenuItems } from "./preview/SelectionHandoffBar.tsx";
 import type { SourceSelection } from "./preview/SourcePreview.tsx";
 import { useVideoTransfer } from "./preview/VideoDownload.tsx";
@@ -457,9 +458,10 @@ export function FileView({
   );
 
   const canResumeMedia = useEffectEvent(() => {
-    if (format?.kind !== "audio" && format?.kind !== "video") return false;
+    // Replacing a PDF's source destroys its document, scroll position and
+    // zoom. Keep it mounted under the same expiry and reconnect rules.
     if (streamRead?.kind === "stream") return (streamRead.expiresAt ?? 0) > Date.now();
-    return streamRead?.kind === "playback" || streamRead?.kind === "binary";
+    return streamRead?.kind === "playback" || streamRead?.kind === "binary" || streamRead?.kind === "range";
   });
   const refreshAfterReconnect = useRef(false);
   useEffect(() => {
@@ -1208,10 +1210,13 @@ export function FileView({
   const handleEditorScrollRatio = useCallback((ratio: number) => {
     previewScrollSyncRef.current?.(ratio);
   }, []);
-  const initialViewState = useMemo(() => getFileViewState(ws, path), [ws, path]);
+  const initialViewState = useMemo(
+    () => (mode === "preview" ? undefined : getFileViewState(ws, path)),
+    [mode, ws, path],
+  );
   const handleSaveViewState = useCallback(
     (state: FileViewState) => {
-      setFileViewState(ws, path, state);
+      setFileViewState(ws, path, { ...getFileViewState(ws, path), ...state });
     },
     [path, ws],
   );
@@ -1889,6 +1894,7 @@ export function FileView({
               format?.kind === "pdf" && read.kind === "stream" ? (
                 <PdfPreview
                   key={attempt}
+                  workspaceFile={{ ws, path }}
                   streamUrl={read.url}
                   streamSize={read.size}
                   readRange={readPdfRange}
@@ -1920,6 +1926,7 @@ export function FileView({
               format?.kind === "pdf" ? (
                 <PdfPreview
                   key={attempt}
+                  workspaceFile={{ ws, path }}
                   streamSize={read.size}
                   readRange={readPdfRange}
                   name={name}
@@ -1931,6 +1938,7 @@ export function FileView({
             ) : format?.kind === "pdf" ? (
               <PdfPreview
                 key={attempt}
+                workspaceFile={{ ws, path }}
                 file={read.content}
                 readRange={readPdfRange}
                 name={name}
@@ -2074,6 +2082,7 @@ function TextSurface({
   const t = useT();
   const activeTextRef = useRef(activeText);
   activeTextRef.current = activeText;
+  const previewFile = useMemo(() => ({ ws, path, version: file.version }), [ws, path, file.version]);
   const supportsSplit = markdown || markup || svg;
 
   // Keep Source and live Preview mounted across mode switches once visited so CodeMirror undo/scroll/folds
@@ -2230,7 +2239,7 @@ function TextSurface({
     ) : null;
 
   return (
-    <>
+    <PreviewFileContext.Provider value={previewFile}>
       {file.truncated ? (
         <div className="preview-notice" role="status">
           {t("file.truncated", { size: formatSize(file.size) })}
@@ -2250,6 +2259,6 @@ function TextSurface({
       ) : (
         editorNode(false)
       )}
-    </>
+    </PreviewFileContext.Provider>
   );
 }

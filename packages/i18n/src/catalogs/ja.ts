@@ -1,7 +1,9 @@
+import { deviceMessages } from "./device-messages.ts";
 // Japanese (ja) catalog. Same keys as zh-CN (typechecked); ICU message syntax.
 import type { zhCN } from "./zh-CN.ts";
 
 export const ja: Record<keyof typeof zhCN, string> = {
+  ...deviceMessages,
   "window.new": "新しいウィンドウ",
   "window.close": "ウィンドウを閉じる",
   "window.reopen": "閉じたウィンドウを再度開く",
@@ -823,6 +825,7 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "agent.restoredWithAncestors": "「{title}」と親 Agent を復元しました",
   "ws.primary": "メインチェックアウト",
   "ws.worktree": "Worktree",
+  "ws.personalSpace": "個人スペース",
   "ws.companionSpace": "相棒スペース",
   "ws.actions": "ワークスペースの操作",
   "ws.newAgentIn": "「{name}」で新規 Agent を作成",
@@ -1729,6 +1732,7 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "composer.mentionBadgeGit": "変更あり",
   "composer.attach.tip": "ファイル、参照、またはコマンドを追加",
   "composer.attach.label": "追加",
+  "composer.attach.tools": "ツールとコマンド",
   "composer.attach.image": "画像を追加…",
   "composer.attach.imageUnsupported": "このエグゼキューターは画像入力に対応していません",
   "composer.attach.missing":
@@ -5649,6 +5653,7 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "graph.inspector.open": "詳細",
   "graph.inspector.close": "詳細を閉じる",
   "graph.inspector.objective": "目的",
+  "graph.inspector.taskDetails": "タスクの詳細",
   "graph.inspector.criteria": "受け入れ基準",
   "graph.inspector.constraints": "制約",
   "graph.inspector.refs": "参照",
@@ -6770,6 +6775,13 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "keys.cheatsheet.emptyContext": "このビューではグローバルショートカットが適用されます。",
   "set.editor": "コードとツール",
   "set.rootSub.editor": "コードエディター、差分ビュー、ターミナル、内蔵ブラウザー",
+  "set.control.section": "CLI とエージェントによる設定へのアクセス",
+  "set.control.allow": "{host} にこのウィンドウの設定変更を許可しますか？",
+  "set.control.review":
+    "このホストは外観と編集の設定を読み取れます。リモート変更はここで確認が必要です。再度開くと許可が失効します。同期設定は変わりません。",
+  "set.control.active": "接続済み · ウィンドウ {id}",
+  "set.control.waiting": "接続待ち",
+  "set.control.off": "アクセス無効",
   "set.sync.section": "デバイス間同期",
   "set.sync.shareBothWays":
     "{host} と設定を双方向に同期しますか？この Host を使う他のクライアントにも変更が反映されます。",
@@ -7462,6 +7474,8 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "host.workspaceCount": "{n} 件のワークスペース",
   "host.detail.open": "{name} の詳細を確認",
   "host.detail.identitySection": "ID とエイリアス",
+  "host.detail.editAlias": "ホストの別名を編集",
+  "host.detail.aliasResetHint": "空欄にするとホストの既定の名前に戻ります。",
   "host.detail.aliasLabel": "ローカルエイリアス",
   "host.detail.aliasPlaceholder": "例: スタジオ Mac、オフィス Linux",
   "host.detail.aliasSaved": "エイリアスを保存しました",
@@ -7478,6 +7492,12 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "host.detail.routeStatusRejected": "拒否済み",
   "host.detail.routeStatusUntested": "未テスト",
   "host.detail.routeMissing": "アドレスなし",
+  "host.detail.lanNotGranted": "未承認",
+  "host.detail.lanOff": "ホストでオフ",
+  "host.detail.lanPair": "ホストで LAN 接続を許可し、新しい招待でこの端末を再ペアリングしてください。",
+  "host.detail.lanRefresh": "ホストで LAN 接続を許可し、すべての経路をテストしてアドレスを更新してください。",
+  "host.detail.lanUnreachable":
+    "両方の端末が同じネットワーク上で相互に通信できることを確認し、経路を再テストしてください。",
   "host.detail.addTailscale":
     "両方のデバイスを同じ Tailnet に接続してください。ホストで Tailscale HTTPS を有効にし、「承認済みデバイス」で権限を確認してから、経路を再テストしてください。",
   "host.detail.allowTailscale": "再ペアリングせずに、このホストの Tailscale HTTPS アドレスをデバイスと共有します。",
@@ -11602,6 +11622,22 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "cloudAccount.directoryFailed": "ディレクトリを更新できませんでした。前回の情報を表示しています。",
   "cloudAccount.hostOnline": "オンライン",
   "cloudAccount.hostOffline": "オフライン",
+  "cloudAccount.setupNeeded": "設定が必要",
+  "cloudAccount.setupOther":
+    "相手のパソコンの「設定 → Ramulus アカウント」でネットワーク間のアクセスを許可し、ここで再確認してください。",
+  "cloudAccount.setupLinux":
+    "Linux ポータブル版では、インストール先で次のコマンドを実行し、Ramulus アカウントを選択します。",
+  "cloudAccount.wakeOther": "相手のパソコンで Ramulus を起動して再確認してください。",
+  "cloudAccount.checkHost": "再確認",
+  "cloudAccount.checkingHost": "確認中…",
+  "cloudAccount.checkNamed": "{name} の接続を確認",
+  "cloudAccount.readyToConnect": "{name} に接続できます。",
+  "cloudAccount.routePending": "設定は完了しました。アカウントに接続情報が反映されるまでしばらくお待ちください。",
+  "cloudAccount.deviceReview":
+    "別のパソコンでご自身が開始したログインだけを、両方のコードが一致することを確認して承認してください。",
+  "cloudAccount.deviceSignIn": "ここでログインして、別のパソコンからのリクエストを確認してください。",
+  "cloudAccount.deviceDenied": "デバイスのログインを拒否しました。",
+  "cloudAccount.deviceRetry": "承認状態を確認できません。再試行中…",
   "cloudAccount.hostConnected": "接続済み",
   "cloudAccount.hostConnect": "接続",
   "cloudAccount.hostConnecting": "接続中…",
@@ -12167,6 +12203,8 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "builtin.skill.ramulus-workspace-ops.desc": "変更確認、ディレクトリ振り分け、Host 管理ターミナル実行",
   "builtin.skill.ramulus-history.title": "履歴検索",
   "builtin.skill.ramulus-history.desc": "許可されたワークスペースの過去会話を読み取り専用で全文検索",
+  "builtin.skill.ramulus-settings.title": "ワークベンチ設定",
+  "builtin.skill.ramulus-settings.desc": "外観、エディター、会話の設定を確認して変更します",
   "builtin.skill.ramulus-library.title": "ライブラリ管理",
   "builtin.skill.ramulus-library.desc": "Skill・Profile・Suite パッケージの検証と入出力",
   "builtin.skill.ramulus-core.title": "コア CLI と参照",
@@ -12668,6 +12706,11 @@ export const ja: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.tierRealtime": "リアルタイム",
   "computer.liveBar.state.idle": "待機中",
   "computer.liveBar.state.connecting": "接続中",
+  "computer.liveBar.sharedControl": "共同操作",
+  "computer.liveBar.yourInput": "操作中",
+  "computer.liveBar.resumeControl": "共同操作を再開",
+  "computer.liveBar.onlyMe": "自分だけで操作",
+  "computer.liveBar.sharedHint": "クリック、スクロール、入力ができます。操作を止めるとエージェントが続行できます。",
   "computer.liveBar.state.sharing": "共有中",
   "computer.liveBar.state.listening": "聞き取り中",
   "computer.liveBar.state.speaking": "発話中",

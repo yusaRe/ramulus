@@ -26,6 +26,7 @@ interface WorkspaceCommands {
 
 interface WorkspaceRowProps {
   ws: Workspace;
+  name: string;
   projectName: string;
   remote: boolean;
   hostName: string | null;
@@ -58,7 +59,7 @@ export function SidebarWorkspaceRow({
   rails,
   ...props
 }: WorkspaceRowProps & { preview: () => SidebarPreview; commands: WorkspaceCommands }) {
-  const triggers = useSidebarPreview(`w:${props.ws.id}`, props.ws.name, preview);
+  const triggers = useSidebarPreview(`w:${props.ws.id}`, props.name, preview);
   const committed = useRef(commands);
   const lastRails = useRef(rails);
   const previous = lastRails.current;
@@ -77,6 +78,7 @@ export function SidebarWorkspaceRow({
 }
 
 const WorkspaceRowView = memo(function WorkspaceRowView({
+  name,
   ws,
   projectName,
   remote,
@@ -134,7 +136,7 @@ const WorkspaceRowView = memo(function WorkspaceRowView({
     <TreeRow
       d={1 + depth}
       rails={rails}
-      title={ws.name}
+      title={name}
       node={`w:${ws.id}`}
       cls={`ws${ws.unavailable ? " unav" : ""}${isFamilyChild ? " is-wt-child" : ""}`}
       expandable={expandable}
@@ -148,7 +150,7 @@ const WorkspaceRowView = memo(function WorkspaceRowView({
       onDragStart={canReorderWs ? (event) => commands.current.startDrag(event) : undefined}
       onDragEnd={clearDrag}
       onMove={canReorderWs ? moveWorkspace : undefined}
-      aria={joinLocalizedClauses([ws.name, projectName, hostName], locale)}
+      aria={joinLocalizedClauses([name, projectName, hostName], locale)}
       onPointerEnter={(event) => {
         if (!(event.target as Element).closest("button, .hov")) onPointerEnter(event);
       }}
@@ -183,8 +185,8 @@ const WorkspaceRowView = memo(function WorkspaceRowView({
             >
               <WorkspaceAvatar workspace={ws} size="sm" />
             </span>
-            <span className="n">{ws.name}</span>
-            {ws.primary && ws.name !== t("ws.primary") ? <span className="tag">{t("ws.primary")}</span> : null}
+            <span className="n">{name}</span>
+            {ws.primary && name !== t("ws.primary") ? <span className="tag">{t("ws.primary")}</span> : null}
             {!ws.worktree && ws.git?.repoSubpath ? <span className="tag mono">{ws.git.repoSubpath}</span> : null}
             {ws.role === "companion" ? <span className="tag">{t("ws.companionSpace")}</span> : null}
           </span>
@@ -193,7 +195,7 @@ const WorkspaceRowView = memo(function WorkspaceRowView({
               <span className="ws-host" title={hostName}>
                 {hostName}
               </span>
-            ) : ws.branch && (!ws.worktree || ws.name !== ws.branch) ? (
+            ) : ws.branch && (!ws.worktree || name !== ws.branch) ? (
               <span className="ws-br">
                 <Icon name="branch" />
                 <span className="br">{ws.branch}</span>
@@ -209,7 +211,7 @@ const WorkspaceRowView = memo(function WorkspaceRowView({
           <button
             type="button"
             className="ibtn"
-            data-tip={t("ws.newAgentIn", { name: ws.name })}
+            data-tip={t("ws.newAgentIn", { name })}
             data-kbd={newAgentKbd}
             aria-label={t("wb.newAgent")}
             onClick={() => api.actions.newAgent(ws.id)}

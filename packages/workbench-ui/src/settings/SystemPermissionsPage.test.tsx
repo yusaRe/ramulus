@@ -55,7 +55,7 @@ function createMockSystemPermissions(initial?: Partial<Record<SystemPermissionId
     },
     {
       id: "automation",
-      status: "check_manually",
+      status: initial?.automation ?? "check_manually",
       canRequest: true,
       canOpenSettings: true,
       detail: null,
@@ -94,7 +94,7 @@ function createMockSystemPermissions(initial?: Partial<Record<SystemPermissionId
     },
   }));
 
-  const request = vi.fn(async (id: SystemPermissionId) => {
+  const request = vi.fn<WorkbenchSystemPermissionsAdapter["request"]>(async (id) => {
     if (id === "camera") {
       setStatus("camera", "granted");
       return { id, action: "request" as const, triggered: true, status: "granted" as const, message: null };
@@ -108,12 +108,16 @@ function createMockSystemPermissions(initial?: Partial<Record<SystemPermissionId
         message: null,
       };
     }
+    if (id === "local_network") {
+      entries = entries.map((e) => (e.id === id ? { ...e, detail: "probe_sent" } : e));
+    }
     if (id === "automation") {
+      entries = entries.map((e) => (e.id === id ? { ...e, status: "granted", detail: "system_events_ok" } : e));
       return {
         id,
         action: "request" as const,
         triggered: true,
-        status: "check_manually" as const,
+        status: "granted" as const,
         message: "system_events_ok",
       };
     }
@@ -239,6 +243,58 @@ describe("Settings › System Permissions (macOS Permissions)", () => {
     }
   });
 
+  it("stops before requesting LAN if the guide closes while System Events is responding", async () => {
+    const sys = createMockSystemPermissions({ camera: "granted", accessibility: "granted" });
+    let respond!: () => void;
+    const response = new Promise<void>((resolve) => {
+      respond = resolve;
+    });
+    sys.request.mockImplementationOnce(async (id) => {
+      await response;
+      sys.setStatus(id, "granted");
+      return { id, action: "request", triggered: true, status: "granted", message: "system_events_ok" };
+    });
+    const app = mountWorkbench({ kind: "desktop", systemPermissions: sys.adapter });
+    try {
+      await waitFor(() => expect(app.store.getState().connection).toBe("live"));
+      const dlg = await openSettingsDialog();
+      const nav = dlg.querySelector<HTMLElement>(".set-nav") ?? dlg;
+      fireEvent.click(within(nav).getByRole("button", { name: "系统权限" }));
+      fireEvent.click(await within(dlg).findByRole("button", { name: "一键配置剩余项 (2)" }));
+      await waitFor(() => expect(sys.request).toHaveBeenCalledWith("automation"));
+      const guide = dlg.querySelector<HTMLElement>(".sysperm-guide-bar")!;
+      fireEvent.click(within(guide).getByRole("button", { name: "关闭" }));
+      respond();
+      await within(dlg).findByRole("button", { name: "一键配置剩余项 (1)" });
+      expect(sys.request.mock.calls).toEqual([["automation"]]);
+    } finally {
+      app.dispose();
+    }
+  });
+
+  it("offers only the LAN request after System Events is granted without altering the five verified grants", async () => {
+    const sys = createMockSystemPermissions({ camera: "granted", accessibility: "granted", automation: "granted" });
+    const app = mountWorkbench({ kind: "desktop", systemPermissions: sys.adapter });
+    try {
+      await waitFor(() => expect(app.store.getState().connection).toBe("live"));
+      const dlg = await openSettingsDialog();
+      const nav = dlg.querySelector<HTMLElement>(".set-nav") ?? dlg;
+      fireEvent.click(within(nav).getByRole("button", { name: "系统权限" }));
+      const setup = await within(dlg).findByRole("button", { name: "一键配置剩余项 (1)" });
+      expect(sys.request).not.toHaveBeenCalled();
+      expect(within(dlg).getByText("全部可检测权限已就绪")).toBeTruthy();
+      fireEvent.click(setup);
+      await waitFor(() => expect(sys.request.mock.calls).toEqual([["local_network"]]));
+      await waitFor(() => expect(dlg.querySelector(".sysperm-guide-bar")).toBeNull());
+      expect(dlg.querySelector(".sysperm-env-cta")).toBeNull();
+      expect(dlg.querySelector('[data-perm-id="local_network"]')?.getAttribute("data-status")).toBe("managed_by_os");
+      expect(sys.testLocalNetwork).not.toHaveBeenCalled();
+      expect(sys.openDragGuide).not.toHaveBeenCalled();
+    } finally {
+      app.dispose();
+    }
+  });
+
   it("renders all 8 macOS permissions, runs one-click guided setup, auto-refreshes on focus, tests Local Network and confirms relaunch", async () => {
     const sys = createMockSystemPermissions();
     const app = mountWorkbench({
@@ -273,11 +329,9 @@ describe("Settings › System Permissions (macOS Permissions)", () => {
         expect(within(panel).getAllByText(label).length).toBeGreaterThanOrEqual(1);
       }
 
-      // Click one-click guided setup for remaining 2 verifiable items (camera -> accessibility)
-      fireEvent.click(within(dlg).getByRole("button", { name: "一键配置剩余项 (2)" }));
-      // Camera auto-grants via direct prompt and advances smoothly to Accessibility (step 2/2),
-      // handing Accessibility off to the native floating drag guide.
-      await waitFor(() => expect(sys.request).toHaveBeenCalledWith("camera"));
+      // Run the request-only steps before handing off to the native drag guide.
+      fireEvent.click(within(dlg).getByRole("button", { name: "一键配置剩余项 (4)" }));
+      await waitFor(() => expect(sys.request.mock.calls).toEqual([["camera"], ["automation"], ["local_network"]]));
       await waitFor(() =>
         expect(sys.openDragGuide).toHaveBeenCalledWith(
           expect.objectContaining({
@@ -286,7 +340,7 @@ describe("Settings › System Permissions (macOS Permissions)", () => {
           }),
         ),
       );
-      await waitFor(() => expect(within(dlg).getByText("一键连续配置 · 第 2 / 2 项")).toBeTruthy());
+      await waitFor(() => expect(within(dlg).getByText("一键连续配置 · 第 4 / 4 项")).toBeTruthy());
 
       // Simulate user granting Accessibility in System Settings and switching focus back to Ramulus
       sys.setStatus("accessibility", "granted");
@@ -298,7 +352,7 @@ describe("Settings › System Permissions (macOS Permissions)", () => {
 
       // Trigger Automation prompt -> inline confirmation appears
       fireEvent.click(within(dlg).getByRole("button", { name: "触发授权弹窗" }));
-      await waitFor(() => expect(sys.request).toHaveBeenCalledWith("automation"));
+      await waitFor(() => expect(sys.request).toHaveBeenCalledTimes(4));
       await waitFor(() =>
         expect(within(dlg).getByText("已通过 System Events 验证；其他目标应用请在系统设置中核对。")).toBeTruthy(),
       );
@@ -495,7 +549,7 @@ describe("Settings › System Permissions (macOS Permissions)", () => {
       await within(dlg).findByRole("heading", { name: "macOS 权限" });
 
       // No competing launcher card or duplicate drag-guide CTA — only the unified readiness CTA
-      await within(dlg).findByRole("button", { name: "一键配置剩余项 (3)" });
+      await within(dlg).findByRole("button", { name: "一键配置剩余项 (5)" });
       expect(within(dlg).queryByRole("button", { name: "打开拖拽引导" })).toBeNull();
 
       // Clicking Authorize directly on Accessibility launches the native floating drag guide with remaining drag queue

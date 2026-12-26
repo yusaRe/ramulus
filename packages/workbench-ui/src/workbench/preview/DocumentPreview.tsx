@@ -63,6 +63,7 @@ import { isSafeLocalFileHref, resolveFileTarget } from "../rich/workspace-href.t
 import { PreviewHeaderControls, usePreviewHeaderMenu, usePreviewHeaderState } from "./header-slot.tsx";
 import type { FrontmatterEntry, TocHeading } from "./markdown-doc.ts";
 import { countDocumentWords } from "./markdown-doc.ts";
+import { type PreviewSection, usePreviewPosition } from "./preview-position.ts";
 import {
   buildSelectionTargetMenuItems,
   type SelectionAnchorRect,
@@ -1172,22 +1173,66 @@ export default function DocumentPreview({
     themeKey,
   ]);
 
-  // Track the active heading while the table of contents is open.
+  const section = useRef<PreviewSection | null>(null);
+  const saved = usePreviewPosition(scrollRef, { section });
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    const body = docRef.current;
+    if (!scroller || !body) return;
+    const restore = (anchor: Pick<PreviewSection, "index" | "offset">) => {
+      const heading = headingNodesRef.current[anchor.index];
+      if (!heading) return;
+      const target = heading.el.offsetTop - anchor.offset;
+      if (Math.abs(scroller.scrollTop - target) > 0.5) scroller.scrollTop = target;
+      section.current = { ...anchor, scrollTop: scroller.scrollTop };
+    };
+    if (saved?.section) restore(saved.section);
+    if (typeof ResizeObserver === "undefined") return;
+    // A narrower column wraps the earlier paragraphs. Only move a settled
+    // reader whose scroll position still belongs to the measured heading.
+    let width = 0;
+    const observer = new ResizeObserver(([entry]) => {
+      const next = entry?.contentRect.width;
+      if (!next || width === next) return;
+      const previous = width;
+      width = next;
+      const anchor = section.current;
+      if (previous && anchor && Math.abs(scroller.scrollTop - anchor.scrollTop) <= 0.5) restore(anchor);
+    });
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, [saved]);
+
+  // With the outline closed, only capture a section after scrolling stops.
   useEffect(() => {
     const scroller = scrollRef.current;
-    if (!scroller || !tocOpen || !safeHtml) return;
+    if (!scroller || !safeHtml) return;
     let rafId: number | null = null;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const useScrollEnd = !tocOpen && "onscrollend" in scroller;
 
     const update = () => {
       rafId = null;
       const nodes = headingNodesRef.current;
       if (nodes.length === 0) return;
-      const threshold = scroller.scrollTop + 64;
-      let current: string | null = nodes[0]?.id ?? null;
-      for (const item of nodes) {
-        if (item.el.offsetTop > threshold) break;
-        current = item.id;
+      const scrollTop = scroller.scrollTop;
+      const threshold = scrollTop + 64;
+      // Headings are in document order. Find the last one above the
+      // reading line without measuring every earlier section on each frame.
+      let start = 0;
+      let end = nodes.length;
+      let headingTop = 0;
+      while (start < end) {
+        const mid = (start + end) >>> 1;
+        const top = nodes[mid]?.el.offsetTop;
+        if (top !== undefined && top <= threshold) {
+          headingTop = top;
+          start = mid + 1;
+        } else end = mid;
       }
+      section.current = start > 0 ? { index: start - 1, offset: headingTop - scrollTop, scrollTop } : null;
+      if (!tocOpen) return;
+      const current = nodes[Math.max(0, start - 1)]?.id ?? null;
       if (current !== activeHeadingRef.current) {
         activeHeadingRef.current = current;
         setActiveHeading(current);
@@ -1195,6 +1240,12 @@ export default function DocumentPreview({
     };
 
     const onScroll = () => {
+      if (!tocOpen && !useScrollEnd) {
+        // Older WebViews may not deliver scrollend.
+        clearTimeout(idle);
+        idle = setTimeout(update, 120);
+        return;
+      }
       if (rafId !== null) return;
       if (typeof requestAnimationFrame === "function") {
         rafId = requestAnimationFrame(update);
@@ -1203,11 +1254,13 @@ export default function DocumentPreview({
       }
     };
 
-    update();
-    scroller.addEventListener("scroll", onScroll, { passive: true });
+    if (tocOpen) update();
+    const event = useScrollEnd ? "scrollend" : "scroll";
+    scroller.addEventListener(event, onScroll, { passive: true });
     return () => {
+      clearTimeout(idle);
       if (rafId !== null && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
-      scroller.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener(event, onScroll);
     };
   }, [tocOpen, safeHtml]);
 

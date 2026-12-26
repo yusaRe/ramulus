@@ -93,6 +93,7 @@ describe("NewAgentDraft", () => {
           </HostProvider>
         </I18nProvider>,
       );
+      fireEvent.click(screen.getByRole("menuitem", { name: i18n.t("composer.attach.tools") }));
       fireEvent.click(screen.getByRole("menuitem", { name: i18n.t("computer.liveEntry.start") }));
       expect(closeMenu).toHaveBeenCalledOnce();
       menu.unmount();

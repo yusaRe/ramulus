@@ -761,6 +761,19 @@ export class SecretVault {
     }
   }
 
+  /** Synchronous outer write. Vault records are replaced, never mutated in place.
+   * Compensate a rejected SQLite publication, including a failed COMMIT. */
+  publishWithSecrets<T>(publish: () => T extends PromiseLike<unknown> ? never : T): T {
+    const before = { ...this.#secrets };
+    try {
+      return this.#repo.write(publish);
+    } catch (error) {
+      this.#secrets = before;
+      this.#persistEncrypted();
+      throw error;
+    }
+  }
+
   create(input: HostCredentialInput): HostCredential {
     rejectClaudeOAuthAsApiKey(input.kind, input);
     const id = newId("cred");

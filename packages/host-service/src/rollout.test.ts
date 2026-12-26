@@ -41,7 +41,14 @@ it("binds the CLI archive and persists the last signed revision across launches"
   try {
     expect(nodeRollout(dir, "")).toBeUndefined();
     const gate = nodeRollout(dir, key)!;
+    const unavailable = new Response("busy", { status: 503, headers: { "retry-after": "0" } });
+    feed.mockResolvedValueOnce(unavailable);
     expect(await gate(candidate)).toBe("offer");
+    expect(unavailable.bodyUsed).toBe(true);
+    expect(feed).toHaveBeenCalledTimes(2);
+    feed.mockResolvedValueOnce(new Response(null, { status: 503, headers: { "retry-after": "60" } }));
+    await expect(gate(candidate)).rejects.toThrow("download");
+    expect(feed).toHaveBeenCalledTimes(3);
     expect(await gate({ ...candidate, sha256: "0".repeat(64) })).toBe("hold");
     revision = 1;
     await expect(nodeRollout(dir, key)!(candidate)).rejects.toThrow(/Stale/);

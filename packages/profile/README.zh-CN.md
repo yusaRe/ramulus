@@ -26,6 +26,8 @@
 
 ## Frontmatter 往返、校验与 `unknown_profile_ref` 警告
 
+导入时调用 `loadValidatedPackageDirectory()`，只使用通过校验的 `pkg`。该函数与 `validatePackageDirectory()` 共用一次目录读取和解析流程。允许省略 `manifest.json`。若存在，清单必须是 JSON 对象，其中声明的摘要须与内容一致。校验失败时返回问题列表和空包。
+
 Agent 按需读取 Skill 正文和参考文件。Skill 正文超过 2,400 个估算 token，或单个参考文件超过 4,000 个估算 token 时，校验器会发出警告。启用的 Profile 和 Suite 正文会直接进入会话指令，各自的建议上限仍为 900 个 token。入口文件的 YAML 前置元数据不计入正文。警告会保留全文，内置包须通过零警告校验。
 
 - **确定性 YAML 子集（`src/frontmatter.ts`）：** `parseFrontmatter`、`parseYaml` 与 `renderFrontmatter` 在不引入外部 YAML 依赖的前提下解析并序列化标量、数组以及嵌套对象数组（例如 `starters: [{ label, prompt }]`）。
@@ -40,7 +42,7 @@ Agent 按需读取 Skill 正文和参考文件。Skill 正文超过 2,400 个估
 
 `resolveBuiltinsDir()` 按顺序定位统一目录：`RAMULUS_BUILTINS_DIR` 环境变量覆盖 → 打包应用的同级/上级资源目录（`Contents/Resources/builtins`）→ 仓库根目录 `builtins/`：
 
-- **`builtins/skills/` 下的 17 个内置 Skill**：14 个通用内置 Skill（`ramulus-browser`、`ramulus-computer`、`ramulus-computer-live`（按可用性提供）、`ramulus-video-studio`、`ramulus-core`、`ramulus-genui`、`ramulus-help`、`ramulus-history`、`ramulus-library`、`ramulus-orchestration`、`ramulus-plans`、`ramulus-spec`、`ramulus-workspace-ops`、`ramulus-worktree`）加上 3 个角色互斥的 Companion Skill（`ramulus-companion-main`、`ramulus-companion-worker`、`ramulus-companion-delegate`）。
+- **`builtins/skills/` 下的 18 个内置 Skill**：15 个通用内置 Skill（`ramulus-browser`、`ramulus-computer`、`ramulus-computer-live`（按可用性提供）、`ramulus-video-studio`、`ramulus-core`、`ramulus-genui`、`ramulus-help`、`ramulus-history`、`ramulus-library`、`ramulus-settings`、`ramulus-orchestration`、`ramulus-plans`、`ramulus-spec`、`ramulus-workspace-ops`、`ramulus-worktree`）加上 3 个角色互斥的 Companion Skill（`ramulus-companion-main`、`ramulus-companion-worker`、`ramulus-companion-delegate`）。
 - **`builtins/profiles/` 下的 5 个独立内置 Profile**：与全部 5 种 `RoleArchetype` 一一对应，覆盖日常知识工作与软件工程：`coordinator`、`researcher`、`builder`、`reviewer`、`writer`。
 - **`builtins/suites/` 下的 7 个通用范式内置 Suite**（以引用优先方式从 5 个独立 Profile 组合每套 3–4 个角色，零套件私有角色副本）：
   - `delivery`：`goal-driven`（`hub-spoke`）、`spec-driven`（`pipeline-dag`，`requiresSkills: [ramulus-spec]`）、`parallel-fanout`（`worktree-fanout`）、`pipeline`（`pipeline-dag`）

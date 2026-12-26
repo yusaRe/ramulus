@@ -33,6 +33,7 @@ import { companionIdOfTabKey, openCompanionViewTab } from "../companion/keys.ts"
 import { useCompanionSummary } from "../companion/use-companion.ts";
 import { useComputerDestStore } from "../destinations/computer/store.ts";
 import { ConnectionTag, openConnectionPopover } from "../host/ConnectionControls.tsx";
+import { useHostLabels } from "../host/display-names.ts";
 import { RemoteStartSurface } from "../host/RemoteStartSurface.tsx";
 import {
   buildConnectionGuidance,
@@ -112,6 +113,7 @@ import {
   workspaceMenuItems,
 } from "../workbench/actions.tsx";
 import { answerRequest } from "../workbench/answer.ts";
+import { MobileHostLabel } from "../workbench/HostChip.tsx";
 import { openWorkspaceIdentityDialog } from "../workbench/IdentityPickerDialog.tsx";
 import { agentKey, keyArg, keyType, termKey } from "../workbench/keys.ts";
 import { useAgentLabel } from "../workbench/labels.ts";
@@ -163,11 +165,6 @@ interface FleetSummary {
   unauthorized: number;
 }
 
-function hostDisplayName(source: HostSourceSummary): string {
-  const alias = (source as HostSourceSummary & { alias?: string | null }).alias?.trim();
-  return alias || source.name?.trim() || source.key;
-}
-
 function resolveFleetSummary(
   conn: ReturnType<typeof useConnectionOverview> & { fleetSummary?: FleetSummary },
   sources: readonly HostSourceSummary[] | undefined,
@@ -198,43 +195,23 @@ function rtabOf(dest: DestDef, stored: string | undefined): string {
   return tabs.find((x) => x.id === stored)?.id ?? tabs[0]?.id ?? "";
 }
 
-function MobileRemoteHostChip({
-  source,
-  connection,
-  interactive = true,
-}: {
-  source: HostSourceSummary;
-  connection: ConnectionStatus;
-  interactive?: boolean;
-}) {
+// A retry must sit beside the Workspace or Agent button, never inside its tap target.
+function MobileHostRetry({ source, name }: { source: HostSourceSummary; name: string }) {
   const api = useShell();
   const t = useT();
-  const status = !source.enabled ? "offline" : connection;
-  const offline = status !== "live";
-  if (interactive && offline && api.host.directory && !isQuietReconnect(source)) {
-    return (
-      <button
-        type="button"
-        className="host-chip is-compact is-interactive"
-        data-conn={status}
-        aria-label={`${hostDisplayName(source)} · ${t("common.retry")}`}
-        onClick={(ev) => {
-          ev.stopPropagation();
-          triggerHaptic(api.platform, api.ui, "selection");
-          void api.host.directory?.recheck(source.key, { reason: "manual" }).catch(() => {});
-        }}
-      >
-        <span className="host-chip-dot" data-conn={status} aria-hidden="true" />
-        <span className="host-chip-name ell">{hostDisplayName(source)}</span>
-        <Icon name="reload" cls="xs" />
-      </button>
-    );
-  }
+  if (!api.host.directory || isQuietReconnect(source)) return null;
   return (
-    <span className="host-chip is-compact" data-conn={status}>
-      <span className="host-chip-dot" data-conn={status} aria-hidden="true" />
-      <span className="host-chip-name ell">{hostDisplayName(source)}</span>
-    </span>
+    <button
+      type="button"
+      className="ibtn mob-host-retry"
+      aria-label={`${name} · ${t("common.retry")}`}
+      onClick={() => {
+        triggerHaptic(api.platform, api.ui, "selection");
+        void api.host.directory?.recheck(source.key, { reason: "manual" }).catch(() => {});
+      }}
+    >
+      <Icon name="reload" cls="sm" />
+    </button>
   );
 }
 
@@ -266,6 +243,7 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
   const projects = useHostTree((s) => s.projects);
   const workspaces = useHostTree((s) => s.workspaces);
   const agents = useStableAgents();
+  const labels = useHostLabels();
   const hostSources = useHostTree((s) => s.hostSources);
   const connection = useHostTree((s) => s.connection);
   const mobileScopeAll = useUi((s) => s.mobileScopeAll);
@@ -366,7 +344,7 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                 }}
               >
                 <span className="mob-host-pill-dot" data-conn={status} aria-hidden="true" />
-                <span className="ell">{hostDisplayName(src)}</span>
+                <span className="ell">{labels.name(src)}</span>
               </button>
             );
           })}
@@ -426,6 +404,9 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
             );
             const list = orderWorkspacesAsFamilies(projectWorkspaces);
             if (!list.length && (p.personal || effectiveHostFilter !== "__all__")) return null;
+            const personalName = p.personal
+              ? labels.personal(p, api.host.directory?.sourceForProject(p.id))
+              : undefined;
             const gh = p.personal
               ? null
               : (members.map((mp) => resolveProjectGitHub(mp, workspaces)).find(Boolean) ?? null);
@@ -437,7 +418,7 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
               0,
             );
             return (
-              <section className="mob-scope-proj" key={p.id} aria-label={p.name}>
+              <section className="mob-scope-proj" key={p.id} aria-label={personalName ?? p.name}>
                 <div className="mob-scope-proj-h">
                   <button
                     type="button"
@@ -449,7 +430,7 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                     }}
                   >
                     <ProjectAvatar project={p} workspaces={workspaces} size="sm" />
-                    <b className="ell">{p.name}</b>
+                    <b className="ell">{personalName ?? p.name}</b>
                     {gh ? <span className="mob-scope-gh mono ell">{`${gh.owner}/${gh.repo}`}</span> : null}
                   </button>
                   <div className="mob-scope-proj-acts">
@@ -490,10 +471,15 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                     {list.map(({ ws: w, isFamilyChild, depth, parentBranch }) => {
                       const selected = (isTargetMode || !mobileScopeAll) && w.id === activeWs?.id;
                       const src = api.host.directory?.sourceForWorkspace(w.id);
-                      const wsConn = api.host.connectionForWorkspace?.(w.id) ?? src?.connection ?? connection;
+                      const wsConn =
+                        src && !src.enabled
+                          ? "offline"
+                          : (api.host.connectionForWorkspace?.(w.id) ?? src?.connection ?? connection);
                       const stats = agentCountByWs.get(w.id);
                       const isRemoteWs = Boolean(src && !src.local);
-                      const showRowHostChip = Boolean(isRemoteWs && src && hasMultipleHosts);
+                      const showRowHost = Boolean(
+                        isRemoteWs && src && hasMultipleHosts && (!personalName || wsConn !== "live"),
+                      );
                       const clampedDepth = Math.min(2, depth);
                       const sub =
                         depth >= 2 && parentBranch && !w.unavailable
@@ -524,15 +510,15 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                             <WorkspaceAvatar workspace={w} size="lg" worktreeBadge />
                             <span className="mob-scope-ws-copy">
                               <span className="mob-scope-ws-top">
-                                <b className="ell">{w.name}</b>
+                                <b className="ell">{labels.workspace(w)}</b>
                                 {w.worktree && depth < 2 ? <span className="tag">{t("ws.worktree")}</span> : null}
                                 {w.git?.repoSubpath ? <span className="tag mono">{w.git.repoSubpath}</span> : null}
                                 {w.unavailable ? <span className="tag err">{t("ws.unavailableTag")}</span> : null}
                               </span>
-                              {showRowHostChip || sub ? (
+                              {showRowHost || sub ? (
                                 <span className="mob-scope-ws-sub">
-                                  {showRowHostChip && src ? (
-                                    <MobileRemoteHostChip source={src} connection={wsConn} />
+                                  {showRowHost && src ? (
+                                    <MobileHostLabel name={labels.name(src)} status={wsConn} />
                                   ) : null}
                                   {sub ? <small className="ell mono">{sub}</small> : null}
                                 </span>
@@ -545,6 +531,9 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                             ) : null}
                             {selected ? <Icon name="check" cls="sm ck" /> : null}
                           </button>
+                          {showRowHost && src && wsConn !== "live" ? (
+                            <MobileHostRetry source={src} name={labels.name(src)} />
+                          ) : null}
                           {w.worktree && !w.primary ? (
                             <button
                               type="button"
@@ -580,7 +569,7 @@ function MobileScopeSheet({ close, mode = "scope" }: { close: () => void; mode?:
                           <button
                             type="button"
                             className="mob-scope-ws-more"
-                            aria-label={`${w.name} · ${t("ws.actions")}`}
+                            aria-label={`${labels.workspace(w)} · ${t("ws.actions")}`}
                             aria-haspopup="menu"
                             onClick={(ev) => {
                               triggerHaptic(api.platform, api.ui, "selection");
@@ -696,8 +685,9 @@ function openMobileScopeSheet(api: ShellApi, anchor: HTMLElement, mode: "scope" 
   });
 }
 
-const InboxCompanions = deferredSurface(() =>
-  import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+const InboxCompanions = deferredSurface(
+  () => import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+  <SurfacePending variant="list" />,
 );
 const EmptyCompanionInbox = deferredSurface(() =>
   import("../companion/CompanionCreateWizard.tsx").then((m) => ({ default: m.CompanionEmptySanctuary })),
@@ -741,7 +731,7 @@ function CompanionInbox({ visible, peeking }: { visible: boolean; peeking: boole
         ) : count > 0 ? (
           <InboxCompanions inbox />
         ) : conn.isDegraded ? (
-          <MobileConnectionBanner hasLocalView={false} pending={<SurfacePending />} />
+          <MobileConnectionBanner hasLocalView={false} pending={<SurfacePending variant="list" />} />
         ) : (
           <EmptyCompanionInbox inbox />
         )}
@@ -875,20 +865,26 @@ function MobileHubTopBar({
   const openScopePicker = (anchor: HTMLElement) => openMobileScopeSheet(api, anchor, "scope");
   const openCreateTargetPicker = (anchor: HTMLElement) => openMobileScopeSheet(api, anchor, "target");
 
+  const labels = useHostLabels();
+  const activeName =
+    labels.personal(activeProj, activeWs && api.host.directory?.sourceForWorkspace(activeWs.id)) ?? activeProj?.name;
+  const createName =
+    labels.personal(createProj, createWs && api.host.directory?.sourceForWorkspace(createWs.id)) ?? createProj?.name;
+  const activeWorkspaceName = activeWs && labels.workspace(activeWs);
+  const createWorkspaceName = createWs && labels.workspace(createWs);
   const scopeLabel = mobileScopeAll
     ? t("mobile.allWorkspaces")
-    : activeProj && activeWs && !sameCrumbName(activeProj.name, activeWs.name)
-      ? `${activeProj.name} · ${activeWs.name}`
-      : (activeWs?.name ?? t("mobile.allWorkspaces"));
+    : activeName && activeWorkspaceName && !sameCrumbName(activeName, activeWorkspaceName)
+      ? `${activeName} · ${activeWorkspaceName}`
+      : (activeWorkspaceName ?? t("mobile.allWorkspaces"));
   const createBaseName =
-    createProj && createWs && !sameCrumbName(createProj.name, createWs.name)
-      ? `${createProj.name} · ${createWs.name}`
-      : (createWs?.name ?? t("mobile.tab.create"));
+    createName && createWorkspaceName && !sameCrumbName(createName, createWorkspaceName)
+      ? `${createName} · ${createWorkspaceName}`
+      : (createWorkspaceName ?? t("mobile.tab.create"));
   const createTargetLabel =
     createWs?.branch && !sameCrumbName(createWs.name, createWs.branch)
       ? `${createBaseName} · ${createWs.branch}`
       : createBaseName;
-  const showHostPill = fleet.total >= 2;
   const floatingHub = floating ?? mobileTopBarFloats("hub", mobileTab, null, false);
   if (mobileTab === "create" && submission?.sending && submission.command.type === "agent.create") {
     const { text, executor, workspaceId } = submission.command;
@@ -1016,7 +1012,7 @@ function MobileHubTopBar({
           </button>
         )}
         {mobileTab !== "more" && !needsHost ? (
-          <MobileHostButton conn={conn} dotTone={dotTone} fleet={showHostPill ? fleet : undefined} />
+          <MobileHostButton conn={conn} dotTone={dotTone} fleet={fleet.total >= 2 ? fleet : undefined} />
         ) : null}
         {mobileTab !== "companion" && !cloudDisabled ? (
           <button
@@ -1065,7 +1061,7 @@ function MobileHostButton({
   return (
     <button
       type="button"
-      className={fleet ? "mob-host-btn is-pill" : "mob-ibtn mob-host-btn"}
+      className={fleet ? "mob-host-btn is-fleet" : "mob-ibtn mob-host-btn"}
       data-act="host-connection"
       data-conn={conn.dotState}
       data-phase={conn.phase}
@@ -1287,19 +1283,30 @@ function MobileDetailTitle({
   const t = useT();
   const info = tabs.useInfo(tabKey);
   const title = tabKey ? info.title : t("shell.emptyPane");
-  const wsId = useHostTree((s) => tabs.wsOf?.(tabKey, s, api.ui.getState())) ?? api.ui.getState().ws;
+  const labels = useHostLabels();
+  const draftWs = useUi((s) => (tabKey.startsWith("new:") ? s.comp[tabKey]?.workspaceId : undefined));
+  const wsId = useHostTree((s) => draftWs ?? tabs.wsOf?.(tabKey, s, api.ui.getState())) ?? api.ui.getState().ws;
   const ws = useHostTree((s) => s.workspaces.find((w) => w.id === wsId));
-  const wsConn = useHostTree((s) => (wsId ? (api.host.connectionForWorkspace?.(wsId) ?? s.connection) : s.connection));
+  const projectId = tabKey.startsWith("project:") ? tabKey.slice(8) : null;
+  const tabProject = useHostTree((s) => (projectId ? s.projects.find((p) => p.id === projectId) : undefined));
   const hostSourceCount = useHostTree((s) => s.hostSources?.length ?? 0);
   const wsSource = useHostTree((s) => {
     void s.hostSources;
+    if (projectId) return api.host.directory?.sourceForProject(projectId);
     return wsId ? api.host.directory?.sourceForWorkspace(wsId) : undefined;
   });
+  const wsConn = useHostTree((s) =>
+    projectId
+      ? (wsSource?.connection ?? s.connection)
+      : wsId
+        ? (api.host.connectionForWorkspace?.(wsId) ?? s.connection)
+        : s.connection,
+  );
   const tabCount = useUi((s) => {
     const g = s.groups[api.scope(s, dest.id)] ?? api.group(s, dest.id);
     return panes(g.root).reduce((sum, p) => sum + p.tabs.length, 0);
   });
-  const isProjectTab = tabKey.startsWith("project:");
+  const isProjectTab = Boolean(projectId);
   const isCompanionDest = dest.id === "companion";
   const tabCompanionId = isCompanionDest ? companionIdOfTabKey(tabKey) : null;
   const tabCompanion = useHostTree((s) => {
@@ -1312,13 +1319,15 @@ function MobileDetailTitle({
   const sub = isCompanionDest
     ? [tabCompanion?.name, tabCount > 1 ? t("mobile.openTabsHint", { n: tabCount }) : null].filter(Boolean).join(" · ")
     : [
-        isProjectTab ? null : ws?.name,
+        isProjectTab || !ws ? null : labels.workspace(ws),
         showSubBranch ? ws?.branch : null,
         tabCount > 1 ? t("mobile.openTabsHint", { n: tabCount }) : null,
       ]
         .filter(Boolean)
         .join(" · ");
-  const showDetailHostChip = Boolean(!isCompanionDest && wsSource && !wsSource.local && hostSourceCount >= 2);
+  const showDetailHost = Boolean(
+    !isCompanionDest && wsSource && !wsSource.local && hostSourceCount >= 2 && !labels.personal(tabProject, wsSource),
+  );
   const titleBtnRef = useRef<HTMLButtonElement>(null);
   const openTitleMenu = useCallback(
     (anchor: HTMLElement, point?: { x: number; y: number }) => {
@@ -1385,16 +1394,16 @@ function MobileDetailTitle({
       {tabKey && (info.mark ?? (info.icon ? <Icon name={info.icon} cls="xs" /> : null))}
       <span className="mob-title-copy">
         <b className="ell">{title}</b>
-        {showDetailHostChip || sub || connectionLabel ? (
+        {showDetailHost || sub || connectionLabel ? (
           <span className="mob-title-subrow">
-            {showDetailHostChip && wsSource && !connectionLabel ? (
-              <MobileRemoteHostChip source={wsSource} connection={wsConn} interactive={false} />
+            {showDetailHost && wsSource && !connectionLabel ? (
+              <MobileHostLabel name={labels.name(wsSource)} status={wsSource.enabled ? wsConn : "offline"} />
             ) : null}
             {connectionLabel || sub ? <small className="ell">{connectionLabel || sub}</small> : null}
           </span>
         ) : null}
       </span>
-      {connectionLabel === undefined && !showDetailHostChip && wsConn !== "live" ? (
+      {connectionLabel === undefined && !showDetailHost && wsConn !== "live" ? (
         <span className="mob-title-conn-dot" data-conn={wsConn} aria-hidden="true" />
       ) : null}
       <Icon name="down" cls="sm" />
@@ -2287,7 +2296,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
   wsConn,
   subAgents,
   ownedSessions,
-  hostSourceCount,
+  hostName,
   label,
 }: {
   agent: Agent;
@@ -2298,7 +2307,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
   wsConn: ConnectionStatus;
   subAgents: readonly Agent[];
   ownedSessions?: readonly RuntimeSessionView[] | undefined;
-  hostSourceCount: number;
+  hostName: string | null;
   label: ReturnType<typeof useAgentLabel>;
 }) {
   const api = useShell();
@@ -2309,7 +2318,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
   const [subsOpen, setSubsOpen] = useState(hasRunningSub);
   const currentSub = useUi((state) => (subAgents.length ? activeGroupKey(api.group(state, "workbench")) : null));
   const subAgentCount = subAgents.length;
-  const showCardHostChip = Boolean(wsSource && !wsSource.local && hostSourceCount >= 2);
+  const hostStatus = wsSource?.enabled ? wsConn : "offline";
   const displayAgent = agentForList(agent);
   const statusCls = agent.attention ? "att" : agent.state === "running" ? "run" : agent.state === "failed" ? "err" : "";
 
@@ -2379,7 +2388,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
         onPointerDown={(e) => {
           if (
             (e.target as Element | null)?.closest(
-              ".mob-agent-acts, .mob-agent-more, .mob-quick-approval, .mob-subagents-toggle, .mob-subagents-list",
+              ".mob-host-retry, .mob-agent-acts, .mob-agent-more, .mob-quick-approval, .mob-subagents-toggle, .mob-subagents-list",
             )
           ) {
             return;
@@ -2427,11 +2436,6 @@ const MobileAgentCard = memo(function MobileAgentCard({
               </span>
               <span className="mob-agent-meta">
                 <span className={`mob-pill ${statusCls}`}>{label.state(displayAgent)}</span>
-                {subAgentCount > 0 ? (
-                  <span className={`mob-pill${hasRunningSub ? " run" : ""}`}>
-                    {t("mobile.subAgents", { n: subAgentCount })}
-                  </span>
-                ) : null}
                 {ownedSessions && ownedSessions.length > 0
                   ? (() => {
                       const sum = summarizeOwnedSessions(ownedSessions);
@@ -2460,7 +2464,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
                       );
                     })()
                   : null}
-                {showCardHostChip && wsSource ? <MobileRemoteHostChip source={wsSource} connection={wsConn} /> : null}
+                {hostName ? <MobileHostLabel name={hostName} status={hostStatus} /> : null}
                 {wsName ? (
                   <span className="mob-ws-cap ell">
                     {ws ? <WorkspaceAvatar workspace={ws} size="xs" /> : null}
@@ -2473,6 +2477,7 @@ const MobileAgentCard = memo(function MobileAgentCard({
               </span>
             </span>
           </button>
+          {hostName && wsSource && hostStatus !== "live" ? <MobileHostRetry source={wsSource} name={hostName} /> : null}
         </div>
 
         {agent.attention === "approval" && !agent.archived ? (
@@ -2732,6 +2737,9 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
   const projById = useMemo(() => new Map(projects.map((p) => [p.id, p])), [projects]);
   const activeWs = activeWsId ? wsById.get(activeWsId) : undefined;
   const activeProj = activeWs ? projById.get(activeWs.projectId) : undefined;
+  const labels = useHostLabels();
+  const projectName =
+    labels.personal(activeProj, activeWs && api.host.directory?.sourceForWorkspace(activeWs.id)) ?? activeProj?.name;
 
   const hubSessions = useMemo<RuntimeSessionView[]>(() => {
     if (mobileScopeAll || !activeWsId) {
@@ -3072,7 +3080,7 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                   <button
                     type="button"
                     className="mob-ws-ctx-av"
-                    aria-label={`${activeWs.name} · ${t("avatar.customize")}`}
+                    aria-label={`${labels.workspace(activeWs)} · ${t("avatar.customize")}`}
                     onClick={() => {
                       triggerHaptic(api.platform, api.ui, "selection");
                       openWorkspaceIdentityDialog(api, activeWs);
@@ -3082,7 +3090,7 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                   </button>
                   <div className="mob-ws-ctx-copy">
                     <div className="mob-ws-ctx-top">
-                      <b className="ell">{activeWs.name}</b>
+                      <b className="ell">{labels.workspace(activeWs)}</b>
                       {activeWs.worktree ? <span className="tag">{t("ws.worktree")}</span> : null}
                       {activeWs.primary && !sameCrumbName(activeWs.name, t("ws.primary")) ? (
                         <span className="tag">{t("ws.primary")}</span>
@@ -3099,7 +3107,7 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                         <button
                           type="button"
                           className="mob-ws-ctx-proj ell"
-                          aria-label={`${activeProj.name} · ${t("mob.manageProject")}`}
+                          aria-label={`${projectName} · ${t("mob.manageProject")}`}
                           onClick={() => {
                             triggerHaptic(api.platform, api.ui, "selection");
                             api.openTab(`project:${activeProj.id}`, { dest: "workbench" });
@@ -3108,7 +3116,7 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                           <span className={activeWs.git?.github ? "mono ell" : "ell"}>
                             {activeWs.git?.github
                               ? `${activeWs.git.github.owner}/${activeWs.git.github.repo}`
-                              : activeProj.name}
+                              : projectName}
                           </span>
                           <Icon name="chev" cls="xs" />
                         </button>
@@ -3163,7 +3171,12 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                       }}
                     >
                       <WorkspaceAvatar workspace={w} size="xs" />
-                      <span className="ell">{w.name}</span>
+                      <span className="ell">
+                        {w.role === "home"
+                          ? (labels.personal(projById.get(w.projectId), api.host.directory?.sourceForWorkspace(w.id)) ??
+                            labels.workspace(w))
+                          : w.name}
+                      </span>
                       {w.worktree ? <Icon name="branch" cls="xs" /> : null}
                       {attentionWsIds.has(w.id) ? <span className="mob-ws-chip-dot" aria-hidden="true" /> : null}
                     </button>
@@ -3290,11 +3303,15 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                           s.agentId &&
                           (s.agentId === agent.id || unscopeIdentifier(s.agentId) === unscopeIdentifier(agent.id)),
                       );
-                      const wsName = ws
-                        ? mobileScopeAll && proj && !sameCrumbName(proj.name, ws.name)
-                          ? `${proj.name} · ${ws.name}`
-                          : ws.name
-                        : null;
+                      const personalName = labels.personal(proj, wsSource);
+                      const hostName =
+                        wsSource && !wsSource.local && hostSourceCount >= 2 ? labels.name(wsSource) : null;
+                      const projectLabel = personalName && hostName ? null : (personalName ?? proj?.name);
+                      const workspaceName = ws && labels.workspace(ws);
+                      const wsName =
+                        mobileScopeAll && workspaceName && projectLabel && !sameCrumbName(projectLabel, workspaceName)
+                          ? `${projectLabel} · ${workspaceName}`
+                          : (workspaceName ?? null);
                       const wsBranch = ws?.branch && !sameCrumbName(ws.name, ws.branch) ? ws.branch : null;
 
                       return (
@@ -3308,7 +3325,7 @@ function MobileWorkbenchHub({ peeking = false }: { peeking?: boolean }) {
                           wsConn={wsConn}
                           subAgents={subAgents}
                           ownedSessions={agentOwnedSessions}
-                          hostSourceCount={hostSourceCount}
+                          hostName={hostName}
                           label={label}
                         />
                       );
@@ -3403,7 +3420,8 @@ function MobileMoreHub({ peeking = false }: { peeking?: boolean }) {
             : "att";
 
   const primarySource = conn.activeSource ?? conn.displaySource ?? hostSources?.[0];
-  const primaryName = primarySource ? hostDisplayName(primarySource) : conn.displayName;
+  const labels = useHostLabels();
+  const primaryName = primarySource ? labels.name(primarySource) : conn.displayName;
   const hostTitle =
     conn.phase === "no_host"
       ? t("mobile.hostNotConnected")

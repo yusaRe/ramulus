@@ -17,9 +17,11 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useSyncExternalStore,
 } from "react";
+import { projectDeviceStore, usesDeviceLibrary } from "./device-management/projection.ts";
 import { formatUserError } from "./errors.ts";
 import { useTabHidden } from "./shell/context.ts";
 import { useStreamHidden } from "./workbench/use-now.ts";
@@ -32,7 +34,15 @@ if (!g[HOST_CTX_KEY]) {
 export const HostContext: Context<HostStore | null> = g[HOST_CTX_KEY];
 
 export function HostProvider({ store, children }: { store: HostStore; children: ReactNode }) {
-  return <HostContext.Provider value={store}>{children}</HostContext.Provider>;
+  // Only a directory can change its source list. A single Host has a fixed client identity.
+  const watchSources = store.directory && !store.client?.deviceGrant;
+  const remote = useSyncExternalStore(
+    watchSources ? (store.subscribeTree ?? store.subscribe) : noopSubscribe,
+    () => usesDeviceLibrary(store),
+    () => usesDeviceLibrary(store),
+  );
+  const projection = useMemo(() => (remote ? projectDeviceStore(store) : store), [store, remote]);
+  return <HostContext.Provider value={projection}>{children}</HostContext.Provider>;
 }
 
 export function useOptionalHostStore(): HostStore | null {

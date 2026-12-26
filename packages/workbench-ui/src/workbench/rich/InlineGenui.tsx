@@ -2888,7 +2888,7 @@ export const InlineGenui = memo(function InlineGenui({
     <div className="genui-skel-head">
       <span className="genui-skel-dot" aria-hidden="true" />
       <span className="genui-skel-title">{title}</span>
-      <span className="genui-skel-status">{streamStatus}</span>
+      <span className={streaming && streamBytes > 0 ? "genui-skel-status" : "sr-only"}>{streamStatus}</span>
     </div>
   );
 

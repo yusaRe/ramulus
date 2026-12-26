@@ -28,17 +28,13 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { assignmentCompanion } from "../companion/companion-ref.ts";
 import { formatUserError } from "../errors.ts";
-import {
-  connectionIssue,
-  isQuietReconnect,
-  sourceDisplayName,
-  useConnectionOverview,
-} from "../host/use-connection-state.ts";
+import { useHostLabels } from "../host/display-names.ts";
+import { connectionIssue, isQuietReconnect, useConnectionOverview } from "../host/use-connection-state.ts";
 import { useLocalHostControl } from "../host/use-local-host.ts";
-import { runCommand, useHostTree, useVisibleHostTree } from "../host.tsx";
+import { runCommand, useHostTree } from "../host.tsx";
 import { useLocale, useT } from "../i18n.tsx";
 import { Icon, Kbd } from "../icons.tsx";
-import { createStableAgentSelector } from "../model/agent-projection.ts";
+import { useVisibleStableAgents } from "../model/agent-projection.ts";
 import { agentMatchesNativeSession } from "../model/native-sessions.ts";
 import {
   type AgentIndex,
@@ -137,11 +133,6 @@ import { prefersReducedMotion } from "./use-smooth-stream.ts";
 
 const SIDEBAR_DRAG_TYPE = "application/x-ramulus-sidebar-item";
 
-function useSidebarAgents(): readonly Agent[] {
-  const select = useMemo(createStableAgentSelector, []);
-  return useVisibleHostTree(select);
-}
-
 function WaitingForProjects() {
   const connection = useConnectionOverview();
   const showSkeleton = useDelayedPending(connection.isBusy, 150);
@@ -205,7 +196,7 @@ function pointerDropSide(e: DragEvent<HTMLElement>): DropSide {
   return e.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
-function matchesLocation(ws: Workspace, project: Project, text: string) {
+function matchesLocation(ws: Workspace, project: Project, text: string, displayNames?: string) {
   const query = text.toLowerCase();
   if (query.startsWith("ramulus://")) {
     const uri = parseRamulusUri(text);
@@ -219,11 +210,18 @@ function matchesLocation(ws: Workspace, project: Project, text: string) {
     ws.name.toLowerCase().includes(query) ||
     unscopeIdentifier(ws.id).toLowerCase().includes(query) ||
     project.name.toLowerCase().includes(query) ||
+    displayNames?.toLowerCase().includes(query) ||
     unscopeIdentifier(project.id).toLowerCase().includes(query)
   );
 }
 
-function matchesWorkbenchQuery(agent: Agent, ws: Workspace, project: Project, text: string): boolean {
+function matchesWorkbenchQuery(
+  agent: Agent,
+  ws: Workspace,
+  project: Project,
+  text: string,
+  displayNames?: string,
+): boolean {
   if (!text) return true;
   const query = text.toLowerCase();
   if (
@@ -234,7 +232,7 @@ function matchesWorkbenchQuery(agent: Agent, ws: Workspace, project: Project, te
     (agent.nativeSubagent?.nativeId?.toLowerCase().includes(query) ?? false) ||
     (agent.nativeSubagent?.role?.toLowerCase().includes(query) ?? false) ||
     (agent.nativeSessions ?? []).some((s) => s.nativeId.toLowerCase().includes(query)) ||
-    matchesLocation(ws, project, text)
+    matchesLocation(ws, project, text, displayNames)
   ) {
     return true;
   }
@@ -260,10 +258,24 @@ function matchesWorkbenchQuery(agent: Agent, ws: Workspace, project: Project, te
   return sess?.kind === "native" && agentMatchesNativeSession(agent, ws.hostId, sess);
 }
 
+// Keep the stored project/workspace names searchable alongside the names on screen.
+function useLocationLabels(filter: string, labels: ReturnType<typeof useHostLabels>) {
+  const { host } = useShell();
+  const active = filter ? labels : null;
+  return useCallback(
+    (project: Project, ws: Workspace) => {
+      if (!active || !project.personal) return undefined;
+      const owner = active.personal(project, host.directory?.sourceForProject(project.id));
+      return [owner, active.workspace(ws)].join(" ");
+    },
+    [active, host.directory],
+  );
+}
+
 export const WorkbenchSidebarTop = memo(function WorkbenchSidebarTop() {
   const api = useShell();
   const t = useT();
-  const agents = useSidebarAgents();
+  const agents = useVisibleStableAgents();
   const projects = useHostTree((s) => s.projects);
   const workspaces = useHostTree((s) => s.workspaces);
   const terminals = useHostTree((s) => s.terminals);
@@ -277,6 +289,7 @@ export const WorkbenchSidebarTop = memo(function WorkbenchSidebarTop() {
   const filterText = q.trim();
   const query = filterText.toLowerCase();
 
+  const locationLabels = useLocationLabels(filterText, useHostLabels());
   const hasNeeds = useMemo(() => {
     const projectsById = new Map(projects.map((project) => [project.id, project]));
     const workspacesById = new Map(workspaces.map((ws) => [ws.id, ws]));
@@ -287,7 +300,12 @@ export const WorkbenchSidebarTop = memo(function WorkbenchSidebarTop() {
       if ((!showArchived && agent.archived) || agentStatusFilter(agent) !== "needs") return false;
       const ws = workspacesById.get(displayWorktrees.get(agent.id) ?? agent.workspaceId);
       const project = ws && projectsById.get(ws.projectId);
-      return Boolean(ws && !ws.archived && project && matchesWorkbenchQuery(agent, ws, project, filterText));
+      return Boolean(
+        ws &&
+          !ws.archived &&
+          project &&
+          matchesWorkbenchQuery(agent, ws, project, filterText, locationLabels(project, ws)),
+      );
     });
     if (agentNeeds) return true;
     const matchesSessionQuery = (
@@ -301,7 +319,7 @@ export const WorkbenchSidebarTop = memo(function WorkbenchSidebarTop() {
       if (workspaceId) {
         const ws = workspacesById.get(workspaceId);
         const project = ws && projectsById.get(ws.projectId);
-        if (ws && project && matchesLocation(ws, project, filterText)) return true;
+        if (ws && project && matchesLocation(ws, project, filterText, locationLabels(project, ws))) return true;
       }
       return false;
     };
@@ -324,7 +342,18 @@ export const WorkbenchSidebarTop = memo(function WorkbenchSidebarTop() {
         (c.state === "handoff_waiting" || c.state === "stopped") &&
         matchesSessionQuery(c.workspaceId, [c.id, c.name, c.target.label, c.target.appName, c.target.detail]),
     );
-  }, [agents, browserSessions, computerSessions, filterText, projects, query, showArchived, terminals, workspaces]);
+  }, [
+    agents,
+    browserSessions,
+    computerSessions,
+    filterText,
+    projects,
+    query,
+    showArchived,
+    terminals,
+    workspaces,
+    locationLabels,
+  ]);
 
   const segs: SegmentOption<StatusFilter>[] = useMemo(
     () => [
@@ -467,7 +496,7 @@ function workspacePaths(rows: readonly { wsD: number; ownActiveIdx: number; ownS
 }
 
 export const WorkbenchSidebarBody = memo(function WorkbenchSidebarBody() {
-  const agents = useSidebarAgents();
+  const agents = useVisibleStableAgents();
   const hidden = useTabHidden();
   // A turn can change the conversation and every aggregate badge together.
   // Let React paint the message first. Keep navigation, edits and attention
@@ -592,7 +621,10 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
   // Temporary disclosures never replace the user's saved tree, even on reload.
   const [folds, setFolds] = useState<Record<string, boolean> | null>(null);
   const current = useUi((s) => (s.dest === "workbench" ? activeKey(api.group(s)) : null));
-  const selectedWsId = useUi((s) => (s.dest === "workbench" ? s.ws : null));
+  const selectedWsId = useUi((s) => {
+    if (s.dest !== "workbench") return null;
+    return current && keyType(current) === "new" ? (s.comp[current]?.workspaceId ?? s.ws) : s.ws;
+  });
   const activeTerminalHostId = useUi((s) => {
     if (!current || keyType(current) !== "term") return null;
     const arg = keyArg(current);
@@ -1160,9 +1192,9 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
     </div>
   );
 
+  const labels = useHostLabels();
   const hasRemoteHost = Boolean(hostSources?.some((src) => !src.local));
-  const enabledHostSources = useMemo(() => (hostSources ?? []).filter((src) => src.enabled), [hostSources]);
-  const multiHost = enabledHostSources.length > 1;
+  const multiHost = labels.multiple;
   const localCtrl = useLocalHostControl({
     enabled: workspaces.some((w) => Boolean(w.unavailable) && !isRemote(w, host)),
   });
@@ -1183,7 +1215,7 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
   };
 
   const renderHostHeader = (src: HostSourceSummary) => {
-    const name = sourceDisplayName(src) || src.key;
+    const name = labels.name(src);
     const offline = src.connection !== "live" && !isQuietReconnect(src);
     const needsPairing = !src.local && src.connection === "unauthorized";
     const retrying = recheckingHosts.has(src.key);
@@ -1243,6 +1275,7 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
     [orderedProjects, workspaces, sidebarOrder.workspaces],
   );
 
+  const locationLabels = useLocationLabels(filterText, labels);
   const visibleProjects = useMemo(() => {
     const out: {
       project: Project;
@@ -1273,12 +1306,15 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
         const roots = (idx.roots.get(ws.id) ?? []).filter((a) => showArchived || !a.archived);
         let filteredRows: Agent[] | null = null;
         if (filtering) {
+          const displayNames = locationLabels(project, ws);
           filteredRows = roots.filter(
             (agent) =>
               (status === "all" || agentStatusFilter(agent) === status) &&
-              matchesWorkbenchQuery(agent, ws, project, filterText),
+              matchesWorkbenchQuery(agent, ws, project, filterText, displayNames),
           );
-          const wsNameMatched = Boolean(q && status === "all" && matchesLocation(ws, project, filterText));
+          const wsNameMatched = Boolean(
+            q && status === "all" && matchesLocation(ws, project, filterText, displayNames),
+          );
           if (
             !filteredRows.length &&
             !wsNameMatched &&
@@ -1316,7 +1352,18 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
       });
     }
     return out;
-  }, [projectFamilies, idx, showArchived, filterSessionList, runtimeSessionsByWs, filtering, status, filterText, q]);
+  }, [
+    projectFamilies,
+    idx,
+    showArchived,
+    filterSessionList,
+    runtimeSessionsByWs,
+    filtering,
+    status,
+    filterText,
+    q,
+    locationLabels,
+  ]);
 
   const getMountedSessions = useCallback(
     (agentId: string): RuntimeSessionView[] => filterSessionList(ownership.sessionsByAgent.get(agentId) ?? []),
@@ -2004,6 +2051,10 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
     opts?: { hideProjectHeader?: boolean; hideWorkspaceHostPrefix?: boolean },
   ) => {
     const { project, workspaces: wsEntries, wsFamilyEntries, visibleWsIds, topLevelWsCount, wsCanMove } = entry;
+    const personalName = project.personal
+      ? labels.personal(project, api.host.directory?.sourceForProject(project.id))
+      : undefined;
+    const projectName = personalName ?? project.name;
     const pOpen = opts?.hideProjectHeader ? true : isOpen(`p:${project.id}`);
     const groupSep =
       hasPersonal && projectIdx > 0 && Boolean(project.personal) !== Boolean(list[projectIdx - 1]?.project.personal);
@@ -2080,7 +2131,7 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
           <SidebarPreviewRow
             preview={() => projectPreview(project, visibleWsIds)}
             d={0}
-            title={project.name}
+            title={sbGroupMode === "host" ? project.name : projectName}
             node={`p:${project.id}`}
             cls={`proj${project.personal ? " is-personal" : ""}`}
             expandable
@@ -2140,7 +2191,7 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
                 <button
                   type="button"
                   className="ibtn"
-                  data-tip={t("project.addWorkspaceIn", { name: project.name })}
+                  data-tip={t("project.addWorkspaceIn", { name: projectName })}
                   aria-label={t("project.addWorkspace")}
                   onClick={() => api.actions.addWorkspace(project.id)}
                 >
@@ -2238,7 +2289,9 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
                       const source = api.host.directory?.sourceForWorkspace(ws.id);
                       const remote = source ? !source.local : isRemote(ws, host);
                       const hostName =
-                        remote && !opts?.hideWorkspaceHostPrefix ? sourceDisplayName(source) || ws.hostId : null;
+                        remote && !personalName && !opts?.hideWorkspaceHostPrefix
+                          ? labels.name(source) || ws.hostId
+                          : null;
                       const expanded = meta.entryExpanded;
                       const roots = meta.entryItems;
                       const wsSessions = meta.entrySessions;
@@ -2407,7 +2460,8 @@ const WorkspaceTree = memo(function WorkspaceTree({ agents }: { agents: readonly
                           ) : null}
                           <SidebarWorkspaceRow
                             ws={ws}
-                            projectName={project.name}
+                            name={labels.workspace(ws)}
+                            projectName={projectName}
                             remote={remote}
                             hostName={hostName}
                             depth={depth}

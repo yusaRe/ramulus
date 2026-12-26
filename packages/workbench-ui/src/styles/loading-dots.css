@@ -1,0 +1,53 @@
+/* Shared with offline GenUI frames. Scale the lift with the dot, never the line box. */
+.loading-dots {
+  --loading-dot-size: 5px;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  vertical-align: middle;
+  gap: 4px;
+  height: calc(var(--loading-dot-size) * 3);
+  color: color-mix(in oklab, var(--brand-accent) 68%, var(--secondary));
+}
+
+.loading-dots > span {
+  width: var(--loading-dot-size);
+  height: var(--loading-dot-size);
+  border-radius: var(--radius-round);
+  background: currentColor;
+  opacity: 0.65;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .loading-dots > span {
+    animation: loading-dot-wave var(--motion-activity) ease-in-out infinite backwards;
+  }
+  .loading-dots > span:nth-child(2) {
+    animation-delay: var(--motion-feedback);
+  }
+  .loading-dots > span:nth-child(3) {
+    animation-delay: calc(2 * var(--motion-feedback));
+  }
+}
+
+/* Lift, soften the landing, then rest briefly before the next pass. */
+@keyframes loading-dot-wave {
+  0%,
+  58%,
+  100% {
+    opacity: 0.46;
+    transform: scale(0.88);
+  }
+  22% {
+    opacity: 1;
+    transform: translateY(-76%) scale(1.06);
+  }
+  41% {
+    opacity: 0.72;
+    transform: translateY(6%) scale(1.02, 0.9);
+  }
+  49% {
+    opacity: 0.58;
+    transform: translateY(-8%) scale(0.95);
+  }
+}

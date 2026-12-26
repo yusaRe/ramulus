@@ -9609,7 +9609,9 @@ export function createFixtureClient(options: FixtureClientOptions = {}): Fixture
         async resumeSession(sessionId) {
           await wait(20);
           const sess = findSess(sessionId);
-          sess.state = "observing";
+          sess.preempted = false;
+          sess.preemptReason = null;
+          if (sess.state === "stopped") sess.state = "observing";
           sess.updatedAt = Date.now();
           emit({ type: "computer.session.upserted", session: clone(sess) });
           return clone(sess);
@@ -9635,7 +9637,7 @@ export function createFixtureClient(options: FixtureClientOptions = {}): Fixture
           emit({ type: "computer.session.upserted", session: clone(sess) });
           return clone(sess);
         },
-        async takeControl(sessionId) {
+        async takeControl(sessionId, _signal, options) {
           await wait(30);
           const sess = findSess(sessionId);
           const nowTs = Date.now();
@@ -9647,7 +9649,13 @@ export function createFixtureClient(options: FixtureClientOptions = {}): Fixture
             expiresAt: nowTs + 600_000,
           };
           sess.state = "human_control";
-          sess.controller = { kind: "human", actorId: "operator", leaseId: lease.id, expiresAt: lease.expiresAt };
+          sess.controller = {
+            kind: "human",
+            actorId: "operator",
+            leaseId: lease.id,
+            expiresAt: lease.expiresAt,
+            ...(options?.liveGesture && { liveGesture: true }),
+          };
           if (sess.handoff && sess.handoff.status === "waiting") {
             sess.handoff = { ...sess.handoff, status: "human_taking_over" };
           }

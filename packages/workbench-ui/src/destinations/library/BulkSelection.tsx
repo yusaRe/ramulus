@@ -1,3 +1,6 @@
+import { useDeviceAccess } from "../../device-management/access.ts";
+import { openManagement } from "../../device-management/DevicePanel.tsx";
+import { rawLibraryId } from "./target-catalog.ts";
 import "./bulk.css";
 import { newCommandId } from "@ramulus/client";
 import type { CommandOf, LibraryEntry, NativeSyncStatus } from "@ramulus/core";
@@ -95,6 +98,7 @@ export function BulkSelection(props: Props) {
   const visible = matches.map((e) => e.id);
   const inFilter = visible.filter((id) => ids.has(id)).length;
   const hidden = selected.filter((e) => !props.filterIds.has(e.id)).length;
+  const management = useDeviceAccess();
   const sharedDir = useLibrarySettings().nativeSync.sharedAgentsSkillsDir;
   const focused = props.focused;
   const quick = focused ? assignmentPlan(selected, focused, props.workspaceId, props.status, sharedDir) : null;
@@ -131,10 +135,12 @@ export function BulkSelection(props: Props) {
         ...(kind === "delete" ? { icon: "trash" as const, danger: true } : {}),
       });
     };
-    action("pause");
-    action("resume");
-    action("offHere");
-    action("onHere");
+    if (!management.remote) {
+      action("pause");
+      action("resume");
+      action("offHere");
+      action("onHere");
+    }
     if (props.batchEdit && selected.every((e) => e.resource.kind === "skill")) {
       commands.push({ sep: true });
       action("group");
@@ -305,7 +311,18 @@ export function BulkReview({
   useDialogDismiss(() => blocked);
   const dangerous = action === "delete";
   const local = action === "offHere" || action === "onHere";
+  const management = useDeviceAccess();
+  const grouping = action === "group" || action === "ungroup";
+  const unsupported =
+    management.remote &&
+    (local ||
+      (!dangerous && !grouping) ||
+      (grouping &&
+        (!management.trust?.domains.includes("defaults") ||
+          remaining.length > 128 ||
+          remaining.some((e) => e.id.includes("~") && !e.id.startsWith(`${management.source?.reference}~`)))));
   const canApply =
+    !unsupported &&
     !busy &&
     !mutation.locked &&
     !stale &&
@@ -332,6 +349,20 @@ export function BulkReview({
   };
   const apply = async () => {
     if (!canApply) return;
+    if (management.remote && grouping) {
+      openManagement(api, {
+        task: {
+          kind: "group",
+          entries: remaining.map((e) => ({ entryId: rawLibraryId(e.id), revision: e.revision })),
+          value: action === "group" ? groupName : null,
+        },
+        saved: () => {
+          onComplete(new Set());
+          close();
+        },
+      });
+      return;
+    }
     stop.current = false;
     setStopping(false);
     setBusy(true);
@@ -404,6 +435,9 @@ export function BulkReview({
   return (
     <>
       <div className="lib-bulk-body">
+        {unsupported ? (
+          <p>{t(grouping ? "management.single" : "management.local", { host: management.name })}</p>
+        ) : null}
         {action === "group" ? (
           <label className="field">
             <span className="lbl">{t("library.bulk.groupName")}</span>

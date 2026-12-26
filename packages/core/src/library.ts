@@ -437,6 +437,8 @@ export const LibraryEntry = z.object({
   offHere: z.boolean().optional(),
   /** Machine-local only: omit this entry from portable backups and WebDAV sync. */
   localOnly: z.boolean().optional(),
+  /** Read-only marker on scoped snapshots. A projected connection must never replace the actual server. */
+  serverRedacted: z.literal(true).optional(),
   /** Name of the owning Library plugin bundle when installed from a Claude/Codex/Pi plugin. */
   pluginBundle: z.string().trim().min(1).max(128).optional(),
   /** True when the upstream repository removed this skill's folder on its last update check. */
@@ -476,6 +478,8 @@ export function editLibraryEntry(entry: LibraryEntry, change: LibraryBatchChange
 
 /** Start and resume use the immutable resources adopted when the Agent was created. */
 const LibraryPayload = z.object({
+  /** Exact revision chosen during resolution. Absent for sessions created before tracking. */
+  entryRevisions: z.record(Id, z.number().int().positive()).optional(),
   /** Profiles projected as process-scoped native subagents when enabled and supported. */
   subagents: z
     .array(
@@ -556,6 +560,9 @@ export function selectLibraryAccount(snapshot: LibraryAdoption, profileId?: stri
   const subagents = merge(base.subagents ?? [], extra.subagents ?? []);
   return {
     ...base,
+    ...(base.entryRevisions || extra.entryRevisions
+      ? { entryRevisions: { ...extra.entryRevisions, ...base.entryRevisions } }
+      : {}),
     skills: merge(base.skills, extra.skills),
     instructions: [base.instructions, extra.instructions].filter(Boolean).join("\n\n"),
     servers: merge(base.servers, extra.servers),
@@ -635,12 +642,18 @@ export function adoptLibrary(
     }
   }
   const accountAdditions = Array.from(additions, ([profileId, items]) => {
-    const { skills, servers, hooks, subagents, instructions } = adoptLibrary(items, workspaceId, executor, {
-      ...options,
-      accountTargets: false,
-    });
+    const { skills, servers, hooks, subagents, instructions, entryRevisions } = adoptLibrary(
+      items,
+      workspaceId,
+      executor,
+      {
+        ...options,
+        accountTargets: false,
+      },
+    );
     return {
       profileId,
+      ...(entryRevisions ? { entryRevisions } : {}),
       skills,
       hooks,
       instructions,
@@ -649,18 +662,25 @@ export function adoptLibrary(
     };
   });
   const resolvedPairs: Array<{ entry: LibraryEntry; resource: LibraryResource }> = [];
+  const entryRevisions: Record<string, number> = {};
   for (const entry of entries) {
     const res = resolveLibraryTarget(entry, workspaceId, executor);
     if (!res.enabled) continue;
     let resource = entry.resource;
+    let revision = entry.revision;
     if (res.pinnedRevision > 0 && res.pinnedRevision !== entry.revision && options.resolveRevision) {
       const pinned = options.resolveRevision(entry.id, res.pinnedRevision);
-      if (pinned && pinned.kind === entry.resource.kind) resource = pinned;
+      if (pinned && pinned.kind === entry.resource.kind) {
+        resource = pinned;
+        revision = res.pinnedRevision;
+      }
     }
     if (resource.kind === "instruction") {
       const entrySet = resource.setId ?? "default";
       if (entrySet !== activeSetId) continue;
     }
+    if (resource.kind !== "suite" && !(resource.kind === "profile" && resource.nativeSubagentEligible === false))
+      entryRevisions[entry.id] = revision;
     resolvedPairs.push({ entry, resource });
   }
 
@@ -727,6 +747,7 @@ export function adoptLibrary(
 
   return {
     instructions,
+    entryRevisions,
     ...(accountAdditions.length ? { accountAdditions } : {}),
     skills,
     hooks: resolvedPairs.flatMap(({ entry, resource }) =>
