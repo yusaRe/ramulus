@@ -5,6 +5,7 @@ import { Icon, type IconName, Kbd } from "../icons.tsx";
 import { ShellContext, useFormTier } from "../shell/context.ts";
 import { triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { MenuIcon, type Overlays } from "../ui/overlays.tsx";
+import { LoadingDots } from "../ui/SurfacePending.tsx";
 import { useSlashCommands } from "./use-slash-commands.ts";
 
 export interface AttachMenuAction {
@@ -96,8 +97,8 @@ function GoalRow({
   }
   if (loading)
     return (
-      <div className="att-note" role="status">
-        {t("composer.trigger.syncing")}
+      <div className="att-note" role="status" aria-label={t("composer.trigger.syncing")}>
+        <LoadingDots />
       </div>
     );
   if (!probeError) return null;

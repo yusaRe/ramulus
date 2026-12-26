@@ -1593,7 +1593,8 @@ code {
     border-color: transparent;
   }
 }
-.btn.ghost {
+.btn.ghost,
+.btn.page-load:has(> .loading-dots) {
   background: transparent;
   border-color: transparent;
   box-shadow: none;
@@ -1646,6 +1647,18 @@ code {
 .btn:disabled,
 .btn[aria-disabled="true"] {
   opacity: 0.5;
+}
+/* Pagination stays the same size even while the localized label is hidden. */
+.btn.page-load[aria-busy="true"] {
+  position: relative;
+  opacity: 1;
+  cursor: wait;
+}
+.btn.page-load:has(> .loading-dots) > :not(.loading-dots) {
+  visibility: hidden;
+}
+.btn.page-load > .loading-dots {
+  position: absolute;
 }
 .btn.pending {
   pointer-events: none;
@@ -3773,6 +3786,10 @@ fieldset {
   padding: 0 12px 0 14px;
   border-color: color-mix(in oklab, var(--border) 80%, transparent);
   background: color-mix(in oklab, var(--text) 3.5%, var(--raised));
+}
+.pal-search-wrap > .spin {
+  width: var(--icon-sm);
+  height: var(--icon-sm);
 }
 .pal-list {
   flex: 1 1 auto;

@@ -21,6 +21,7 @@ import {
 import { openExternalUrl } from "../../platform-io.ts";
 import { useShell } from "../../shell/context.ts";
 import { Disclosure } from "../../ui/Disclosure.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { Row, SetSection } from "../controls.tsx";
 import { openCloudSignInDialog } from "./CloudSignInDialog.tsx";
 
@@ -304,7 +305,7 @@ export function CloudPushAndEmailSection({
     <SetSection
       setting="cloudAccount.pushSectionTitle"
       title={t("cloudAccount.pushSectionTitle")}
-      actions={loading ? <span className="tag">…</span> : undefined}
+      actions={loading ? <SurfacePending variant="inline" /> : undefined}
     >
       {rows}
     </SetSection>
@@ -461,25 +462,23 @@ export function CloudSessionsSection({
     injectedEnsureToken,
     api.platform.distribution === "nightly" ? "nightly" : undefined,
   );
-  const [sessions, setSessions] = useState<CloudActiveSession[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [sessions, setSessions] = useState<CloudActiveSession[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const loadSessions = useCallback(async () => {
+    setLoadFailed(false);
     if (!signedIn) {
-      setSessions([]);
+      setSessions(null);
       return;
     }
-    setLoading(true);
     try {
       const token = await ensureAccessToken();
-      if (!token) return;
-      setSessions(await cloud.listSessions(token));
+      if (token) setSessions(await cloud.listSessions(token));
+      else setLoadFailed(true);
     } catch {
-      // Non-fatal
-    } finally {
-      setLoading(false);
+      setLoadFailed(true);
     }
   }, [cloud, ensureAccessToken, signedIn]);
 
@@ -496,7 +495,7 @@ export function CloudSessionsSection({
       const token = await ensureAccessToken();
       if (!token) return;
       await cloud.revokeSession(token, sessionId);
-      setSessions((prev) => prev.filter((s) => s.id !== sessionId));
+      setSessions((prev) => prev?.filter((s) => s.id !== sessionId) ?? null);
       api.overlays.toast(t("cloudAccount.sessionRevoked"), { kind: "ok" });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -505,6 +504,11 @@ export function CloudSessionsSection({
     }
   };
 
+  const count = sessions ? (
+    <span className={asSetSection ? "tag num" : undefined}>{sessions.length}</span>
+  ) : loadFailed ? null : (
+    <SurfacePending variant="value" />
+  );
   const body = (
     <div
       style={{ display: "flex", flexDirection: "column", gap: 8 }}
@@ -513,7 +517,7 @@ export function CloudSessionsSection({
       {!asSetSection ? (
         <div className="rm-acct-section-label">
           <span>{t("cloudAccount.sessionsTitle")}</span>
-          <span>{loading ? "…" : String(sessions.length)}</span>
+          {count}
         </div>
       ) : null}
       {error ? (
@@ -521,10 +525,17 @@ export function CloudSessionsSection({
           {error}
         </div>
       ) : null}
-      {sessions.length === 0 && !loading ? (
+      {loadFailed ? (
+        <div className="rm-acct-alert" role="alert">
+          {t("changes.refreshFailed")}
+          <button type="button" className="btn xs ghost" onClick={() => void loadSessions()}>
+            {t("common.retry")}
+          </button>
+        </div>
+      ) : sessions?.length === 0 ? (
         <span className="rm-acct-host-bind-sub">{t("cloudAccount.noSessions")}</span>
       ) : null}
-      {sessions.map((s) => (
+      {sessions?.map((s) => (
         <div key={s.id} className="rm-acct-host-item">
           <div className="rm-acct-host-meta">
             <div className="rm-acct-host-name-row">
@@ -555,11 +566,7 @@ export function CloudSessionsSection({
   if (!asSetSection) return body;
 
   return (
-    <SetSection
-      setting="cloudAccount.sessionsTitle"
-      title={t("cloudAccount.sessionsTitle")}
-      actions={<span className="tag num">{loading ? "…" : String(sessions.length)}</span>}
-    >
+    <SetSection setting="cloudAccount.sessionsTitle" title={t("cloudAccount.sessionsTitle")} actions={count}>
       <div style={{ padding: "12px 16px 14px" }}>
         <p className="rm-acct-sub" style={{ marginBottom: 10 }}>
           {t("cloudAccount.sessionsPeersLead")}

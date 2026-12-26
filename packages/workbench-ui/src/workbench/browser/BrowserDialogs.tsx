@@ -5,6 +5,7 @@ import { Icon, SafeFavicon } from "../../icons.tsx";
 import type { DetectedBrowserBrand, DetectedLocalBrowser } from "../../platform.ts";
 import type { ShellApi } from "../../shell/api.ts";
 import { type BrowserSearchEngine, browserLibrary, updateBrowserLibrary, useUi } from "../../state/ui-store.ts";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardOptionCard, WizardOptionGroup, WizardToggleList, WizardToggleRow } from "../../ui/Wizard.tsx";
 import {
   displayHost,
@@ -577,9 +578,8 @@ function ImportDialogBody({
       {sourceMode === "browser" && canDetectLocal ? (
         <div className="wbb-import-pane">
           {detecting ? (
-            <div className="wbb-import-loading" role="status">
-              <Icon name="reload" cls="sm wbb-spin" />
-              <span>{t("browser.importDetecting")}</span>
+            <div className="wbb-import-loading">
+              <SurfacePending variant="lines" labelKey="browser.importDetecting" />
             </div>
           ) : detectedBrowsers.length === 0 ? (
             <div className="wbb-import-empty-card">

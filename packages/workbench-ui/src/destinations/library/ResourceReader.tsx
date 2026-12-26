@@ -1,3 +1,4 @@
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "./resource-reader.css";
 import {
   type LibraryEntry,
@@ -285,7 +286,7 @@ export function ResourceReader({ entryId, workspace, agent, status, resolved, cl
       <div ref={page} className="lr-body">
         {mode === "history" && latest ? (
           <div className="lr-versions">
-            {loading ? <span role="status">{t("library.loading")}</span> : null}
+            {loading ? <SurfacePending variant="inline" labelKey="library.loading" /> : null}
             {error ? (
               <button className="btn" type="button" onClick={() => refresh((v) => v + 1)}>
                 {t("common.retry")}
@@ -392,7 +393,7 @@ export function ResourceReader({ entryId, workspace, agent, status, resolved, cl
               ) : null}
             </div>
           ) : null}
-          {loading ? <span role="status">{t("library.loading")}</span> : null}
+          {loading ? <SurfacePending variant="inline" labelKey="library.loading" /> : null}
           {accessError && !loading ? (
             <div className="notice" role="alert">
               {t("library.reader.unavailable")}{" "}

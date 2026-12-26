@@ -1,5 +1,6 @@
 // Model picker with a searchable catalog and a live reasoning-effort readout.
 // On phones the slider dots are the steps, so the value stays above the finger.
+
 import {
   type ExecutorInfo,
   type ModelOption,
@@ -27,6 +28,7 @@ import { useDeviceEnvironment } from "../shell/environment.ts";
 import { MotionLabel } from "../ui/MotionLabel.tsx";
 import { useOverlays } from "../ui/overlays.tsx";
 import { ReloadButton, useReloadFeedback } from "../ui/ReloadButton.tsx";
+import { LoadingDots, SurfacePending } from "../ui/SurfacePending.tsx";
 import { usePickerCursor } from "../ui/use-picker-cursor.ts";
 import { catalogStatus } from "./model/catalog-status.ts";
 import {
@@ -204,10 +206,9 @@ export const ModelChip = forwardRef<ModelChipHandle, ModelChipProps>(function Mo
     }
   }, [p.workspaceId, p.exec.id, p.modelId, confirmed, sameSelection]);
   const loading = p.loading || p.exec.readiness.modelsOmitted || p.exec.readiness.status === "probing";
-  const label =
-    confirmed ??
-    (sameSelection ? previous.label : null) ??
-    t(loading ? "agents.store.probing" : p.modelId ? "model.unknown" : "model.defaultBadge");
+  const knownName = confirmed ?? (sameSelection ? previous.label : null);
+  const probing = loading && !knownName && !p.compactLabel;
+  const label = knownName ?? t(loading ? "agents.store.probing" : p.modelId ? "model.unknown" : "model.defaultBadge");
   const [preview, setPreview] = useState<string | null>(null);
   const { label: eff, tier, badge } = modelEffortBadge(t, m, preview ?? resolved.effort);
   const fastActive = p.fast !== undefined && modelSupportsFast(p.exec, m) && p.fast;
@@ -266,11 +267,12 @@ export const ModelChip = forwardRef<ModelChipHandle, ModelChipProps>(function Mo
       data-fast={fastActive ? "true" : undefined}
       aria-haspopup="dialog"
       aria-label={tip}
+      aria-busy={probing || undefined}
       data-tip={tip}
       data-kbd={p.effortShortcut}
       onClick={() => openWith()}
     >
-      <MotionLabel className="mn" value={p.compactLabel || label} />
+      {probing ? <LoadingDots /> : <MotionLabel className="mn" value={p.compactLabel || label} />}
       {fastActive ? (
         <span className="chip-fast" role="img" aria-label={t("model.fastAria")}>
           <Icon name="bolt" cls="xs" />
@@ -1115,7 +1117,11 @@ function ModelPopover(props: ModelPopoverProps) {
         )}
         {rows.length ? null : (
           <div className="mv-empty">
-            <span role="status">{t(emptyMessage)}</span>
+            {emptyMessage === "common.loading" ? (
+              <SurfacePending variant="lines" />
+            ) : (
+              <span role="status">{t(emptyMessage)}</span>
+            )}
             {canClearOverrides && canUseDefault ? (
               <button type="button" className="link-btn" onClick={clearOverrides}>
                 {t("model.useAgentDefault")}

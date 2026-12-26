@@ -18,6 +18,7 @@ import { useHostResource } from "../../model/use-host-resource.ts";
 import { copyClientText } from "../../platform-io.ts";
 import { useShell } from "../../shell/context.ts";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardToggleList, WizardToggleRow } from "../../ui/Wizard.tsx";
 import { type AggregatedNativeItem, aggregateNativeInventory } from "./aggregate.ts";
 import {
@@ -1252,7 +1253,7 @@ export function NativeSyncModal({
               </div>
             ) : null}
             {loadingInv && !inventory ? (
-              <p className="empty-note">{t("library.loading")}</p>
+              <SurfacePending variant="lines" labelKey="library.loading" />
             ) : !filteredInventory.length && !filteredPlugins.length ? (
               <p className="empty-note">{t("library.nativeSync.inventoryEmpty")}</p>
             ) : (

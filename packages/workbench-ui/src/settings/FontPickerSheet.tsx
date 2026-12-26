@@ -297,10 +297,15 @@ export function FontPickerSheet({
                   type="button"
                   className="btn xs"
                   disabled={localStatus === "loading"}
+                  aria-busy={localStatus === "loading"}
                   onClick={() => void handleLoadSystemFonts()}
                 >
-                  <Icon name="reload" cls="xs" />
-                  <span>{localStatus === "loading" ? t("set.typo.pickerLoading") : t("set.typo.pickerLoadLocal")}</span>
+                  {localStatus === "loading" ? (
+                    <span className="spin" aria-hidden="true" />
+                  ) : (
+                    <Icon name="reload" cls="xs" />
+                  )}
+                  <span>{t("set.typo.pickerLoadLocal")}</span>
                 </button>
               ) : null}
             </div>

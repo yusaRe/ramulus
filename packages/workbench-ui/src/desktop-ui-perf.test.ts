@@ -202,8 +202,12 @@ describe("workbench UI performance invariants", () => {
       expect(keyframeBlock(companionAvatarCss, pose)).toContain("transform:");
     }
     const companionStreamCss = read("companion/companion-stream.css");
-    const dots = keyframeBlock(companionStreamCss, "companion-stream-dot");
-    expect(dots).toContain("transform:");
+    const loading = read("styles/loading-dots.css");
+    const dots = keyframeBlock(loading, "loading-dot-wave");
+    expect(dots).toContain("translateY(");
+    expect(loading).toMatch(/@media \(prefers-reduced-motion: no-preference\)\s*\{[^}]*animation: loading-dot-wave/);
+    expect(loading).toContain("animation-delay: var(--motion-feedback)");
+    expect(loading).toContain("animation-delay: calc(2 * var(--motion-feedback))");
     expect(dots).not.toMatch(/background|box-shadow|filter|margin|height|width/);
     expect(companionStreamCss).not.toMatch(
       /\.companion-stream-wrap\.has-backdrop\s+\.companion-msg-bubble\s*\{[^}]*backdrop-filter/,

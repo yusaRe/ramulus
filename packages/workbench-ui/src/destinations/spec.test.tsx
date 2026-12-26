@@ -109,7 +109,9 @@ async function mountSpecDestination(
   );
   const utils = render(tree(initialRightTab));
 
-  await waitFor(() => expect(utils.container.querySelector(".stage-empty[aria-busy]")).toBeNull(), { timeout: 15_000 });
+  await waitFor(() => expect(utils.getByTestId("stage").querySelector(':scope > [aria-busy="true"]')).toBeNull(), {
+    timeout: 15_000,
+  });
   return {
     ...utils,
     host,
@@ -132,6 +134,27 @@ describe("Spec destination (Plan B minimal model + FileView)", () => {
     expect(screen.getAllByText(translate(i18n, "spec.noneHint"))).toHaveLength(1);
     fireEvent.click(stage.getByRole("button", { name: "New Spec" }));
     expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("stops the validation indicator on failure and lets the user retry", async () => {
+    const fixture = createFixtureClient({ script: false, latencyMs: 0 });
+    let fail!: (reason: Error) => void;
+    const validation = vi.spyOn(fixture.specs!, "validate").mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          fail = reject;
+        }),
+    );
+    await mountSpecDestination("checks", fixture);
+    const right = within(screen.getByTestId("right"));
+    await waitFor(() => expect(validation).toHaveBeenCalled());
+    expect(right.getByRole("progressbar")).toBeTruthy();
+    fail(new Error("Cannot run checks"));
+    await right.findByRole("alert");
+    expect(right.queryByRole("progressbar")).toBeNull();
+    fireEvent.click(right.getByRole("button", { name: "Retry" }));
+    await right.findByText("All checks clear");
+    expect(right.queryByRole("alert")).toBeNull();
   });
 
   it("recovers from a failed file list and offers to add the first Markdown file", async () => {

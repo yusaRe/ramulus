@@ -33,6 +33,7 @@ import { type UiState, useShortcutChord, useUi } from "../state/ui-store.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { ProjectAvatar, WorkspaceAvatar } from "../ui/EntityAvatar.tsx";
 import { foldSubmenu, type MenuItem } from "../ui/overlays.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import {
   agentMenuItems,
   archiveBlockReason,
@@ -619,7 +620,7 @@ export function WorkbenchTabRender({ tabKey, paneId, hidden }: { tabKey: string;
         <Suspense
           fallback={
             <div className="term term-loading" role="status">
-              {t("term.starting")}
+              <SurfacePending variant="inline" labelKey="term.starting" />
             </div>
           }
         >

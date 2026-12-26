@@ -372,7 +372,7 @@ export function CompanionSettingsView({ companionRef }: CompanionSettingsViewPro
               </button>
             </div>
           ) : (
-            <SurfacePending />
+            <SurfacePending variant="list" />
           )
         ) : scope === "companion" ? (
           <>

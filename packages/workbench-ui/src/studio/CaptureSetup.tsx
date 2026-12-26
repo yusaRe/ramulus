@@ -4,6 +4,7 @@ import { formatUserError } from "../errors.ts";
 import { useLocale, useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
 import { useShell } from "../shell/context.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { WizardToggleList, WizardToggleRow } from "../ui/Wizard.tsx";
 import { cameraAllowed, isStudioDesktop } from "./camera.ts";
 import { type PickAction, recorder, type StudioStep } from "./float.ts";
@@ -397,7 +398,7 @@ export function CaptureSetup({
           {error}
         </div>
       ) : null}
-      {!targets && !error ? <small>{t("common.loading")}</small> : null}
+      {!targets && !error ? <SurfacePending variant="inline" /> : null}
       {targets && !targets.length ? <p>{t("studio.noTargets")}</p> : null}
       <fieldset className="vs-stack" disabled={busy || remaining !== null}>
         {targets?.length ? (
@@ -520,11 +521,13 @@ export function CaptureSetup({
               setRemaining(null);
             }}
           >
-            {busy
-              ? t("common.loading")
-              : checking
-                ? t("common.cancel")
-                : `${t("common.cancel")} · ${remaining.toLocaleString(locale)}`}
+            {busy ? (
+              <span className="spin" role="status" aria-label={t("common.loading")} />
+            ) : checking ? (
+              t("common.cancel")
+            ) : (
+              `${t("common.cancel")} · ${remaining.toLocaleString(locale)}`
+            )}
           </button>
         ) : (
           <button

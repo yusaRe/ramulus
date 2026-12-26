@@ -50,7 +50,7 @@ function useLibraryCommands() {
 
 const libraryViews = lazyModule(() => import("./LibraryViews.tsx"));
 const LibraryBody = libraryViews.pick("LibraryBody", null);
-const LibraryPage = libraryViews.pick("LibraryPage", <SurfacePending />);
+const LibraryPage = libraryViews.pick("LibraryPage", <SurfacePending variant="list" labelKey="library.loading" />);
 const LibraryCrumb = libraryViews.pick("LibraryCrumb", null);
 
 export const libraryDestination: DestDef = {

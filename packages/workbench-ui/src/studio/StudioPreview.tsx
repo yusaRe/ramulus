@@ -19,6 +19,7 @@ import {
 } from "react";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { PointerPreview, usePointerTrack, type useStudioEvents } from "./PointerPreview.tsx";
 import { MediaRetry, useStudioMedia } from "./studio-media.tsx";
 import { defaultCamera, type Playhead, position } from "./timeline.ts";
@@ -549,8 +550,8 @@ export function StudioPreview({
           )}
         />
       ) : !screen ? (
-        <small className="vse-loading" role="status">
-          {t("common.loading")}
+        <small className="vse-loading">
+          <SurfacePending variant="inline" />
         </small>
       ) : null}
     </div>

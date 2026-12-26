@@ -1,3 +1,4 @@
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./companion-dest-styles.ts";
 import type { CompanionMemoryRun, CompanionMemoryTier, CompanionMemoryTopicFile, CompanionRef } from "@ramulus/core";
 import { useMemo, useRef, useState } from "react";
@@ -524,7 +525,7 @@ export function CompanionWorkspaceMemoryView({ companionRef }: CompanionWorkspac
           </div>
 
           {memLoading && visibleFiles.length === 0 ? (
-            <div className="empty-note">{t("conv.loading")}</div>
+            <SurfacePending variant="lines" labelKey="file.loading" />
           ) : visibleFiles.length === 0 ? (
             <div className="empty-note">{t("companion.memory.emptyBody")}</div>
           ) : (

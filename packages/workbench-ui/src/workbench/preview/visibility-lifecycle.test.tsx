@@ -93,7 +93,9 @@ it("keeps the same player through request wrapper changes and short buffering ga
     </I18nProvider>
   );
   const { container, rerender, findByLabelText } = render(view("Opening"));
-  expect(container.querySelector(".preview-video-status-pill")).toBeTruthy();
+  const opening = container.querySelector(".preview-video-status-pill");
+  expect(opening?.getAttribute("aria-label")).toBe(i18n.t("genui.kit.loadingMedia"));
+  expect(opening?.textContent).toBe("");
   expect(container.querySelector(".preview-skel-bar")).toBeNull();
   rerender(view("Reading"));
   resolveTicket({ kind: "stream", url: "/media-stream/one" });
@@ -122,7 +124,8 @@ it("keeps the same player through request wrapper changes and short buffering ga
   act(() => {
     vi.advanceTimersByTime(350);
   });
-  expect(status()?.textContent).toBe(i18n.t("preview.buffering"));
+  expect(status()?.getAttribute("aria-label")).toBe(i18n.t("preview.buffering"));
+  expect(status()?.textContent).toBe("");
   fireEvent.playing(video);
   expect(status()).toBeNull();
   expect(container.querySelector("video")).toBe(video);

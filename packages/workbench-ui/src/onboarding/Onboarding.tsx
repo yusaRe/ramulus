@@ -93,6 +93,7 @@ import { Disclosure } from "../ui/Disclosure.tsx";
 import { buildLanguageMenuItems, LanguagePickerTrigger } from "../ui/LanguagePicker.tsx";
 import { canUseBrowserCameraQrScanner, decodeQrFromVideoFrame } from "../ui/qr-decode.ts";
 import { RangeSlider } from "../ui/RangeSlider.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { archetypeIcon, archetypeLabel, openLibrarySection, ROLE_ARCHETYPES } from "../workbench/DraftOrchPickers.tsx";
 import { useExecutorInventory } from "../workbench/use-executor-catalog.ts";
 import { useListScrollFade } from "../workbench/use-list-scroll-fade.ts";
@@ -1421,11 +1422,11 @@ function WelcomeStep({
               <b>{isMobileRemote ? t("ob.connect.connected", { name: hostName }) : t("set.agents")}</b>
               {isMobileRemote ? (
                 <span className="tag ok">{t("conn.live")}</span>
-              ) : executors.length > 0 || checking ? (
+              ) : checking && !readyCount ? (
+                <SurfacePending variant="inline" labelKey="agents.store.probing" />
+              ) : executors.length > 0 ? (
                 <span className={`tag${readyCount > 0 ? " ok" : " att"}`}>
-                  {checking && !readyCount
-                    ? t("agents.store.probing")
-                    : t("ob.agents.readyCount", { ready: readyCount, total: executors.length })}
+                  {t("ob.agents.readyCount", { ready: readyCount, total: executors.length })}
                 </span>
               ) : null}
               <button
@@ -1471,6 +1472,8 @@ function WelcomeStep({
                             <button type="button" className="btn xs" onClick={() => onSignInExecutor(exec)}>
                               {t("agents.store.pill.signIn")}
                             </button>
+                          ) : exec.readiness.status === "probing" ? (
+                            <SurfacePending variant="value" labelKey="agents.store.probing" />
                           ) : (
                             <span className={`set-status ${chipTone}`}>{chipLabel}</span>
                           )}

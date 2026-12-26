@@ -17,6 +17,7 @@ import { createUiStore, UiContext } from "../../state/ui-store.ts";
 import { OverlayLayer, OverlayProvider, useOverlays } from "../../ui/overlays.tsx";
 import { createWorkbenchActions } from "../../workbench/actions.tsx";
 import { workbenchDest } from "../../workbench/index.tsx";
+import { CloudSessionsSection } from "./AccountSecurityPanel.tsx";
 import { RamulusAccountCard } from "./RamulusAccountCard.tsx";
 
 beforeEach(() => {
@@ -129,6 +130,49 @@ function Harness({
 }
 
 describe("RamulusAccountCard", () => {
+  it("shows an empty directory only after the first successful response", async () => {
+    saveStoredCloudSession(makeSession());
+    let finish!: (value: Response) => void;
+    const directory = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const cloud = createCloudClient({
+      controlPlaneUrl: "https://example.invalid",
+      fetch: async (input) => (String(input).endsWith("/v1/hosts") ? directory : Response.json({})),
+    });
+    const { container } = render(
+      <Harness>
+        <RamulusAccountCard cloudClient={cloud} />
+      </Harness>,
+    );
+    const hosts = container.querySelector(".rm-acct-hosts")!;
+    expect(hosts.querySelector("progress[aria-label]")).toBeTruthy();
+    const empty = translate(testI18n, "cloudAccount.noHosts");
+    expect(hosts.textContent).not.toContain(empty);
+    expect(hosts.textContent).not.toContain("…");
+    finish(Response.json({ hosts: [] }));
+    await waitFor(() => expect(hosts.textContent).toContain(empty));
+    expect(hosts.querySelector("progress")).toBeNull();
+  });
+
+  it("keeps failed session reads distinct from an empty result and supports retry", async () => {
+    saveStoredCloudSession(makeSession());
+    resetCloudAccountStateForTest();
+    const cloud = createCloudClient({ controlPlaneUrl: "https://example.invalid" });
+    vi.spyOn(cloud, "listSessions").mockRejectedValueOnce(new Error("unavailable")).mockResolvedValueOnce([]);
+    const { container } = render(
+      <Harness>
+        <CloudSessionsSection cloud={cloud} ensureAccessToken={async () => "test"} />
+      </Harness>,
+    );
+    expect(container.querySelector(".pending-value")).toBeTruthy();
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    expect(container.textContent).not.toContain("No active Cloud Account sessions");
+    fireEvent.click(retry);
+    await screen.findByText(/No active Cloud Account sessions/);
+    expect(container.querySelector('progress, [role="alert"]')).toBeNull();
+  });
+
   it("renders GitHub, Google, and Email OTP login, completes Email 6-digit OTP sign-in, lists Hosts, and connects 1-click", async () => {
     const session = makeSession();
     const hostEntry: CloudHostDirectoryEntry = {

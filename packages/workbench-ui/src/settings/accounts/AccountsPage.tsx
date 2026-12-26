@@ -1,5 +1,7 @@
 // Unified Accounts, Providers, Local Services Discovery, Model Gateways / SecretVault & Isolated Multi-Account Profiles page.
+
 import { readComposerMemory } from "../../model/host-composer-memory.ts";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "../agents/agent-store.css";
 import { type HostClient, HostRequestError } from "@ramulus/client";
 import {
@@ -2300,13 +2302,15 @@ export function AccountsPage({
             />
           ) : connected && !quotas.error ? (
             <div className="usage-empty-box" role="status" aria-busy={quotas.loading}>
-              {quotas.loading
-                ? t("accounts.loading")
-                : !getQuotas
-                  ? t("accounts.unavailable")
-                  : !canReadQuotas || quotas.data === null
-                    ? t("accounts.readDenied")
-                    : t("accounts.empty")}
+              {quotas.loading ? (
+                <SurfacePending variant="inline" labelKey="accounts.loading" />
+              ) : !getQuotas ? (
+                t("accounts.unavailable")
+              ) : !canReadQuotas || quotas.data === null ? (
+                t("accounts.readDenied")
+              ) : (
+                t("accounts.empty")
+              )}
             </div>
           ) : null}
         </SetSection>

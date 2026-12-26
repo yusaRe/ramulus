@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
 import type { AppMenuItemDescriptor } from "../platform.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { useShell } from "./context.ts";
 
 function AppMenuColumn({
@@ -71,7 +72,6 @@ function AppMenuPopover({
   const [items, setItems] = useState<AppMenuItemDescriptor[]>([]);
   const [activeCols, setActiveCols] = useState<number[]>([]);
 
-  const t = useT();
   useEffect(() => {
     let alive = true;
     void getAppMenu()
@@ -95,8 +95,8 @@ function AppMenuPopover({
   };
   if (!items.length)
     return (
-      <div className="app-menu-col" role="status">
-        {t("common.loading")}
+      <div className="app-menu-col">
+        <SurfacePending variant="lines" />
       </div>
     );
 

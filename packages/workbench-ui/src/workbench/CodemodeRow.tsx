@@ -1,6 +1,7 @@
 // Dedicated presentation for Pi `codemode`, MCP Router `run_code`, and nested-call tool rows.
 // Renders a scannable single-line digest with live nested-call peek, expanding into a concentric
 // warm card with nested call timeline, inline diffs, syntax-highlighted JS, and parsed output.
+
 import type { NestedToolCall } from "@ramulus/core";
 import { Fragment, memo, type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { useT } from "../i18n.tsx";
@@ -27,6 +28,7 @@ import { hasAnsiCodes, parseAnsiSegments } from "./rich/ansi.ts";
 import { formatImageBytes } from "./rich/image-format.ts";
 import type { ThreadActions } from "./Thread.tsx";
 import { ThreadIcon } from "./ThreadIcons.tsx";
+import { ToolOutputButton } from "./ToolOutputButton.tsx";
 import { useNow } from "./use-now.ts";
 
 const SCRIPT_PREVIEW_LINES = 8;
@@ -491,15 +493,9 @@ export const CodemodeRow = memo(function CodemodeRow({
                     <span>{t("thread.loadOutputFailed", { message: detailError })}</span>
                   </span>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn xs ghost"
-                  disabled={Boolean(detailPending)}
-                  onClick={onRetryDetail}
-                >
-                  {detailPending ? <span className="spin" /> : null}
-                  {detailPending ? t("thread.loadingOutput") : t("common.retry")}
-                </button>
+                <ToolOutputButton pending={detailPending} onClick={onRetryDetail}>
+                  {t("common.retry")}
+                </ToolOutputButton>
               </div>
             ) : null}
 
@@ -511,16 +507,13 @@ export const CodemodeRow = memo(function CodemodeRow({
                     <span>{t("thread.loadOutputFailed", { message: loadOutError })}</span>
                   </span>
                 ) : null}
-                <button type="button" className="btn xs ghost" disabled={loadingOutput} onClick={onLoadMore}>
-                  {loadingOutput ? <span className="spin" /> : null}
-                  {loadingOutput
-                    ? t("thread.loadingOutput")
-                    : loadOutError
-                      ? t("common.retry")
-                      : t("thread.loadMoreOutput", {
-                          bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
-                        })}
-                </button>
+                <ToolOutputButton pending={loadingOutput} onClick={onLoadMore}>
+                  {loadOutError
+                    ? t("common.retry")
+                    : t("thread.loadMoreOutput", {
+                        bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
+                      })}
+                </ToolOutputButton>
               </div>
             ) : null}
           </div>

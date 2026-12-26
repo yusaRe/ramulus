@@ -10,6 +10,7 @@ import type { GenuiLib, GenuiSurfaceDocument } from "@ramulus/core";
 
 import { ICON_PATHS } from "../../icon-paths.ts";
 import { standaloneClipboardCopy } from "../../platform-io.ts";
+import loadingDotsCss from "../../styles/loading-dots.css?raw";
 import {
   defaultGlassForAppearance,
   GLASS_DARK_DEFAULT,
@@ -1123,15 +1124,8 @@ const GENUI_NATIVE_KIT_CSS = `
 .rm-mermaid.is-zoomable:hover svg{opacity:0.94;}
 :where(img[data-rm-zoom],img[data-zoom],svg[data-rm-zoom],canvas[data-rm-zoom],.rm-zoomable){cursor:zoom-in;transition:opacity var(--motion-feedback,120ms) var(--ease-standard);}
 :where(img[data-rm-zoom],img[data-zoom],svg[data-rm-zoom],canvas[data-rm-zoom],.rm-zoomable):hover{opacity:0.94;}
-.rm-mermaid-loading{
-  display:inline-flex;align-items:center;gap:7px;
-  font-size:var(--text-caption,12px);color:var(--secondary);
-}
-.rm-mermaid-loading::before{
-  content:"";width:7px;height:7px;border-radius:999px;background:var(--brand-accent);
-  animation:rmPulse 1.4s var(--ease-standard) infinite;
-}
-@keyframes rmPulse{0%,100%{opacity:0.35;transform:scale(0.88);}50%{opacity:1;transform:scale(1);}}
+${loadingDotsCss}
+:root[data-rm-reduced-motion] .loading-dots > span{animation:none;}
 
 /* Host-bridged local/workspace images, Visual Showcase & Before/After Compare */
 img[data-rm-img]{display:block;max-width:100%;transition:opacity var(--motion-surface,180ms) var(--ease-standard);}
@@ -1725,7 +1719,6 @@ img[data-rm-img][data-rm-img-state="error"]{display:none;}
 .rm-media-stage.is-empty:not(.is-awaiting-frame) > .rm-video-wait{
   grid-area:2/1;align-self:end;gap:6px;background:transparent;color:var(--secondary);
 }
-.rm-media-stage:not(.is-awaiting-frame) .rm-video-placeholder{display:none;}
 .rm-media-stage.is-awaiting-frame > video{
   background:radial-gradient(ellipse at 50% 38%,color-mix(in oklab,var(--brand-accent) 9%,var(--surface)),var(--inset));
 }
@@ -1758,7 +1751,7 @@ img[data-rm-img][data-rm-img-state="error"]{display:none;}
 .rm-media-stage .rm-video-wait{
   grid-area:1/1;align-self:center;justify-self:center;z-index:2;pointer-events:none;
   display:inline-flex;flex-direction:row;align-items:center;gap:8px;border-radius:var(--radius-pill);
-  font-size:var(--text-caption);color:#fff;background:rgba(20,21,24,0.78);padding:8px 14px;
+  color:#fff;background:rgba(20,21,24,0.78);padding:10px;
   animation:rmVideoWaitIn var(--motion-feedback) var(--ease-standard) var(--motion-surface) both;
 }
 .rm-video-wait::before{
@@ -3424,12 +3417,19 @@ function buildGenuiBridgeScript(
     return typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
   }
 
+  function showLoadingDots(el, label) {
+    el.setAttribute("role", "status");
+    el.setAttribute("aria-label", label);
+    el.innerHTML = '<span class="loading-dots" aria-hidden="true"><span></span><span></span><span></span></span>';
+  }
   function renderMermaidInto(el, code, track) {
     if (!el || typeof code !== "string" || !code.trim()) return Promise.resolve("");
     var trimmed = code.trim();
     if (!el.classList.contains("rm-mermaid")) el.classList.add("rm-mermaid");
     if (!el.querySelector("svg")) {
-      el.innerHTML = '<span class="rm-mermaid-loading">' + escapeAttr(cfg.mermaidLoadingLabel || "Rendering diagram…") + '</span>';
+      var pending = document.createElement("span");
+      showLoadingDots(pending, cfg.mermaidLoadingLabel || "Rendering diagram…");
+      el.replaceChildren(pending);
     }
     if (track) {
       var found = false;
@@ -4558,7 +4558,7 @@ function buildGenuiBridgeScript(
     stage.classList.add("is-awaiting-frame");
     wait.hidden = false;
     wait.setAttribute("role", "status");
-    wait.textContent = lbl("loadingMedia", "Loading media…");
+    wait.setAttribute("aria-label", lbl("loadingMedia", "Loading media…"));
     var mark = document.createElement("span");
     mark.className = "rm-video-placeholder";
     mark.setAttribute("aria-hidden", "true");
@@ -4999,7 +4999,8 @@ function buildGenuiBridgeScript(
     wait.setAttribute("role", "status");
     function setPending(label) {
       wait.hidden = !label;
-      if (label && wait.textContent !== label) wait.textContent = label;
+      if (label) wait.setAttribute("aria-label", label);
+      else wait.removeAttribute("aria-label");
       stage.setAttribute("aria-busy", label || waitingForSource ? "true" : "false");
     }
     function ready() {
@@ -5519,6 +5520,7 @@ function buildGenuiBridgeScript(
             wrapStage.setAttribute("aria-busy", "false");
             var status = wrapStage.querySelector(".rm-video-wait") || document.createElement("div");
             status.className = "rm-media-status is-error";
+            status.removeAttribute("aria-label");
             status.hidden = false;
             status.setAttribute("role", "status");
             status.textContent = lbl("mediaUnavailable", "Media preview unavailable");
@@ -5656,8 +5658,7 @@ function buildGenuiBridgeScript(
           var stEl = document.createElement("div");
           stEl.className = isAudio ? "rm-media-status" : "rm-media-status rm-video-wait";
           stage.setAttribute("aria-busy", "true");
-          stEl.setAttribute("role", "status");
-          if (isAudio) stEl.textContent = lbl("loadingMedia", "Loading media…");
+          if (isAudio) showLoadingDots(stEl, lbl("loadingMedia", "Loading media…"));
           else showVideoPlaceholder(stage, stEl);
           stage.appendChild(stEl);
           var media = document.createElement(isAudio ? "audio" : "video");
@@ -6020,7 +6021,8 @@ function buildGenuiBridgeScript(
           renderCodeCardInto(el, inlineText, { path: resolvedPath, lang: lang, title: title, startLine: range.startLine || 1 });
         } else if (resolvedPath) {
           el.classList.add("rm-code-card");
-          el.innerHTML = '<div class="rm-media-status">' + escapeAttr(lbl("loadingSnippet", "Loading snippet…")) + "</div>";
+          el.innerHTML = '<div class="rm-media-status"></div>';
+          showLoadingDots(el.firstElementChild, lbl("loadingSnippet", "Loading snippet…"));
           readFileViaHost(resolvedPath, range).then(function(res) {
             if (!el.isConnected) return;
             renderCodeCardInto(el, res.content || "", { path: res.path || resolvedPath, lang: lang, title: title, startLine: res.startLine || 1 });
@@ -6178,7 +6180,8 @@ function buildGenuiBridgeScript(
           renderDiffCardInto(el, inlinePatch, { path: path, title: title });
         } else if (path) {
           el.classList.add("rm-diff-card");
-          el.innerHTML = '<div class="rm-media-status">' + escapeAttr(lbl("loadingDiff", "Loading diff…")) + "</div>";
+          el.innerHTML = '<div class="rm-media-status"></div>';
+          showLoadingDots(el.firstElementChild, lbl("loadingDiff", "Loading diff…"));
           readDiffViaHost(path, { area: area }).then(function(res) {
             if (!el.isConnected) return;
             renderDiffCardInto(el, res.patch || "", { path: res.path || path, title: title });
@@ -6246,6 +6249,7 @@ function buildGenuiBridgeScript(
       root.dataset.density = snap.density || "standard";
       root.dataset.glass = snap.glass || "on";
       root.dataset.tier = snap.tier || "wide";
+      root.toggleAttribute("data-rm-reduced-motion", Boolean(snap.reducedMotion));
       if (snap.themeTransition) root.dataset.themeTransition = snap.themeTransition;
       else delete root.dataset.themeTransition;
       if (snap.fontSmoothing) root.dataset.fontSmoothing = snap.fontSmoothing;

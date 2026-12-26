@@ -2,6 +2,7 @@
 // Unified concentric Location Capsule trigger + Tier-4 frosted-glass Project & Workspace pickers
 // (auto-upgraded to GPU-composited BottomSheets on mobile) with ProjectAvatar & WorkspaceAvatar icons,
 // worktree-family grouping, compact paths, branch & remote Host badges, instant search, and keyboard nav.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./new-agent-orchestration.css";
 import type { HostSourceSummary } from "@ramulus/client";
 import type { Agent, Host, Project, Workspace } from "@ramulus/core";
@@ -1219,7 +1220,7 @@ function WorktreeBaseOptions({
           </button>
         ) : loading || !options.length ? (
           <div className="mi" role="status">
-            {t(loading ? "common.loading" : "composer.trigger.none")}
+            {loading ? <SurfacePending variant="inline" /> : t("composer.trigger.none")}
           </div>
         ) : null}
       </div>

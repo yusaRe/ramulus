@@ -22,6 +22,7 @@ import { Icon } from "../icons.tsx";
 import { useShell } from "../shell/context.ts";
 import { newId } from "../state/ui-store.ts";
 import { Disclosure } from "../ui/Disclosure.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 
 import { EditorInspector, icons, type Panel, usePanelNames } from "./EditorInspector.tsx";
 import { EditorTimebar, type TrimPreview } from "./EditorTimebar.tsx";
@@ -86,11 +87,7 @@ function Output({ workspace, project, suspended }: { workspace: string; project:
           <img alt={project.title} className="vs-master" src={result.url} onError={result.fail} />
         )
       ) : null}
-      {result?.error ? (
-        <MediaRetry media={result} />
-      ) : !result ? (
-        <small role="status">{t("common.loading")}</small>
-      ) : null}
+      {result?.error ? <MediaRetry media={result} /> : !result ? <SurfacePending variant="inline" /> : null}
       <div className="vs-row">
         {(["master", "preview", "subtitles", "cover", "report"] as const).map((key) => {
           const path = outputs[key];

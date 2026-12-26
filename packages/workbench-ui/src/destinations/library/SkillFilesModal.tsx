@@ -7,6 +7,7 @@ import { Markdown } from "../../markdown.tsx";
 import { copyClientText } from "../../platform-io.ts";
 import { useShell } from "../../shell/context.ts";
 import { useDialogDismiss, useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { estimateTokens } from "./shared.tsx";
 
 export function ReaderPath({ path }: { path: string }) {
@@ -382,7 +383,7 @@ export function SkillFilesModal({
     <div className={embedded ? "lr-files" : "lib-modal-shell"}>
       <div className={embedded ? "lr-inner" : "lib-modal-scroll"}>
         {loadingList && !fileList ? (
-          <p className="empty-note">{t("library.loading")}</p>
+          <SurfacePending variant="lines" labelKey="library.loading" />
         ) : (
           <div className="lib-multifile-editor">
             {!embedded || (fileList?.files.length ?? 0) > 1 ? (
@@ -546,7 +547,7 @@ export function SkillFilesModal({
 
               {fileList ? <ReaderPath path={fileList.linkedDir ?? fileList.dirPath} /> : null}
               {loadingFile ? (
-                <p className="empty-note">{t("library.loading")}</p>
+                <SurfacePending variant="lines" labelKey="file.loading" />
               ) : activeSummary?.binary ? (
                 <div className="notice">{t("library.skill.binaryNote", { size: activeSummary.size })}</div>
               ) : (

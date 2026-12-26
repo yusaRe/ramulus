@@ -1608,7 +1608,8 @@ export function useCompanionTurnTrace(
   const [entries, setEntries] = useState<Record<string, unknown>[]>([]);
   const [total, setTotal] = useState(0);
   const [hasMore, setHasMore] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [pending, setPending] = useState<"refresh" | "more" | null>(null);
+  const request = useRef<AbortController | null>(null);
   const [error, setError] = useState<string | null>(null);
   const offsetRef = useRef(0);
 
@@ -1616,24 +1617,38 @@ export function useCompanionTurnTrace(
     async (reset: boolean) => {
       if (!companionId || !turnId || !hostStore.client.companion) return null;
       const offset = reset ? 0 : offsetRef.current;
-      setLoading(true);
+      request.current?.abort();
+      const controller = new AbortController();
+      request.current = controller;
+      const { signal } = controller;
+      setPending(reset ? "refresh" : "more");
       setError(null);
       try {
+        // Skip a first read superseded during the same commit, including Strict Mode remounts.
+        if (reset) {
+          await Promise.resolve();
+          if (signal.aborted) return null;
+        }
         const page: CompanionTurnTracePage = await hostStore.client.companion.turnTrace(companionId, turnId, {
+          signal,
           offset,
           limit: pageSize,
           ...(filter.trim() ? { filter: filter.trim() } : {}),
         });
+        if (signal.aborted) return null;
         setEntries((prev) => (reset ? page.entries : [...prev, ...page.entries]));
         offsetRef.current = offset + page.entries.length;
         setTotal(page.total);
         setHasMore(page.hasMore);
         return page;
       } catch (err) {
-        setError(formatUserError(err));
+        if (!signal.aborted) setError(formatUserError(err));
         return null;
       } finally {
-        setLoading(false);
+        if (!signal.aborted) {
+          request.current = null;
+          setPending(null);
+        }
       }
     },
     [filter, hostStore, pageSize, companionId, turnId],
@@ -1646,13 +1661,25 @@ export function useCompanionTurnTrace(
     setHasMore(false);
     if (companionId && turnId) {
       void fetchPage(true);
+    } else {
+      setPending(null);
     }
+    return () => request.current?.abort();
   }, [fetchPage, companionId, turnId]);
 
   const loadMore = useCallback(() => fetchPage(false), [fetchPage]);
   const refresh = useCallback(() => fetchPage(true), [fetchPage]);
 
-  return { entries, total, hasMore, loading, error, loadMore, refresh };
+  return {
+    entries,
+    total,
+    hasMore,
+    loading: pending !== null,
+    loadingMore: pending === "more",
+    error,
+    loadMore,
+    refresh,
+  };
 }
 
 /** Strictly private three-tier Companion Memory (`MEMORY.md`, `memory/<topic>.md`, `memory/.archive/`) + silent run history & rollback hook. */

@@ -1,6 +1,7 @@
 // Guided creation & multi-source import dialogs (DESIGN.md Interaction surfaces).
 // Supports local multi-folder pick, bounded root-folder scanning (3 strategies),
 // GitHub / Git URL cloning, new folder/Git init, target-Host selection, and cross-Host linking.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./creation-dialogs.css";
 import { findGitCloneProgress, type HostSourceSummary, newCommandId } from "@ramulus/client";
 import {
@@ -2319,8 +2320,7 @@ function AddWorkspaceDialog({
 
                 {ghState.loading ? (
                   <div className="ws-gh-loading">
-                    <span className="spin" />
-                    <span>{t("create.clone.ghLoading")}</span>
+                    <SurfacePending variant="lines" labelKey="create.clone.ghLoading" />
                   </div>
                 ) : ghState.data?.available ? (
                   <div className="gh-repo-picker">

@@ -562,7 +562,9 @@ describe("RemoteAccessCard, StepUpUnlockCard & WebLanQrPairCard", () => {
       await waitFor(() => expect(getRemoteSpy).toHaveBeenCalledTimes(1));
 
       // While getRemoteAccess is in flight, never flash the amber localhost-only warning or 127.0.0.1 pill
-      expect(screen.getByText("Detecting reachable addresses…")).toBeTruthy();
+      const detecting = { name: "Detecting reachable addresses…" };
+      expect(screen.getByRole("progressbar", detecting)).toBeTruthy();
+      expect(screen.queryByText(detecting.name)).toBeNull();
       expect(screen.queryByText(/Only localhost \(127\.0\.0\.1\)/i)).toBeNull();
       expect(screen.queryByRole("button", { name: /127\.0\.0\.1:4317/ })).toBeNull();
 
@@ -578,14 +580,14 @@ describe("RemoteAccessCard, StepUpUnlockCard & WebLanQrPairCard", () => {
         }),
       );
       expect(await screen.findByRole("button", { name: "http://192.168.1.22:4317" })).toBeTruthy();
-      expect(screen.queryByText("Detecting reachable addresses…")).toBeNull();
+      expect(screen.queryByRole("progressbar", detecting)).toBeNull();
       expect(screen.queryByText(/Only localhost \(127\.0\.0\.1\)/i)).toBeNull();
 
       // Unmount and remount (simulating switching Settings tabs) -> renders cached origins synchronously on frame 0!
       rerender(<Wrapper show={false} />);
       rerender(<Wrapper show />);
       expect(screen.getByRole("button", { name: "http://192.168.1.22:4317" })).toBeTruthy();
-      expect(screen.queryByText("Detecting reachable addresses…")).toBeNull();
+      expect(screen.queryByRole("progressbar", detecting)).toBeNull();
       expect(screen.queryByText(/Only localhost \(127\.0\.0\.1\)/i)).toBeNull();
       expect(getRemoteSpy).toHaveBeenCalledTimes(1);
     } finally {

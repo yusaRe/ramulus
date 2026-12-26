@@ -62,6 +62,7 @@ import { ComposioConnectCards } from "../ui/ComposioConnectCard.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { motionTime } from "../ui/gesture-motion.ts";
 import type { MenuItem } from "../ui/overlays.tsx";
+import { LoadingDots } from "../ui/SurfacePending.tsx";
 import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import { observeReadingOffset } from "../ui/virtual-scroll.ts";
 import { writeClipboardText } from "../workbench/actions.tsx";
@@ -1188,16 +1189,6 @@ function appendTailMessage(
   return { messages, items: nextItems, messageItemIndexes, getItemKey: (index) => nextItems[index]?.key ?? index };
 }
 
-function StreamDots() {
-  return (
-    <span className="companion-stream-dots" aria-hidden="true">
-      <span />
-      <span />
-      <span />
-    </span>
-  );
-}
-
 type ReplyPhase = Exclude<CompanionStreamPhase["phase"], "queued" | "waiting">;
 
 /** Measure only ordinary progress. Links, cards and active search results
@@ -1284,7 +1275,7 @@ function CompanionTypingBubble({ phase }: { phase: ReplyPhase | null }) {
   return (
     <>
       <div className="companion-typing-bubble">
-        <StreamDots />
+        <LoadingDots className="companion-stream-dots" />
         {label ? (
           <span className="companion-typing-label ell">
             <ActivityLabel active>{label}</ActivityLabel>
@@ -2663,10 +2654,12 @@ export const CompanionStream = memo(function CompanionStream({
                   className="companion-stream-pager-pill"
                   disabled={loadingOlder}
                   aria-busy={loadingOlder || undefined}
+                  aria-label={showOlderLoading ? t("conv.loading") : undefined}
                   onClick={() => void triggerLoadOlder(true)}
                 >
-                  {showOlderLoading ? <StreamDots /> : <Icon name="arrowUp" cls="xs" />}
-                  <span>{showOlderLoading ? t("conv.loading") : t("companion.stream.loadOlder")}</span>
+                  <Icon name="arrowUp" cls="xs" />
+                  <span>{t("companion.stream.loadOlder")}</span>
+                  {showOlderLoading ? <LoadingDots className="companion-stream-dots" /> : null}
                 </button>
               </div>
             </div>
@@ -2818,10 +2811,12 @@ export const CompanionStream = memo(function CompanionStream({
                   className="companion-stream-pager-pill"
                   disabled={loadingNewer}
                   aria-busy={loadingNewer || undefined}
+                  aria-label={showNewerLoading ? t("conv.loading") : undefined}
                   onClick={() => void triggerLoadNewer(true)}
                 >
-                  {showNewerLoading ? <StreamDots /> : <Icon name="arrowDown" cls="xs" />}
-                  <span>{showNewerLoading ? t("conv.loading") : t("companion.stream.loadNewer")}</span>
+                  <Icon name="arrowDown" cls="xs" />
+                  <span>{t("companion.stream.loadNewer")}</span>
+                  {showNewerLoading ? <LoadingDots className="companion-stream-dots" /> : null}
                 </button>
               </div>
             </div>

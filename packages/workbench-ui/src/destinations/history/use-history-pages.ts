@@ -106,7 +106,10 @@ export function useHistoryPages(query: Query, refreshNonce: number, options: { p
         setResult({ request, first: null, data: null, error: formatUserError(error, t), denied: isDenied(error) });
       }
     };
-    void read();
+    // A focus change or Strict Mode remount can retire this read in the same commit.
+    queueMicrotask(() => {
+      if (!signal.aborted) void read();
+    });
     return () => controller.abort();
   }, [api, scope, hidden, settled, request, query, host, pickerKey, refreshNonce, t]);
 
@@ -184,7 +187,7 @@ export function useHistoryPages(query: Query, refreshNonce: number, options: { p
         ? "history.shortQueryHint"
         : null,
     loading: Boolean(api && scope && !settled),
-    loadingMore: loadingMore || !settled,
+    loadingMore,
     loadMore,
     error: scope ? (current?.error ?? null) : t("err.forbidden"),
   } as const;

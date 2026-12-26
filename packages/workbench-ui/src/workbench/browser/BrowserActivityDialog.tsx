@@ -4,6 +4,7 @@ import { useLocale, useT } from "../../i18n.tsx";
 import { Icon } from "../../icons.tsx";
 import type { BrowserActivity, BrowserActivityAction, BrowserDownload } from "../../platform.ts";
 import type { ShellApi } from "../../shell/api.ts";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 
 type Section = "downloads" | "permissions";
 
@@ -61,11 +62,7 @@ function ActivityDialog({ api, profileId, section }: { api: ShellApi; profileId:
           </button>
         </div>
       ) : null}
-      {!rows && !error ? (
-        <p className="wbb-dlg-empty" role="status">
-          {t("common.loading")}
-        </p>
-      ) : null}
+      {!rows && !error ? <SurfacePending variant="lines" labelKey="common.loading" /> : null}
       {rows?.length === 0 ? (
         <p className="wbb-dlg-empty">{t(section === "downloads" ? "browser.noDownloads" : "browser.noGrants")}</p>
       ) : null}

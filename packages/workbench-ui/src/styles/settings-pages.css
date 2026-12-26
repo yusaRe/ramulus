@@ -2800,11 +2800,6 @@
 .remote-origin-pill.is-loading:active {
   transform: none;
 }
-.remote-origin-pill.is-loading .spin {
-  width: 12px;
-  height: 12px;
-  flex: none;
-}
 .remote-origin-pill.is-selected {
   background: var(--selection);
   color: var(--selection-text);
@@ -3070,10 +3065,6 @@
 }
 .voice-scope-note {
   margin: 14px 0;
-}
-.voice-loading {
-  padding: 20px 0;
-  font-size: var(--text-meta);
 }
 .voice-error-row {
   display: flex;

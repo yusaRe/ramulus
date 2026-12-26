@@ -87,7 +87,7 @@ import { openVideoStudio } from "../studio/entry.ts";
 import { studioOutlet } from "../studio/float.ts";
 import { formDialog } from "../ui/form-dialog.tsx";
 import { hoverCard } from "../ui/HoverCard.tsx";
-import { deferredSurface } from "../ui/lazy-chunk.tsx";
+import { deferredSurface, SurfacePending } from "../ui/lazy-chunk.tsx";
 import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import { ActivitySlot } from "./ActivitySection.tsx";
 import { ExecChip } from "./AgentPicker.tsx";
@@ -177,13 +177,17 @@ import { useSlashCommands } from "./use-slash-commands.ts";
 import { useVoiceDictation } from "./use-voice-dictation.ts";
 import { VoiceDictationBar, VoiceDictationButton } from "./VoiceDictationBar.tsx";
 
-const ComposerOrchChip = deferredSurface(() =>
-  import("./DraftOrchPickers.tsx").then((m) => ({ default: m.ComposerOrchChip })),
+const ComposerOrchChip = deferredSurface(
+  () => import("./DraftOrchPickers.tsx").then((m) => ({ default: m.ComposerOrchChip })),
+  <SurfacePending variant="inline" />,
 );
 const BuiltinSkillsPopover = deferredSurface(() =>
   import("./BuiltinSkillsPicker.tsx").then((m) => ({ default: m.BuiltinSkillsPopover })),
 );
-const QuestionQueue = deferredSurface(() => import("./QuestionDock.tsx").then((m) => ({ default: m.QuestionQueue })));
+const QuestionQueue = deferredSurface(
+  () => import("./QuestionDock.tsx").then((m) => ({ default: m.QuestionQueue })),
+  <SurfacePending variant="inline" />,
+);
 
 /** Preloads lazy QuestionDock surface so queued/question dock renders synchronously on frame 0. */
 export const preloadQuestionDock = (): Promise<void> => QuestionQueue.preload();

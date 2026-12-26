@@ -12,7 +12,7 @@ import { EmptyState } from "../../ui/EmptyState.tsx";
 import type { MenuItem } from "../../ui/overlays.tsx";
 import { clipTableBody } from "../../ui/table-scroll.ts";
 import { writeClipboardText } from "../actions.tsx";
-import { observeNonZeroElementRect, triggerBlobDownload } from "./Controls.tsx";
+import { observeNonZeroElementRect, PreviewSkeleton, triggerBlobDownload } from "./Controls.tsx";
 import { PreviewHeaderControls, usePreviewHeaderMenu } from "./header-slot.tsx";
 import {
   buildSearchCorpus,
@@ -176,9 +176,7 @@ export function CsvPreview({
   if (!activeParsed) {
     return (
       <div className="preview-body table-viewer">
-        <div className="empty-note preview-status" role="status">
-          <span className="spin" /> {t("preview.parsing")}
-        </div>
+        <PreviewSkeleton kind="table" label={t("preview.parsing")} />
       </div>
     );
   }
@@ -766,8 +764,8 @@ function SheetGrid({
           </button>
         ) : null}
         {parsing ? (
-          <span className="preview-meta" role="status" style={PARSING_PILL_STYLE}>
-            <span className="spin" />
+          <span className="preview-meta" role="status" aria-label={t("preview.parsing")} style={PARSING_PILL_STYLE}>
+            <span className="spin" aria-hidden="true" />
           </span>
         ) : null}
       </PreviewHeaderControls>

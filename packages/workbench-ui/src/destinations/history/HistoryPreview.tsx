@@ -15,6 +15,7 @@ import { ExecLogo, Glyph, Icon } from "../../icons.tsx";
 import type { FileOpenTargetOptions } from "../../markdown.tsx";
 import { historyCopyItems } from "../../model/entity-copy.ts";
 import { useShell, useTabHidden } from "../../shell/context.ts";
+import { LoadMoreButton } from "../../ui/LoadMoreButton.tsx";
 import { foldSubmenu, type MenuItem, useOverlays } from "../../ui/overlays.tsx";
 import { focusComposerForTarget, openAgentDraftWithContext, writeClipboardText } from "../../workbench/actions.tsx";
 import { SessionIdBadge } from "../../workbench/EntityIdChip.tsx";
@@ -29,6 +30,7 @@ import {
 import { fileMentions } from "../../workbench/model/mentions.ts";
 import { copyRichMarkdown } from "../../workbench/rich-copy.ts";
 import { type ThreadActions, type ThreadMeta, ThreadSnapshotTurn } from "../../workbench/Thread.tsx";
+import { ThreadLoading } from "../../workbench/ThreadLoading.tsx";
 import {
   attachQuoteToTarget,
   buildQuoteSnippetMaterial,
@@ -727,8 +729,8 @@ export function HistoryPreview({
 
       <div ref={scrollRef} className="hist-prev-body" data-hist-session={session.key}>
         {loading ? (
-          <div className="hist-prev-state" aria-busy="true">
-            <span className="spin" />
+          <div className="col hist-transcript">
+            <ThreadLoading compact />
           </div>
         ) : error ? (
           <div className="hist-prev-state is-err">
@@ -739,15 +741,14 @@ export function HistoryPreview({
           <div className="col hist-transcript">
             {convData?.hasMore ? (
               <div className="hist-prev-older">
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={loadingOlder || !canLoadOlder}
+                <LoadMoreButton
+                  className="sm"
+                  pending={loadingOlder}
+                  disabled={!canLoadOlder}
+                  icon="arrowUp"
+                  label={t("history.preview.loadOlder")}
                   onClick={() => void handleLoadOlder()}
-                >
-                  {loadingOlder ? <span className="spin" /> : <Icon name="arrowUp" cls="xs" />}
-                  <span>{t("history.preview.loadOlder")}</span>
-                </button>
+                />
               </div>
             ) : null}
             {groupedRamulus.length === 0 ? (

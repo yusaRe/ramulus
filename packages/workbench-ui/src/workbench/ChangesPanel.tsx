@@ -3,6 +3,8 @@
 
 import { fileCopyItems } from "../model/entity-copy.ts";
 import { fileRevealItems } from "../model/file-reveal.ts";
+import { LoadMoreButton } from "../ui/LoadMoreButton.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./changes.css";
 import type {
   ChangedFile,
@@ -411,6 +413,7 @@ export const ChangesPanel = memo(function ChangesPanel({
   const [expandedCommits, setExpandedCommits] = useState<Record<string, boolean>>({});
   const [extraCommits, setExtraCommits] = useState<WorkspaceCommit[]>([]);
   const [extraHasMore, setExtraHasMore] = useState<boolean | null>(null);
+  const commitPage = useRef<AbortController | null>(null);
   const [loadingMoreCommits, setLoadingMoreCommits] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -432,6 +435,14 @@ export const ChangesPanel = memo(function ChangesPanel({
   const [committing, setCommitting] = useState(false);
   const [commitError, setCommitError] = useState<string | null>(null);
 
+  const resetCommitPages = useCallback(() => {
+    commitPage.current?.abort();
+    commitPage.current = null;
+    setExtraCommits((previous) => (previous.length ? [] : previous));
+    setExtraHasMore(null);
+    setLoadingMoreCommits(false);
+  }, []);
+
   // Reset ephemeral workspace-local UI state in place when switching workspaces without remounting.
   useEffect(() => {
     if (prevWsRef.current === ws) return;
@@ -439,16 +450,14 @@ export const ChangesPanel = memo(function ChangesPanel({
     manualRefreshIdRef.current = null;
     setCommitQuery("");
     setExpandedCommits({});
-    setExtraCommits([]);
-    setExtraHasMore(null);
-    setLoadingMoreCommits(false);
+    resetCommitPages();
     setErrorExpanded(false);
     setMenuRowKey(null);
     setRecheckingHost(false);
     setBusyKeys(new Set());
     setCommitting(false);
     setCommitError(null);
-  }, [ws]);
+  }, [resetCommitPages, ws]);
 
   const canWrite =
     !workspace.unavailable &&
@@ -501,14 +510,13 @@ export const ChangesPanel = memo(function ChangesPanel({
 
   // Reset paginated extra commits whenever the first page reloads with fresh data.
   const firstPageHeadHash = commitsResource.data?.commits[0]?.hash ?? null;
-  const prevFirstPageRef = useRef<string | null>(firstPageHeadHash);
+  const prevFirstPageRef = useRef(firstPageHeadHash);
   useEffect(() => {
     if (prevFirstPageRef.current !== firstPageHeadHash) {
       prevFirstPageRef.current = firstPageHeadHash;
-      setExtraCommits([]);
-      setExtraHasMore(null);
+      resetCommitPages();
     }
-  }, [firstPageHeadHash]);
+  }, [firstPageHeadHash, resetCommitPages]);
 
   const allCommits = useMemo(() => {
     const base = commitsResource.data?.commits ?? [];
@@ -556,6 +564,7 @@ export const ChangesPanel = memo(function ChangesPanel({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      commitPage.current?.abort();
     };
   }, []);
 
@@ -940,15 +949,25 @@ export const ChangesPanel = memo(function ChangesPanel({
     triggerHaptic(api.platform, api.ui, "light");
     lastAutoRefreshRef.current = Date.now();
     if (activeTab === "commits" && commitsAvailable) {
-      setExtraCommits([]);
-      setExtraHasMore(null);
+      resetCommitPages();
       void reloadFeedback.run(() => commitsResource.refresh(true));
       host.loadWorkspaceChanges(ws, { force: true, silent: true });
       return;
     }
     manualRefreshIdRef.current = reloadFeedback.begin();
     host.loadWorkspaceChanges(ws, { force: true });
-  }, [activeTab, api.platform, api.ui, commitsAvailable, commitsResource.refresh, host, live, reloadFeedback, ws]);
+  }, [
+    activeTab,
+    api.platform,
+    api.ui,
+    commitsAvailable,
+    commitsResource.refresh,
+    host,
+    live,
+    reloadFeedback,
+    resetCommitPages,
+    ws,
+  ]);
 
   const recheckHostAndRefresh = useCallback(async () => {
     if (recheckingHost) return;
@@ -965,20 +984,30 @@ export const ChangesPanel = memo(function ChangesPanel({
   }, [host.directory, recheckingHost, refresh, ws]);
 
   const loadMoreCommits = useCallback(async () => {
-    if (loadingMoreCommits || !live || !host.client.workspaceCommits) return;
+    if (commitPage.current || !live || !host.client.workspaceCommits) return;
+    const controller = new AbortController();
+    commitPage.current = controller;
+    const { signal } = controller;
     setLoadingMoreCommits(true);
     try {
-      const next = await host.client.workspaceCommits(ws, { limit: COMMITS_PAGE_SIZE, skip: allCommits.length });
-      if (!mountedRef.current) return;
+      const next = await host.client.workspaceCommits(
+        ws,
+        { limit: COMMITS_PAGE_SIZE, skip: allCommits.length },
+        signal,
+      );
+      if (signal.aborted) return;
       setExtraCommits((prev) => [...prev, ...next.commits]);
       setExtraHasMore(next.hasMore);
     } catch (err: unknown) {
-      if (!mountedRef.current) return;
+      if (signal.aborted) return;
       api.overlays.toast(formatUserError(err, t), { kind: "err" });
     } finally {
-      if (mountedRef.current) setLoadingMoreCommits(false);
+      if (!signal.aborted) {
+        commitPage.current = null;
+        setLoadingMoreCommits(false);
+      }
     }
-  }, [allCommits.length, api.overlays, host.client, live, loadingMoreCommits, t, ws]);
+  }, [allCommits.length, api.overlays, host.client, live, t, ws]);
 
   const toggleCommitExpanded = useCallback((hash: string) => {
     setExpandedCommits((prev) => ({ ...prev, [hash]: !prev[hash] }));
@@ -2002,10 +2031,13 @@ function CommitsTabContent({
       </ul>
       {hasMore && !needle ? (
         <div className="ccomm-more">
-          <button type="button" className="btn sm ghost" disabled={loadingMore || !live} onClick={onLoadMore}>
-            {loadingMore ? <span className="spin" /> : null}
-            <span>{t("changes.commitsLoadMore")}</span>
-          </button>
+          <LoadMoreButton
+            className="sm ghost"
+            pending={loadingMore}
+            disabled={!live}
+            label={t("changes.commitsLoadMore")}
+            onClick={onLoadMore}
+          />
         </div>
       ) : null}
     </div>
@@ -2134,8 +2166,7 @@ const CommitListRow = memo(function CommitListRow({
         <div className="ccomm-body">
           {detail.loading && !detail.data ? (
             <div className="ccomm-loading">
-              <span className="spin" />
-              <span>{t("changes.loading")}</span>
+              <SurfacePending variant="lines" labelKey="changes.loading" />
             </div>
           ) : detail.error && !detail.data ? (
             <div className="ccomm-err">

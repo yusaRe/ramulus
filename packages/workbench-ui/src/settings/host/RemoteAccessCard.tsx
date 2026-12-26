@@ -20,6 +20,7 @@ import { useShell } from "../../shell/context.ts";
 import { triggerHaptic } from "../../shell/environment.ts";
 import { Disclosure } from "../../ui/Disclosure.tsx";
 import { QrCode } from "../../ui/QrCode.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { writeClipboardText } from "../../workbench/actions.tsx";
 import { broadcastStepUpStatus } from "../agents/use-step-up.ts";
 import { CommandLine, Row, SetSection } from "../controls.tsx";
@@ -678,9 +679,8 @@ export function WebLanQrPairCard() {
           <div className="remote-origin-picker">
             <span className="lbl">{t("pair.qr.selectUrl")}</span>
             <div className="remote-origin-pills" aria-busy="true">
-              <span className="pill remote-origin-pill is-loading" role="status">
-                <span className="spin" aria-hidden="true" />
-                <span>{t("pair.qr.detectingOrigins")}</span>
+              <span className="pill remote-origin-pill is-loading">
+                <SurfacePending variant="inline" labelKey="pair.qr.detectingOrigins" />
               </span>
             </div>
           </div>

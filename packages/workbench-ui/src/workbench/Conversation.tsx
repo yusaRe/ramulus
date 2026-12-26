@@ -51,7 +51,9 @@ import { primaryChord, resolveShortcutEvent } from "../state/shortcuts.ts";
 import { composerOf, newId, useUi } from "../state/ui-store.ts";
 import { EmptyState } from "../ui/EmptyState.tsx";
 import { formDialog } from "../ui/form-dialog.tsx";
+import { LoadMoreButton } from "../ui/LoadMoreButton.tsx";
 import { foldSubmenu, type MenuItem } from "../ui/overlays.tsx";
+import { LoadingDots, SurfacePending } from "../ui/SurfacePending.tsx";
 import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import { ActivitySlot } from "./ActivitySection.tsx";
 import {
@@ -127,7 +129,7 @@ import {
   type ThreadViewHandle,
   type TurnBranchInfo,
 } from "./Thread.tsx";
-import { ThreadLoading } from "./ThreadLoading.tsx";
+import { ThreadLoading, ThreadPanePending } from "./ThreadLoading.tsx";
 import {
   attachQuoteToTarget,
   buildQuoteSnippetMaterial,
@@ -1621,7 +1623,9 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   );
 
   const olderBusy = loadingOlder || Boolean(conv?.loadingOlder);
+  const newerBusy = loadingNewer || Boolean(conv?.loadingNewer);
   const showOlderLoading = useDelayedPending(olderBusy, 180);
+  const showReturningLatest = useDelayedPending(returningLatest, 180);
 
   useEffect(() => {
     const root = scrollRef.current;
@@ -2090,12 +2094,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const newestCursor = conv?.hasNewer && conv.newestTurnIndex != null ? conv.newestTurnIndex : null;
   const canAutoLoadOlder = Boolean(oldestCursor != null && !olderBusy && !olderError && api.host.loadOlderTurns);
   const canAutoLoadNewer = Boolean(
-    newestCursor != null &&
-      !loadingNewer &&
-      !conv?.loadingNewer &&
-      !returningLatest &&
-      !newerError &&
-      api.host.loadNewerTurns,
+    newestCursor != null && !newerBusy && !returningLatest && !newerError && api.host.loadNewerTurns,
   );
   const autoPagingRef = useRef({
     pinned,
@@ -4687,16 +4686,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
     [agentId, api, paneId, t],
   );
 
-  if (!hasSnapshot)
-    return (
-      <div className="conv">
-        <div className="scroll-stage" data-shell-swipe="reading">
-          <div className="scroll">
-            <div className="col">{historyRecovery ?? <ThreadLoading />}</div>
-          </div>
-        </div>
-      </div>
-    );
+  if (!hasSnapshot) return <ThreadPanePending recovery={historyRecovery} />;
 
   if (!agent && firstPrompt)
     return (
@@ -4724,16 +4714,23 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
   const showThreadHost = !mobile && isSplitMultiHost && Boolean(wsSource);
   const readNoticeClass = findOpen ? "conv-findbar-status" : "thread-cache-banner";
   const readNotice = jumpRead ? (
-    <div className={readNoticeClass} role="status">
-      {jumpRead.error ? <Icon name="info" cls="xs" /> : <span className="spin" />}
-      <span className="grow">
-        {jumpRead.error ? t("thread.loadTurnFailed", { message: jumpRead.error }) : t("conv.loading")}
-      </span>
+    <div className={readNoticeClass} role="status" aria-label={jumpRead.error ? undefined : t("conv.loading")}>
       {jumpRead.error ? (
-        <button type="button" className="btn xs ghost" disabled={!live} onClick={() => readAround(jumpRead.turn, true)}>
-          {t("common.retry")}
-        </button>
-      ) : null}
+        <>
+          <Icon name="info" cls="xs" />
+          <span className="grow">{t("thread.loadTurnFailed", { message: jumpRead.error })}</span>
+          <button
+            type="button"
+            className="btn xs ghost"
+            disabled={!live}
+            onClick={() => readAround(jumpRead.turn, true)}
+          >
+            {t("common.retry")}
+          </button>
+        </>
+      ) : (
+        <span className="spin" aria-hidden="true" />
+      )}
     </div>
   ) : conv?.status === "ready" && conv.error && !latestError ? (
     <div className={readNoticeClass} role="status">
@@ -4792,10 +4789,7 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               {trimmedFindQuery ? (
                 <span className="conv-findbar-count num" aria-live="polite">
                   {findSearching ? (
-                    <>
-                      <span className="spin" />
-                      <span>{t("chat.findSearching")}</span>
-                    </>
+                    <SurfacePending variant="inline" labelKey="chat.findSearching" />
                   ) : findHits.length > 0 ? (
                     t("chat.findMatches", { current: safeFindIdx + 1, total: findHits.length })
                   ) : (
@@ -4997,20 +4991,12 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
                       className="thread-older-pill"
                       disabled={olderBusy || !live}
                       aria-busy={olderBusy || undefined}
+                      aria-label={showOlderLoading ? t("thread.loadingOlder") : undefined}
                       onClick={() => void loadOlder({ manual: true })}
                     >
-                      {showOlderLoading ? (
-                        <span className="thread-older-dots" aria-hidden="true">
-                          <span />
-                          <span />
-                          <span />
-                        </span>
-                      ) : (
-                        <Icon name="arrowUp" cls="xs" />
-                      )}
-                      <span className="thread-older-label">
-                        {showOlderLoading ? t("thread.loadingOlder") : t("thread.loadOlder")}
-                      </span>
+                      <Icon name="arrowUp" cls="xs" />
+                      <span className="thread-older-label">{t("thread.loadOlder")}</span>
+                      {showOlderLoading ? <LoadingDots className="thread-older-dots" /> : null}
                     </button>
                   </div>
                 )}
@@ -5275,26 +5261,24 @@ export const Conversation = memo(function Conversation({ agentId, paneId }: { ag
               ) : null}
               <div className="conv-history-acts">
                 {api.host.loadNewerTurns ? (
-                  <button
-                    type="button"
-                    className="btn xs ghost"
-                    disabled={loadingNewer || Boolean(conv.loadingNewer) || returningLatest || !live}
-                    aria-busy={loadingNewer || conv.loadingNewer || undefined}
+                  <LoadMoreButton
+                    className="xs ghost"
+                    pending={newerBusy}
+                    disabled={returningLatest || !live}
+                    label={newerError ? t("common.retry") : t("chat.loadNewer")}
                     onClick={() => void handleLoadNewer({ manual: true })}
-                  >
-                    {loadingNewer || conv.loadingNewer ? <span className="spin" /> : null}
-                    <span>{newerError ? t("common.retry") : t("chat.loadNewer")}</span>
-                  </button>
+                  />
                 ) : null}
                 {api.host.returnToLatestTurns ? (
                   <button
                     type="button"
                     className="btn xs primary"
                     disabled={returningLatest || !live}
+                    aria-busy={returningLatest || undefined}
                     onPointerDown={(event) => event.preventDefault()}
                     onClick={() => void handleReturnToLatest()}
                   >
-                    {returningLatest ? <span className="spin" /> : <Icon name="down" cls="xs" />}
+                    {showReturningLatest ? <span className="spin" aria-hidden="true" /> : <Icon name="down" cls="xs" />}
                     <span>{latestError ? t("common.retry") : t("chat.returnToLatest")}</span>
                   </button>
                 ) : null}

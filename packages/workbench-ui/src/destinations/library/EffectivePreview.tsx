@@ -1,3 +1,4 @@
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "./effective-preview.css";
 import {
   type EffectiveLibraryPreview,
@@ -312,9 +313,8 @@ export function PreviewPending({ request }: { request: ReturnType<typeof useEffe
       </div>
     );
   return (
-    <div className="lp-message" role="status">
-      <span className="spin" />
-      {t("library.loading")}
+    <div className="lp-message">
+      <SurfacePending variant="lines" labelKey="library.loading" />
     </div>
   );
 }

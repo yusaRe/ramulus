@@ -14,6 +14,7 @@ import { useShell } from "../../shell/context.ts";
 import { useUi } from "../../state/ui-store.ts";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { WizardFooter, WizardHead, WizardRail, WizardStep } from "../../ui/Wizard.tsx";
 import { AgentFilterButton } from "./AgentAssignments.tsx";
 import {
@@ -143,7 +144,7 @@ export function NativeAssets({
       ) : remote ? (
         <p className="dim">{t("management.local", { host: api.host.getState().host?.name ?? "" })}</p>
       ) : !status ? (
-        <p role="status">{t("library.loading")}</p>
+        <SurfacePending variant="lines" labelKey="library.loading" />
       ) : !supported ? (
         <p role="alert" className="notice">
           {t("library.assets.upgrade")}

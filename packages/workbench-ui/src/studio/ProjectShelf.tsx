@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useLocale, useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
 import { useShell } from "../shell/context.ts";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { useStudioMedia } from "./studio-media.tsx";
 import { timecode } from "./timeline.ts";
 
@@ -194,7 +195,7 @@ export function SourceInput({
           {failed ? (
             <small role="alert">{t("studio.shelf.error")}</small>
           ) : !files ? (
-            <small>{t("common.loading")}</small>
+            <SurfacePending variant="inline" />
           ) : !files.length ? (
             <small>{t("studio.shelf.empty")}</small>
           ) : (
@@ -359,7 +360,11 @@ export function StudioAssetShelf({
         </div>
       ) : (
         <p className="vs-assets-empty" role="status">
-          {t(state === "loading" ? "common.loading" : state === "error" ? "studio.shelf.error" : "studio.assets.empty")}
+          {state === "loading" ? (
+            <SurfacePending variant="inline" />
+          ) : (
+            t(state === "error" ? "studio.shelf.error" : "studio.assets.empty")
+          )}
         </p>
       )}
     </section>

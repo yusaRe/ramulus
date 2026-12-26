@@ -793,13 +793,16 @@ export function Appearance() {
                     type="button"
                     className="btn sm"
                     disabled={editingPhoto || customBackdropUrl === undefined}
+                    aria-busy={editingPhoto || customBackdropUrl === undefined}
                     onClick={() => backdropFileRef.current?.click()}
                   >
-                    <Icon name="camera" cls="xs" />
+                    {editingPhoto || customBackdropUrl === undefined ? (
+                      <span className="spin" aria-hidden="true" />
+                    ) : (
+                      <Icon name="camera" cls="xs" />
+                    )}
                     <span>
-                      {editingPhoto || customBackdropUrl === undefined
-                        ? t("common.loading")
-                        : t(customBackdropUrl ? "set.appearance.backdropReplace" : "set.appearance.backdropUpload")}
+                      {t(customBackdropUrl ? "set.appearance.backdropReplace" : "set.appearance.backdropUpload")}
                     </span>
                   </button>
                   {hasPhoto ? (

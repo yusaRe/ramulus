@@ -573,7 +573,11 @@ function AgentPickerPopover(p: AgentPickerOptions & { close: () => void }) {
             <span
               className={`ap-status-pill${currentStatus === "ready" ? " is-ready" : currentStatus === "partial" || currentStatus === "needs-login" ? " is-warn" : ""}`}
             >
-              {statusText}
+              {currentStatus === "probing" ? (
+                <span className="spin" role="status" aria-label={statusText} />
+              ) : (
+                statusText
+              )}
             </span>
           ) : null}
         </div>
@@ -707,10 +711,12 @@ function AgentPickerPopover(p: AgentPickerOptions & { close: () => void }) {
                           <span className="ap-tag is-def">{t("composer.exec.defaultTag")}</span>
                         ) : null}
                       </span>
-                      {subline ? <small className="ap-row-sub">{subline}</small> : null}
+                      {subline ? (
+                        <small className={status === "probing" ? "sr-only" : "ap-row-sub"}>{subline}</small>
+                      ) : null}
                     </span>
                     <span className="ap-trail">
-                      {checking === row.exec.id ? (
+                      {checking === row.exec.id || status === "probing" ? (
                         <span className="spin ap-spin" aria-hidden="true" />
                       ) : row.actionableProbe && status === "error" ? (
                         <span className="ap-action">{t("common.retry")}</span>
@@ -724,8 +730,6 @@ function AgentPickerPopover(p: AgentPickerOptions & { close: () => void }) {
                         <span className="ap-action is-auth">{t("agents.store.pill.signIn")}</span>
                       ) : row.actionableInstall ? (
                         <span className="ap-action is-get">{t("agents.store.pill.get")}</span>
-                      ) : status === "probing" ? (
-                        <span className="spin ap-spin" aria-hidden="true" />
                       ) : null}
                     </span>
                   </button>

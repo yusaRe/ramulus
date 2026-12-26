@@ -1,6 +1,9 @@
 // Companion Turn Detail Inspector: reuses Workbench's shared `<ThreadView>` message stream
 // (UserBubble, Think, ToolRow/activity-stack, Plan, Prose, Live, Fail) for familiar,
 // high-craft turn inspection paired with a compact summary header & opt-in Raw JSON view.
+import { LoadMoreButton } from "../ui/LoadMoreButton.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
+import { useDelayedPending } from "../ui/use-delayed-pending.ts";
 import "./companion-dest-styles.ts";
 import { type CompanionArtifact, type CompanionTurn, companionFsWorkspaceId } from "@ramulus/core";
 import { useCallback, useDeferredValue, useMemo, useRef, useState } from "react";
@@ -156,7 +159,7 @@ export function CompanionTurnDetailView({
   const isLive = turn.status === "running" || turn.status === "queued";
 
   // Fetch a generous page of raw events so delta coalescing & tool start/done pairing stay coherent.
-  const { entries, total, hasMore, loading, error, loadMore, refresh } = useCompanionTurnTrace(
+  const { entries, total, hasMore, loading, loadingMore, error, loadMore, refresh } = useCompanionTurnTrace(
     companionId,
     turn.turnId,
     {
@@ -184,6 +187,9 @@ export function CompanionTurnDetailView({
     return appended.length > 0 ? [...entries, ...appended] : entries;
   }, [entries, liveEntries]);
 
+  const initialLoad = loading && !loadingMore && mergedEntries.length === 0;
+  const refreshing = loading && !loadingMore && !initialLoad;
+  const showRefresh = useDelayedPending(refreshing);
   const normalized = useMemo(
     () => normalizeCompanionTraceEntries(mergedEntries, turn, messages),
     [mergedEntries, turn, messages],
@@ -586,8 +592,9 @@ export function CompanionTurnDetailView({
             data-tip={t("companion.action.refresh")}
             onClick={() => void refresh()}
             disabled={loading}
+            aria-busy={refreshing || undefined}
           >
-            {loading ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
+            {showRefresh ? <span className="spin" /> : <Icon name="reload" cls="xs" />}
           </button>
         </div>
       </div>
@@ -598,9 +605,10 @@ export function CompanionTurnDetailView({
         </div>
       ) : null}
 
+      {initialLoad ? <SurfacePending variant="lines" labelKey="conv.loading" /> : null}
       {showRaw ? (
         <section className="companion-trace-entries" aria-label={t("companion.turn.rawEvents")}>
-          {visibleRawEntries.length === 0 && !loading ? (
+          {visibleRawEntries.length === 0 && !initialLoad ? (
             <div className="companion-insp-empty">
               {t(
                 query || (!showRaw && filterKind !== "all")
@@ -616,7 +624,7 @@ export function CompanionTurnDetailView({
         </section>
       ) : (
         <section className="companion-turn-thread conv" aria-label={t("companion.turn.trace")}>
-          {threadEntries.length === 0 && !loading ? (
+          {threadEntries.length === 0 && !initialLoad ? (
             <div className="companion-insp-empty">
               {t(
                 query || (!showRaw && filterKind !== "all")
@@ -634,11 +642,6 @@ export function CompanionTurnDetailView({
               />
             </div>
           )}
-          {loading ? (
-            <div className="empty-note">
-              <span className="spin" /> {t("conv.loading")}
-            </div>
-          ) : null}
         </section>
       )}
 
@@ -647,9 +650,13 @@ export function CompanionTurnDetailView({
           <span className="dim num">
             {entries.length} / {total}
           </span>
-          <button type="button" className="btn sm" onClick={() => void loadMore()} disabled={loading}>
-            {t("companion.turn.loadMoreTrace")}
-          </button>
+          <LoadMoreButton
+            className="sm"
+            pending={loadingMore}
+            disabled={loading}
+            onClick={() => void loadMore()}
+            label={t("companion.turn.loadMoreTrace")}
+          />
         </div>
       ) : null}
 

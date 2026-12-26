@@ -144,8 +144,9 @@ export interface WorkbenchProps {
   autoOnboard?: boolean;
 }
 
-const Onboarding = deferredSurface(() =>
-  import("./onboarding/Onboarding.tsx").then((m) => ({ default: m.Onboarding })),
+const Onboarding = deferredSurface(
+  () => import("./onboarding/Onboarding.tsx").then((m) => ({ default: m.Onboarding })),
+  null,
 );
 // This only opens a dialog. A full-height Suspense fallback would push the shell below the viewport.
 const NightlyFirstRun = deferredSurface(

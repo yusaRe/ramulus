@@ -2,6 +2,7 @@
 // Sleek Tier-4 frosted-glass panel (auto-upgraded to BottomSheet on mobile) with calibrated
 // micro-proportions, gliding segmented controls, smooth CSS-grid inline preview drawers,
 // directional pane transitions, interruptible height morphing, and full keyboard navigation.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./new-agent-orchestration.css";
 import type {
   ExecutorId,
@@ -276,7 +277,9 @@ function SuiteInlineDrawer({
       </div>
 
       {previewLoading && !preview ? (
-        <div className="suite-pv-loading">{t("draft.orch.suite.previewLoading")}</div>
+        <div className="suite-pv-loading">
+          <SurfacePending variant="lines" labelKey="draft.orch.suite.previewLoading" />
+        </div>
       ) : (
         <div className="suite-inline-roster" data-live={preview ? "true" : "false"}>
           {rosterRows.map((row, index) => {

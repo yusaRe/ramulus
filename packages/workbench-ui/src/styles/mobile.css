@@ -1251,6 +1251,32 @@ button.mob-title-btn:active {
   flex: none;
 }
 
+/* Match the inbox search field and portraits before the Companion styles arrive. */
+.mob-companion-list > .surface-pending[data-variant="list"] {
+  max-width: 600px;
+  padding: 10px 0 0;
+
+  .pending-rows::before {
+    width: 100%;
+    height: 44px;
+    margin-block: 0 8px;
+  }
+  .pending-row {
+    padding: 8px 10px;
+    border: 0;
+  }
+  .pending-tile {
+    width: 44px;
+    height: 44px;
+    border-radius: var(--radius-round);
+  }
+  @media (max-height: 500px) {
+    .pending-row:nth-child(n + 4) {
+      display: none;
+    }
+  }
+}
+
 /* Horizontal Workspace Quick-Switch Rail — calmer secondary tier below floating glass topbar */
 .mob-ws-rail {
   display: flex;

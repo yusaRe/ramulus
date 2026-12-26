@@ -12918,14 +12918,6 @@ button.switch-divider-pill:active {
   }
 }
 
-.thread-older-bar[data-state="loading"] .thread-older-rail::before {
-  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--brand-accent) 26%, var(--hairline)));
-}
-
-.thread-older-bar[data-state="loading"] .thread-older-rail::after {
-  background: linear-gradient(270deg, transparent, color-mix(in oklab, var(--brand-accent) 26%, var(--hairline)));
-}
-
 .thread-older-pill {
   display: inline-flex;
   align-items: center;
@@ -12990,46 +12982,17 @@ button.switch-divider-pill:active {
 }
 
 .thread-older-bar[data-state="loading"] .thread-older-pill {
-  background: color-mix(in oklab, var(--brand-accent) 6%, var(--raised));
-  border-color: color-mix(in oklab, var(--brand-accent) 20%, var(--hairline));
-  color: var(--secondary);
+  position: relative;
+  background: transparent;
+  border-color: transparent;
 }
 
+/* Keep the idle action's footprint while the dots take its place. */
+.thread-older-bar[data-state="loading"] .thread-older-pill > :is(.i, .thread-older-label) {
+  visibility: hidden;
+}
 .thread-older-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  height: 12px;
-  padding-inline: 1px;
-}
-
-.thread-older-dots > span {
-  width: 4px;
-  height: 4px;
-  border-radius: var(--radius-round);
-  background: color-mix(in oklab, var(--brand-accent) 72%, var(--secondary));
-  animation: thread-older-dot var(--motion-activity) var(--ease-standard) infinite;
-}
-
-.thread-older-dots > span:nth-child(2) {
-  animation-delay: 160ms;
-}
-
-.thread-older-dots > span:nth-child(3) {
-  animation-delay: 320ms;
-}
-
-@keyframes thread-older-dot {
-  0%,
-  80%,
-  100% {
-    opacity: 0.3;
-    transform: scale(0.84);
-  }
-  40% {
-    opacity: 1;
-    transform: scale(1);
-  }
+  position: absolute;
 }
 
 .thread-older-err-pill {
@@ -13171,6 +13134,11 @@ button.switch-divider-pill:active {
   justify-content: center;
   text-align: center;
 }
+.conv-history-acts .btn[aria-busy="true"] {
+  position: relative;
+  opacity: 1;
+  cursor: wait;
+}
 .conv-history-acts .btn {
   display: inline-flex;
   align-items: center;
@@ -13283,13 +13251,8 @@ button.switch-divider-pill:active {
   .conv-findbar,
   .conv-history-pill,
   .thread-origin-cap,
-  .thread-older-err-pill,
-  .thread-older-dots > span {
+  .thread-older-err-pill {
     animation: none;
-  }
-  .thread-older-dots > span {
-    opacity: 0.65;
-    transform: none;
   }
   .ctx-card,
   .ctx-card::before,

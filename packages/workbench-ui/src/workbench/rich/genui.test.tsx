@@ -3003,6 +3003,32 @@ describe("ramulus-genui Workbench rendering, live theme kit, security invariants
     }
   });
 
+  it("shows the shared three-dot motion and an accessible label for pending embedded reads", async () => {
+    const html = '<div data-rm-code="notes.ts"></div><div data-rm-diff="notes.ts"></div>';
+    const doc = buildGenuiSrcDoc(html, {
+      nonce: "read-pending",
+      snapshot: { ...readRamulusVisualSnapshot(), reducedMotion: true },
+      labels: { loadingSnippet: "Reading code", loadingDiff: "Reading changes" },
+    });
+    expect(doc).toContain("@keyframes loading-dot-wave");
+    const prevHtml = document.body.innerHTML;
+    const reduced = document.documentElement.hasAttribute("data-rm-reduced-motion");
+    try {
+      document.body.innerHTML = html;
+      new Function(doc.match(/<script>([\s\S]*?)<\/script>/i)![1]!)();
+      await waitFor(() => expect(document.querySelectorAll(".rm-media-status .loading-dots")).toHaveLength(2));
+      expect(document.documentElement.hasAttribute("data-rm-reduced-motion")).toBe(true);
+      for (const label of ["Reading code", "Reading changes"]) {
+        const state = document.querySelector(`[role="status"][aria-label="${label}"]`);
+        expect(state?.querySelectorAll(".loading-dots > span")).toHaveLength(3);
+        expect(state?.textContent).toBe("");
+      }
+    } finally {
+      document.documentElement.toggleAttribute("data-rm-reduced-motion", reduced);
+      document.body.innerHTML = prevHtml;
+    }
+  });
+
   it.each(["div", "video"])("keeps the first frame with a failed or late poster on %s", async (tag) => {
     const html = `<${tag} data-rm-video="data:video/mp4;base64,AAAA" data-poster="data:image/png;base64,AAAA"></${tag}>`;
     const doc = buildGenuiSrcDoc(html, { nonce: "late-cover", snapshot: readRamulusVisualSnapshot() });
@@ -3344,6 +3370,8 @@ describe("ramulus-genui Workbench rendering, live theme kit, security invariants
       video.dispatchEvent(new Event("timeupdate"));
       expect(stage.querySelector<HTMLElement>(".rm-media-clock")?.dataset.duration).toBe("0:18");
       const wait = stage.querySelector<HTMLElement>(".rm-video-wait")!;
+      expect(wait.getAttribute("aria-label")).toBe("Loading media…");
+      expect(wait.textContent).toBe("");
       // A synchronous canplay from the test DOM has no decoded frame yet.
       expect(wait.hidden).toBe(false);
       Object.defineProperty(video, "readyState", { value: 3, configurable: true });

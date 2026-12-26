@@ -64,10 +64,11 @@ import { type ApprovalActionOption, ApprovalRequestCard } from "../ui/ApprovalRe
 import { Collapsible } from "../ui/Collapsible.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { useHoverCard } from "../ui/HoverCard.tsx";
-import { deferredSurface, lazyModule } from "../ui/lazy-chunk.tsx";
+import { deferredSurface, lazyModule, recoverableLazy, SurfacePending } from "../ui/lazy-chunk.tsx";
 import { trackMotionVisibility } from "../ui/motion-visibility.ts";
+import { ToolOutputButton } from "./ToolOutputButton.tsx";
 
-const LazyComposioConnectCards = deferredSurface(() =>
+const LazyComposioConnectCards = recoverableLazy(() =>
   import("../ui/ComposioConnectCard.tsx").then((m) => ({ default: m.ComposioConnectCards })),
 );
 
@@ -131,11 +132,13 @@ export function preloadOrchestrationCards(): Promise<unknown> {
   return orchestrationCardsMod.preload();
 }
 
-const ComputerLiveCard = deferredSurface(() =>
-  import("../computer/ComputerLiveCard.tsx").then((m) => ({ default: m.ComputerLiveCard })),
+const ComputerLiveCard = deferredSurface(
+  () => import("../computer/ComputerLiveCard.tsx").then((m) => ({ default: m.ComputerLiveCard })),
+  <SurfacePending variant="inline" />,
 );
-const AttachmentPreviewModal = deferredSurface(() =>
-  import("./rich/AttachmentPreviewModal.tsx").then((m) => ({ default: m.AttachmentPreviewModal })),
+const AttachmentPreviewModal = deferredSurface(
+  () => import("./rich/AttachmentPreviewModal.tsx").then((m) => ({ default: m.AttachmentPreviewModal })),
+  null,
 );
 
 function attachmentPreviewKind(att: AttachmentRef): "video" | "audio" | "pdf" | null {
@@ -1257,10 +1260,9 @@ function ItemDetailHydrationBar({
           <span>{t("thread.loadOutputFailed", { message: error })}</span>
         </span>
       ) : null}
-      <button type="button" className="btn xs ghost" disabled={pending} onClick={onRetry}>
-        {pending ? <span className="spin" /> : null}
-        {pending ? t("thread.loadingOutput") : t("common.retry")}
-      </button>
+      <ToolOutputButton pending={pending} onClick={onRetry}>
+        {t("common.retry")}
+      </ToolOutputButton>
     </div>
   );
 }
@@ -1933,21 +1935,13 @@ const ToolRowBody = memo(function ToolRowBody({
                     <span>{t("thread.loadOutputFailed", { message: loadOutError })}</span>
                   </span>
                 ) : null}
-                <button
-                  type="button"
-                  className="btn xs ghost"
-                  disabled={fullOut?.loading}
-                  onClick={() => void loadFullPage()}
-                >
-                  {fullOut?.loading ? <span className="spin" /> : null}
-                  {fullOut?.loading
-                    ? t("thread.loadingOutput")
-                    : loadOutError
-                      ? t("common.retry")
-                      : t("thread.loadMoreOutput", {
-                          bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
-                        })}
-                </button>
+                <ToolOutputButton pending={fullOut?.loading} onClick={() => void loadFullPage()}>
+                  {loadOutError
+                    ? t("common.retry")
+                    : t("thread.loadMoreOutput", {
+                        bytes: formatImageBytes(item.outputTotalBytes ?? item.output.length),
+                      })}
+                </ToolOutputButton>
               </div>
             ) : null}
           </div>

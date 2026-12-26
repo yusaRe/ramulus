@@ -685,8 +685,9 @@ function openMobileScopeSheet(api: ShellApi, anchor: HTMLElement, mode: "scope" 
   });
 }
 
-const InboxCompanions = deferredSurface(() =>
-  import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+const InboxCompanions = deferredSurface(
+  () => import("../companion/CompanionList.tsx").then((m) => ({ default: m.CompanionList })),
+  <SurfacePending variant="list" />,
 );
 const EmptyCompanionInbox = deferredSurface(() =>
   import("../companion/CompanionCreateWizard.tsx").then((m) => ({ default: m.CompanionEmptySanctuary })),
@@ -730,7 +731,7 @@ function CompanionInbox({ visible, peeking }: { visible: boolean; peeking: boole
         ) : count > 0 ? (
           <InboxCompanions inbox />
         ) : conn.isDegraded ? (
-          <MobileConnectionBanner hasLocalView={false} pending={<SurfacePending />} />
+          <MobileConnectionBanner hasLocalView={false} pending={<SurfacePending variant="list" />} />
         ) : (
           <EmptyCompanionInbox inbox />
         )}

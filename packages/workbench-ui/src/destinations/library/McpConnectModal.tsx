@@ -7,6 +7,7 @@ import { copyClientText, openExternalUrl } from "../../platform-io.ts";
 import { useShell } from "../../shell/context.ts";
 import { EmptyState } from "../../ui/EmptyState.tsx";
 import { useOverlays } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { EXECUTOR_NAMES } from "./shared.tsx";
 
 /**
@@ -92,7 +93,7 @@ export function McpConnectModal({ close }: { close: () => void }) {
       </div>
 
       <div className="lib-modal-scroll">
-        {loading ? <p className="empty-note">{t("library.loading")}</p> : null}
+        {loading ? <SurfacePending variant="pane" labelKey="library.loading" /> : null}
         {error ? <div className="notice err">{error}</div> : null}
 
         {info ? (

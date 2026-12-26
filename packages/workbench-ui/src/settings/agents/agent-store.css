@@ -274,6 +274,7 @@
 }
 .ag-row-title {
   display: flex;
+  min-height: 20px; /* Reserve the status chip height during detection. */
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
@@ -625,10 +626,14 @@
   animation: ag-pill-check-pop 320ms var(--ease-spring);
 }
 .ag-pill[data-state="probing"] {
-  min-width: 68px;
-  background: var(--inset);
-  color: var(--secondary);
+  opacity: 1;
+  background: color-mix(in oklab, var(--text) 10%, transparent);
   cursor: wait;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ag-pill[data-state="probing"] {
+    animation: pending-pulse var(--motion-activity) ease-in-out infinite alternate;
+  }
 }
 @keyframes ag-pill-check-pop {
   0% {
@@ -684,7 +689,7 @@
   }
 }
 
-/* Soft zero-flicker shimmer for probing status */
+/* Registry row skeletons */
 .ag-shimmer {
   position: relative;
   overflow: hidden;

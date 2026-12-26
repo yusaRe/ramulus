@@ -1,6 +1,7 @@
 // On-demand local external CLI session importer for History Destination and New Agent composer.
 // Supports both fast disk-first discovery (scoped to one Workspace or across all local folders)
 // and manual import by Executor + Native Session ID, with durable `outcome_unknown` receipt recovery.
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "./history.css";
 import {
   type ExecutorInfo,
@@ -446,7 +447,13 @@ export function QuickHistoryImport({
 
         {activity ? (
           <p className="quick-history-status" role="status">
-            <span className="spin" /> {t(activity === "refresh" ? "history.quick.loading" : "history.quick.importing")}
+            {activity === "refresh" ? (
+              <SurfacePending variant="inline" labelKey="history.quick.loading" />
+            ) : (
+              <>
+                <span className="spin" aria-hidden="true" /> {t("history.quick.importing")}
+              </>
+            )}
           </p>
         ) : original ? (
           <p className="quick-history-status" role="status">
@@ -545,10 +552,12 @@ export function QuickHistoryImport({
               </div>
             ) : awaitingResults && visibleSessions.length === 0 ? (
               showSkeleton ? (
-                <div className="whist-scroll qimp-scroll" aria-busy="true">
-                  <p className="quick-history-status" role="status">
-                    <span className="spin" /> {t("history.quick.loading")}
-                  </p>
+                <div
+                  className="whist-scroll qimp-scroll"
+                  role="status"
+                  aria-label={t("history.quick.loading")}
+                  aria-busy="true"
+                >
                   <div className="whist-skel-list">
                     {[0, 1, 2].map((idx) => (
                       <div key={idx} className="whist-row hist-skeleton" aria-hidden="true">

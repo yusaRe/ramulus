@@ -28,6 +28,7 @@ import { findExecutorByRawKey, resolvePreferredModelConfig } from "../../state/c
 import { composerOf } from "../../state/ui-store.ts";
 import { Disclosure } from "../../ui/Disclosure.tsx";
 import type { MenuItem } from "../../ui/overlays.tsx";
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import { currentWs } from "../../workbench/actions.tsx";
 import { catalogStatus } from "../../workbench/model/catalog-status.ts";
 import { permissionDescription } from "../../workbench/model/composer.ts";
@@ -633,7 +634,8 @@ export function AgentsPage({
     const showReadiness =
       e.readiness.status === "error" ||
       (status?.source !== "missing" && !(status?.installedVersion && e.readiness.status === "not-installed"));
-    const chip = showReadiness ? statusChip(t, e) : null;
+    // During detection the action pill already conveys readiness in both views.
+    const chip = showReadiness && e.readiness.status !== "probing" ? statusChip(t, e) : null;
     const activeAcct = e.auth?.accounts.find((a) => a.isActive) ?? e.auth?.accounts[0];
     const acctText = activeAcct?.displayName ?? activeAcct?.email ?? null;
     const meta = [formatVersion(version), e.protocol, acctText ?? ""].filter(Boolean).join(" · ");
@@ -685,7 +687,6 @@ export function AgentsPage({
     const pending = !!status && software.pendingSet.has(status.executor);
     const error = status ? (software.errors[status.executor] ?? status.error) : null;
     const isSelected = selectedId === e.id;
-    const isProbing = e.readiness.status === "probing";
     const isWorking = Boolean(
       status && (softwareBusy(status) || status.phase === "queued_until_idle") && status.operation !== "check",
     );
@@ -731,11 +732,7 @@ export function AgentsPage({
                 ) : e.manifest?.category === "custom" ? (
                   <span className="ag-prov-badge">{t("agents.store.sourceCustom")}</span>
                 ) : null}
-                {isProbing ? (
-                  <span className="ag-shimmer">{t("agents.store.probing")}</span>
-                ) : showStatusChip && chip ? (
-                  <span className={`set-status ${chip[1]}`}>{chip[0]}</span>
-                ) : null}
+                {showStatusChip && chip ? <span className={`set-status ${chip[1]}`}>{chip[0]}</span> : null}
               </span>
               <span className="set-sub ag-row-sub" role="status" aria-live="polite">
                 {isWorking && status ? (
@@ -1229,17 +1226,19 @@ export function AgentsPage({
                 <div className="set-group">
                   <div className="set-row">
                     <div className="rt">
-                      <span className="set-sub" role="status">
-                        {t(
-                          !e.capabilities.modelCatalog
-                            ? "set.agents.noCatalog"
-                            : catalog.loading
-                              ? "agents.store.probing"
+                      {e.capabilities.modelCatalog && catalog.loading ? (
+                        <SurfacePending variant="inline" labelKey="agents.store.probing" />
+                      ) : (
+                        <span className="set-sub" role="status">
+                          {t(
+                            !e.capabilities.modelCatalog
+                              ? "set.agents.noCatalog"
                               : catalog.failed || e.readiness.probeFailure
                                 ? "changes.refreshFailed"
                                 : "model.emptyDefault",
-                        )}
-                      </span>
+                          )}
+                        </span>
+                      )}
                     </div>
                     {e.capabilities.modelCatalog && connected && !catalog.loading ? (
                       <div className="ctl">

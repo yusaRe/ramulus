@@ -697,9 +697,8 @@ export function ImageLightboxModal({
   const hasMeta = Boolean(dimText || sizeText);
   const loadingOriginal = loadingFull && Boolean(displaySrc);
   const pendingMeta = loadingOriginal ? (
-    <span className="img-lb-pending-meta" role="status">
+    <span className="img-lb-pending-meta" role="status" aria-label={t("file.loading")}>
       <span className="spin" aria-hidden="true" />
-      {t("file.loading")}
     </span>
   ) : null;
 

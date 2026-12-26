@@ -24,6 +24,7 @@ import { openAuthWizard } from "../settings/agents/AuthWizard.tsx";
 import { useFormTier, useShell } from "../shell/context.ts";
 import { triggerHaptic, useDeviceEnvironment } from "../shell/environment.ts";
 import { WorkspaceAvatar } from "../ui/EntityAvatar.tsx";
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import { usePickerCursor } from "../ui/use-picker-cursor.ts";
 import {
   WizardFooter,
@@ -1399,7 +1400,11 @@ export function PlanEditor({
                 {!forecastInput.success
                   ? t("plans.invalidTime")
                   : (previewError ??
-                    t(host.client.scheduleForecast ? "plans.forecastLoading" : "plans.forecastUnavailable"))}
+                    (host.client.scheduleForecast ? (
+                      <SurfacePending variant="inline" labelKey="plans.forecastLoading" />
+                    ) : (
+                      t("plans.forecastUnavailable")
+                    )))}
               </span>
               {previewError ? (
                 <button className="btn sm" type="button" onClick={() => retryPreview((count) => count + 1)}>

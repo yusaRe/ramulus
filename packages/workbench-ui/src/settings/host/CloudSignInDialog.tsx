@@ -1,6 +1,7 @@
 // Reusable 1-click Ramulus Account sign-in surface, direct OAuth trigger helper,
 // guided Sign-In modal (`.dlg.wiz`), and post-bind Remote Reachability prompt (Local-First informed consent).
 // Strictly optional: zero forced sign-in walls anywhere in the Workbench.
+import { SurfacePending } from "../../ui/SurfacePending.tsx";
 import "./ramulus-account.css";
 import { type CloudClient, createCloudClient, savePendingOAuthPkce } from "@ramulus/client";
 import {
@@ -831,7 +832,7 @@ function CloudSignInDialogBody({
           ) : null}
           {acct.loadingHosts && connectableHosts.length === 0 ? (
             <div className="rm-acct-sub" style={{ padding: "12px 0" }}>
-              {t("common.loading")}
+              <SurfacePending variant="lines" />
             </div>
           ) : connectableHosts.length === 0 ? (
             <p className="rm-acct-sub">{t("cloudAccount.noHosts")}</p>

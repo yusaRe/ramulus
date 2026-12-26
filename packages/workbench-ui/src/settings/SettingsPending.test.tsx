@@ -1,7 +1,6 @@
 import { createHostStore } from "@ramulus/client";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
-import { BRAND_MARK_BRANCH_PATH } from "../brand-mark.ts";
 import { createFixtureClient } from "../fixtures/index.ts";
 import { webPlatform } from "../platform.ts";
 import { primaryModifier } from "../shell/navigation.test-support.ts";
@@ -17,7 +16,7 @@ vi.mock("./Settings.tsx", async (importOriginal) => {
   return importOriginal();
 });
 
-it("keeps the borderless loading emblem inside Settings navigation through a cancelled first open", async () => {
+it("reserves both Settings columns and keeps a pending first open dismissible", async () => {
   const client = createFixtureClient({ script: false, latencyMs: 0 });
   const store = createHostStore(client);
   const view = render(<Workbench store={store} platform={webPlatform()} storageKey={null} />);
@@ -26,10 +25,10 @@ it("keeps the borderless loading emblem inside Settings navigation through a can
   try {
     await waitFor(() => expect(store.getState().connection).toBe("live"));
     open();
-    const mark = view.container.querySelector(`${nav} > .surface-pending > .brand-emblem`);
-    expect(mark?.querySelector(".brand-emblem-shape")?.getAttribute("d")).toBe(BRAND_MARK_BRANCH_PATH);
-    expect(view.container.querySelector(".app > .surface-pending")).toBeNull();
-    expect(view.container.querySelector(`${nav} :is(.spin, .brand-mark)`)).toBeNull();
+    expect(view.container.querySelector(`${nav} > [data-variant="sidebar"] .pending-row`)).toBeTruthy();
+    expect(view.container.querySelector('.set-main .set-page > [data-variant="list"] .pending-row')).toBeTruthy();
+    expect(view.container.querySelector(".set-veil :is(.spin, .brand-emblem, .brand-mark)")).toBeNull();
+    expect(screen.getAllByRole("progressbar", { name: "加载中…" })).toHaveLength(1);
     fireEvent.keyDown(window, { key: "Escape" });
     expect(view.container.querySelector(".set-veil")).toBeNull();
 

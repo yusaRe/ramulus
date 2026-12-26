@@ -2,6 +2,7 @@
 // Living organic topology canvas with Sugiyama-inspired layered layout, obstacle-avoiding
 // Bézier curves, animated signal flow, causal lineage spotlight, Tier-4 frosted glass HUDs,
 // interactive minimap, rich contextual Node Inspector, and hierarchical Task List fallback.
+import { SurfacePending } from "../ui/SurfacePending.tsx";
 import "./graph-view.css";
 import "./orchestration-cards.css";
 import {
@@ -1799,12 +1800,7 @@ export function GraphView({ coordinationId, paneId }: { coordinationId: string; 
 
   // Loading / Error / Empty states
   if (loading && !mergedDag) {
-    return (
-      <div className="empty-note conv-loading" role="status">
-        <span className="spin" />
-        {t("conv.loading")}
-      </div>
-    );
+    return <SurfacePending />;
   }
 
   if (graphRes.error && !mergedDag) {
