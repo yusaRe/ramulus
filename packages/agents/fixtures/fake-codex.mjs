@@ -343,6 +343,16 @@ function scenario(text, turnId) {
     waiting.delete(id);
     notify("serverRequest/resolved", { threadId, requestId: id });
     complete(turnId, "completed");
+  } else if (text === "log write failure") {
+    const message =
+      "Codex couldn't save diagnostic logs to its local database. Use /feedback with logs included before closing Codex, or run `codex doctor` for diagnostics.";
+    notify("warning", { threadId: null, message });
+    notify("warning", {
+      message: "Codex couldn't save diagnostic logs to its local database. Run `codex doctor` for diagnostics.",
+    });
+    notify("warning", { threadId, message });
+    notify("warning", { message: "Another warning" });
+    complete(turnId, "completed");
   } else if (text === "nonblocking question") {
     notify("warning", {
       threadId,

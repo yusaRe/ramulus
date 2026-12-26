@@ -49,6 +49,7 @@ function lowerDiscoveryPriority(pid: number | undefined) {
 /** Short TTL for PATH-based binary & toolchain discovery caches. */
 export const BINARY_CACHE_TTL_MS = 15_000;
 const MAX_BINARY_CACHE_ENTRIES = 512;
+const PATH_BATCH_SIZE = 8;
 
 let binaryCacheEpoch = 0;
 const binaryPathCache = new Map<string, { value: string | null; expiresAt: number }>();
@@ -57,9 +58,7 @@ type ManagedBinaryEntry = { path: string; version?: string } | null;
 type ManagedBinaryCacheRecord = { value: ManagedBinaryEntry; pointerSig: string; entrySig: string };
 const managedBinaryCache = new Map<string, ManagedBinaryCacheRecord>();
 const managedBinaryInFlight = new Map<string, Promise<ManagedBinaryEntry>>();
-const envNodeCache = new Map<string, { value: boolean; expiresAt: number }>();
-const tempDirCache = new Map<string, { ok: boolean; expiresAt: number }>();
-const TEMP_DIR_CACHE_TTL_MS = 10_000;
+const envNodeCache = new Map<string, { value: Promise<boolean>; expiresAt: number }>();
 
 /** Monotonic invalidation counter shared across binary, npm, and toolchain caches. */
 export function getBinaryCacheEpoch(): number {
@@ -74,7 +73,6 @@ export function invalidateBinaryCache(): void {
   managedBinaryCache.clear();
   managedBinaryInFlight.clear();
   envNodeCache.clear();
-  tempDirCache.clear();
 }
 
 async function statSignature(path: string): Promise<{ sig: string; isSymlink: boolean } | null> {
@@ -192,15 +190,20 @@ export async function findExecutableOnPath(
   if (existing) return existing;
 
   const pending = (async () => {
-    const candidates: string[] = [];
+    // PATH often overlaps the extra installation directories. Keep precedence
+    // within each batch and avoid flooding the filesystem on concurrent misses.
+    const unique = new Set<string>();
     for (const dir of dirs) {
-      for (const candidate of names) {
-        candidates.push(resolve(dir, candidate));
-      }
+      for (const candidate of names) unique.add(resolve(dir, candidate));
     }
-    const results = await Promise.all(candidates.map((path) => isExecutable(path)));
-    const hitIdx = results.indexOf(true);
-    return hitIdx >= 0 ? (candidates[hitIdx] ?? null) : null;
+    const candidates = [...unique];
+    for (let i = 0; i < candidates.length; i += PATH_BATCH_SIZE) {
+      const batch = candidates.slice(i, i + PATH_BATCH_SIZE);
+      const results = await Promise.all(batch.map(isExecutable));
+      const hit = results.indexOf(true);
+      if (hit >= 0) return batch[hit] ?? null;
+    }
+    return null;
   })().then((found) => {
     if (binaryInFlight.get(cacheKey) === pending) binaryInFlight.delete(cacheKey);
     if (epoch === binaryCacheEpoch) {
@@ -413,35 +416,36 @@ export async function resolveBinary(id: string, command: string, env: NodeJS.Pro
 }
 
 const MAX_ENV_NODE_CACHE = 256;
-function rememberEnvNode(key: string, value: boolean, expiresAt: number): void {
-  if (envNodeCache.has(key)) envNodeCache.delete(key);
-  else if (envNodeCache.size >= MAX_ENV_NODE_CACHE) {
-    const oldest = envNodeCache.keys().next().value;
-    if (oldest !== undefined) envNodeCache.delete(oldest);
-  }
-  envNodeCache.set(key, { value, expiresAt });
-}
-
-async function usesEnvNode(binary: string): Promise<boolean> {
+function usesEnvNode(binary: string): Promise<boolean> {
   const key = `${binaryCacheEpoch}\0${binary}`;
   const now = Date.now();
   const cached = envNodeCache.get(key);
   if (cached && now < cached.expiresAt) return cached.value;
+  envNodeCache.delete(key);
+  if (envNodeCache.size >= MAX_ENV_NODE_CACHE) {
+    const oldest = envNodeCache.keys().next().value;
+    if (oldest !== undefined) envNodeCache.delete(oldest);
+  }
+  // Parallel sessions share the open descriptor only for this binary generation.
+  const value = readEnvNode(binary).catch((error: unknown) => {
+    if (envNodeCache.get(key)?.value === value) envNodeCache.delete(key);
+    throw error;
+  });
+  envNodeCache.set(key, { value, expiresAt: now + BINARY_CACHE_TTL_MS });
+  return value;
+}
+
+async function readEnvNode(binary: string): Promise<boolean> {
   // An execute-only native binary can still run. A shebang script requires read access anyway.
   const file = await open(binary, "r").catch((error: NodeJS.ErrnoException) => {
     if (error.code === "EACCES" || error.code === "EPERM") return null;
     throw error;
   });
-  if (!file) {
-    rememberEnvNode(key, false, now + BINARY_CACHE_TTL_MS);
-    return false;
-  }
+  if (!file) return false;
   try {
     const buffer = Buffer.alloc(256);
     const { bytesRead } = await file.read(buffer);
-    const result = /^#![ \t]*\/[^\s]*\/env[ \t]+(?:-S[ \t]+)?node(?:\s|$)/.test(buffer.toString("utf8", 0, bytesRead));
-    rememberEnvNode(key, result, now + BINARY_CACHE_TTL_MS);
-    return result;
+    return /^#![ \t]*\/[^\s]*\/env[ \t]+(?:-S[ \t]+)?node(?:\s|$)/.test(buffer.toString("utf8", 0, bytesRead));
   } finally {
     await file.close();
   }
@@ -543,28 +547,17 @@ export interface CommandResult {
 function isUsableTempDir(dir: string | undefined): boolean {
   const trimmed = dir?.trim();
   if (!trimmed) return false;
-  const now = Date.now();
-  // Windows installers and shells can replace their scratch directory between two launches.
-  const cached = process.platform === "win32" ? undefined : tempDirCache.get(trimmed);
-  if (cached && now < cached.expiresAt) return cached.ok;
-  let ok = false;
+  // Scratch directories can disappear or be recreated between consecutive launches.
   try {
-    if (statSync(trimmed).isDirectory()) {
-      accessSync(
-        trimmed,
-        process.platform === "win32"
-          ? constants.R_OK | constants.W_OK
-          : constants.R_OK | constants.W_OK | constants.X_OK,
-      );
-      ok = true;
-    }
+    if (!statSync(trimmed).isDirectory()) return false;
+    accessSync(
+      trimmed,
+      process.platform === "win32" ? constants.R_OK | constants.W_OK : constants.R_OK | constants.W_OK | constants.X_OK,
+    );
+    return true;
   } catch {
-    ok = false;
+    return false;
   }
-  if (process.platform === "win32") return ok;
-  if (tempDirCache.size > 64) tempDirCache.clear();
-  tempDirCache.set(trimmed, { ok, expiresAt: now + TEMP_DIR_CACHE_TTL_MS });
-  return ok;
 }
 
 /**
@@ -572,18 +565,22 @@ function isUsableTempDir(dir: string | undefined): boolean {
  * adapter environment points at a deleted short-lived scratch directory.
  */
 export function resolveSafeTempDir(env: NodeJS.ProcessEnv = process.env): string {
+  return selectTempDir(env, isUsableTempDir);
+}
+
+function selectTempDir(env: NodeJS.ProcessEnv, usable: typeof isUsableTempDir): string {
   const candidates =
     process.platform === "win32"
       ? [windowsEnv(env, "TEMP"), windowsEnv(env, "TMP"), windowsEnv(env, "TMPDIR"), tmpdir()]
       : [env.TMPDIR, env.TMP, env.TEMP, tmpdir(), "/tmp"];
   for (const candidate of candidates) {
-    if (candidate && isUsableTempDir(candidate)) return candidate.trim();
+    if (candidate && usable(candidate)) return candidate.trim();
   }
   const home =
     process.platform === "win32"
       ? windowsEnv(env, "USERPROFILE")?.trim() || windowsEnv(env, "HOME")?.trim() || homedir()
       : env.HOME?.trim() || env.USERPROFILE?.trim() || homedir();
-  if (isUsableTempDir(home)) return home;
+  if (usable(home)) return home;
   return tmpdir();
 }
 
@@ -594,17 +591,25 @@ export function resolveSafeTempDir(env: NodeJS.ProcessEnv = process.env): string
 export function sanitizeChildTempEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   let next: NodeJS.ProcessEnv | null = null;
   let safeDir: string | undefined;
-  const getSafeDir = () => {
-    safeDir ??= resolveSafeTempDir(env);
-    return safeDir;
+  // TMP, TEMP and TMPDIR often alias the same directory. Never reuse a
+  // successful check across launches, even for a long-lived Host.
+  const checked = new Map<string, boolean>();
+  const usable = (dir: string | undefined) => {
+    if (!dir) return false;
+    const cached = checked.get(dir);
+    if (cached !== undefined) return cached;
+    const valid = isUsableTempDir(dir);
+    checked.set(dir, valid);
+    return valid;
   };
   for (const key of Object.keys(env)) {
     const name = process.platform === "win32" ? key.toUpperCase() : key;
     if (name !== "TEMP" && name !== "TMP" && name !== "TMPDIR") continue;
-    if (isUsableTempDir(env[key])) continue;
+    if (usable(env[key])) continue;
     next ??= { ...env };
     if (process.platform === "win32" || name === "TMPDIR") {
-      next[key] = getSafeDir();
+      safeDir ??= selectTempDir(env, usable);
+      next[key] = safeDir;
     } else {
       delete next[key];
     }

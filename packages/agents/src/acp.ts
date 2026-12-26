@@ -6,6 +6,7 @@ import { availableParallelism, homedir, loadavg } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { pathToFileURL } from "node:url";
+import { aborted } from "node:util";
 import type * as acp from "@agentclientprotocol/sdk";
 import { client, ndJsonStream, PROTOCOL_VERSION, RequestError } from "@agentclientprotocol/sdk";
 import {
@@ -259,7 +260,7 @@ export interface AcpAgentConfig {
     signal?: AbortSignal,
     extraArgs?: readonly string[],
   ) => Promise<Record<string, ModelEffortOptions> | null>;
-  /** Overlap `probeLogin` CLI checks with ACP catalog discovery to avoid sequential cold-start stalls. */
+  /** Overlap `probeLogin` with ACP initialization. Only open a session if the login report needs a catalog. */
   parallelLoginAndCatalog?: boolean;
   /**
    * True when the Agent exposes session-level `thought_level` over ACP without a `model` selector
@@ -416,6 +417,7 @@ export const opencodeConfig: AcpAgentConfig = {
   name: "OpenCode",
   command: "opencode",
   args: ["acp"],
+  preferHandshakeVersion: true,
   loginCommand: "opencode auth login",
   supportsCompactSlash: true,
   authTopology: "multi-provider",
@@ -1624,7 +1626,10 @@ export function withDefaultAgentEnv(
       if (merged[key] === undefined) merged[key] = value;
     }
   }
-  if (config.id === "gemini") {
+  if (config.id === "omp" && !config.custom && merged.OMP_AGENT_DIR?.trim()) {
+    // OMP 19 reads Pi's directory variable even for an explicitly selected OMP profile.
+    merged.PI_CODING_AGENT_DIR = merged.OMP_AGENT_DIR;
+  } else if (config.id === "gemini") {
     hydrateGeminiDotEnv(merged);
   } else if (config.id === "codebuddy" && !opts?.skipCodebuddyModelsHydration) {
     hydrateCodebuddyModelsApiKey(merged);
@@ -6287,59 +6292,74 @@ export function createAcpAdapter(config: AcpAgentConfig, base: AdapterOptions): 
           const catalogBudgetMs = config.catalogTimeoutMs ?? 12_000;
           const busy = (loadavg()[0] ?? 0) > availableParallelism();
           const discoverBudgetMs = Math.min(loginBudgetMs - 3_000, 2 * catalogBudgetMs + (busy ? 16_000 : 6_000));
-          let parallelDiscoverCtrl: AbortController | null = null;
-          let parallelDiscoverTimer: ReturnType<typeof setTimeout> | null = null;
-          let parallelOnParentAbort: (() => void) | null = null;
-          let parallelDiscoverPromise: Promise<{ init: AcpInitSnapshot; catalog: AcpCatalogDiscovery }> | null = null;
-          let parallelEnrichPromise: Promise<Record<string, ModelEffortOptions> | null> | null = null;
+          const discoverCtrl = new AbortController();
+          const discoverySignal = sig ? AbortSignal.any([sig, discoverCtrl.signal]) : discoverCtrl.signal;
+          const check: Promise<ProbeLoginReport> = config.probeLogin
+            ? config.probeLogin(binary, env, sig, probeOptions?.extraArgs)
+            : Promise.resolve({ state: "unknown" });
+          // Release a handshake waiting on a login helper even if that helper ignores cancellation.
+          const login =
+            runParallelDiscovery && sig
+              ? Promise.race([
+                  check,
+                  aborted(sig, discoverCtrl).then(() => {
+                    throw sig.reason;
+                  }),
+                ])
+              : check;
+          const needsCatalog = (report: ProbeLoginReport) =>
+            config.modelCatalog && !report.models?.length && report.state !== "needs-login" && !sig?.aborted;
+
           let lastInit: AcpInitSnapshot | null = null;
-
-          const startCatalogDiscovery = (ctrl: AbortController) =>
-            discover(
-              binary,
-              "catalog",
-              {
-                env: gateway.env,
-                extraArgs: [...gateway.extraArgs],
-                signal: ctrl.signal,
-              },
-              async (session, isolated) => {
-                // Slow native launches may spend most of the discovery budget importing
-                // the runtime. The enclosing discovery timer still bounds the whole session.
-                const init = await session.probeInitialize(discoverBudgetMs);
-                lastInit = init;
-                const sweepOpts =
-                  config.inlineEffortSweep && !busy ? { ...config.inlineEffortSweep, signal: ctrl.signal } : undefined;
-                const catalog = await withTimeout(
-                  session.discoverCatalog(init, isolated, undefined, sweepOpts),
-                  catalogBudgetMs + (config.inlineEffortSweep?.maxBudgetMs ?? 0),
-                  "acp catalog",
-                );
-                return { init, catalog };
-              },
-            );
-
-          if (runParallelDiscovery) {
-            parallelDiscoverCtrl = new AbortController();
-            parallelOnParentAbort = () => parallelDiscoverCtrl?.abort(sig?.reason);
-            sig?.addEventListener("abort", parallelOnParentAbort, { once: true });
-            parallelDiscoverTimer = setTimeout(() => {
-              parallelDiscoverCtrl?.abort(new Error(`acp discovery timed out after ${discoverBudgetMs}ms`));
-            }, discoverBudgetMs);
-            parallelDiscoverTimer.unref?.();
-            parallelDiscoverPromise = startCatalogDiscovery(parallelDiscoverCtrl);
-            // Attach a no-op rejection handler while `probeLogin` is in flight so early ACP failures never trigger unhandledRejection.
-            parallelDiscoverPromise.catch(() => {});
-            if (config.enrichCatalogEfforts) {
-              parallelEnrichPromise = config
-                .enrichCatalogEfforts(binary, env, parallelDiscoverCtrl.signal, probeOptions?.extraArgs)
-                .catch(() => null);
+          const startDiscovery = async (budget: number) => {
+            const timer = setTimeout(() => {
+              discoverCtrl.abort(new Error(`acp discovery timed out after ${budget}ms`));
+            }, budget);
+            timer.unref?.();
+            try {
+              return await discover(
+                binary,
+                "catalog",
+                { env: gateway.env, extraArgs: [...gateway.extraArgs], signal: discoverySignal },
+                async (session, isolated) => {
+                  const init = await session.probeInitialize(budget);
+                  lastInit = init;
+                  // Overlap the cold launch with login. A signed-out or already populated
+                  // profile needs this handshake, but must not create a native session.
+                  if (!needsCatalog(await login)) return { init, catalog: null };
+                  discoverySignal.throwIfAborted();
+                  const sweepOpts =
+                    config.inlineEffortSweep && !busy
+                      ? { ...config.inlineEffortSweep, signal: discoverySignal }
+                      : undefined;
+                  const catalog = await withTimeout(
+                    session.discoverCatalog(init, isolated, undefined, sweepOpts),
+                    catalogBudgetMs + (config.inlineEffortSweep?.maxBudgetMs ?? 0),
+                    "acp catalog",
+                  );
+                  return { init, catalog };
+                },
+              );
+            } finally {
+              clearTimeout(timer);
             }
-          }
+          };
 
-          let report: ProbeLoginReport = config.probeLogin
-            ? await config.probeLogin(binary, env, sig, probeOptions?.extraArgs)
-            : { state: "unknown" };
+          const parallel = runParallelDiscovery ? startDiscovery(discoverBudgetMs) : null;
+          // Observe an early handshake rejection while the native login command is in flight.
+          parallel?.catch(() => {});
+          let report: ProbeLoginReport;
+          try {
+            report = await login;
+          } catch (error) {
+            discoverCtrl.abort();
+            await parallel?.catch(() => {});
+            throw error;
+          }
+          if (sig?.aborted) {
+            await parallel?.catch(() => {});
+            return report;
+          }
 
           if (!report.auth) {
             report = { ...report, auth: buildDefaultAuth(report.state) };
@@ -6366,44 +6386,18 @@ export function createAcpAdapter(config: AcpAgentConfig, base: AdapterOptions): 
               ? config.readRateLimits(binary, env, sig, probeOptions?.extraArgs).catch(() => null)
               : Promise.resolve(null);
 
-          const shouldRunCatalog =
-            config.modelCatalog && !report.models?.length && report.state !== "needs-login" && !sig?.aborted;
-
-          if (!shouldRunCatalog && parallelDiscoverCtrl) {
-            if (parallelDiscoverTimer) clearTimeout(parallelDiscoverTimer);
-            if (parallelOnParentAbort) sig?.removeEventListener("abort", parallelOnParentAbort);
-            parallelDiscoverCtrl.abort();
-            parallelDiscoverCtrl = null;
-            parallelDiscoverPromise = null;
-            parallelEnrichPromise = null;
-          }
-
-          if (shouldRunCatalog) {
-            const discoverCtrl = parallelDiscoverCtrl ?? new AbortController();
-            const onParentAbort = parallelOnParentAbort ?? (() => discoverCtrl.abort(sig?.reason));
-            if (!parallelDiscoverCtrl) {
-              sig?.addEventListener("abort", onParentAbort, { once: true });
-            }
-            const discoverTimer =
-              parallelDiscoverTimer ??
-              setTimeout(() => {
-                discoverCtrl.abort(new Error(`acp discovery timed out after ${discoverBudgetMs}ms`));
-              }, discoverBudgetMs);
-            discoverTimer.unref?.();
+          if (needsCatalog(report)) {
+            const discovery = parallel ?? startDiscovery(discoverBudgetMs);
+            const enrich = config.enrichCatalogEfforts
+              ? config.enrichCatalogEfforts(binary, env, discoverySignal, probeOptions?.extraArgs).catch(() => null)
+              : Promise.resolve(null);
             try {
-              const discoverPromise = parallelDiscoverPromise ?? startCatalogDiscovery(discoverCtrl);
-              const enrichPromise =
-                parallelEnrichPromise ??
-                (config.enrichCatalogEfforts
-                  ? config
-                      .enrichCatalogEfforts(binary, env, discoverCtrl.signal, probeOptions?.extraArgs)
-                      .catch(() => null)
-                  : Promise.resolve(null));
               const [{ init, catalog }, enrichedEfforts, liveRateLimits] = await Promise.all([
-                discoverPromise,
-                enrichPromise,
+                discovery,
+                enrich,
                 rateLimitPromise,
               ]);
+              if (!catalog) return report;
               report = {
                 ...report,
                 ...(init.agentVersion ? { version: init.agentVersion } : {}),
@@ -6606,29 +6600,21 @@ export function createAcpAdapter(config: AcpAgentConfig, base: AdapterOptions): 
                   ...report,
                   state: failedInit && signedIn ? "partial" : "error",
                   probeFailure: failedInit ? "catalog" : "handshake",
-                  message: errorMessage(discoverCtrl.signal.reason ?? error) || `${config.name} discovery failed`,
+                  message: errorMessage(discoverySignal.reason ?? error) || `${config.name} discovery failed`,
                 };
               }
             } finally {
-              clearTimeout(discoverTimer);
-              sig?.removeEventListener("abort", onParentAbort);
+              discoverCtrl.abort();
+              await Promise.allSettled([discovery, enrich]);
             }
-          } else if (!sig?.aborted) {
-            // A signed-out CLI can still report its version and auth methods.
-            // Keep even this initialize-only path in the same disposable home.
-            const initPromise = discover(
-              binary,
-              "catalog",
-              {
-                env: gateway.env,
-                extraArgs: [...gateway.extraArgs],
-                ...(sig ? { signal: sig } : {}),
-              },
-              (session) => session.probeInitialize(catalogBudgetMs),
-            ).catch((error: unknown) => {
-              if (error instanceof IsolationError) throw error;
-              return null;
-            });
+          } else {
+            // Keep native version and login methods even without a model catalog.
+            const initPromise = (parallel ?? startDiscovery(catalogBudgetMs))
+              .then(({ init }) => init)
+              .catch((error: unknown) => {
+                if (error instanceof IsolationError) throw error;
+                return null;
+              });
 
             const [init, liveRateLimits] = await Promise.all([initPromise, rateLimitPromise]);
             const prevAuth = report.auth as ExecutorAuthInfo;

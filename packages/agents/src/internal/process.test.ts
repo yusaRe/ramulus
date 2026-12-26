@@ -1,10 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { access, open } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import {
   AgentProcess,
   findAgentBinary,
+  findExecutableOnPath,
   readPathEnv,
   resolveAgentLaunch,
   resolveSafeTempDir,
@@ -13,6 +15,70 @@ import {
   stripHostInternalEnv,
   withTimeout,
 } from "./process.ts";
+
+vi.mock(import("node:fs/promises"), async (original) => {
+  const fs = await original();
+  return { ...fs, access: vi.fn(fs.access), open: vi.fn(fs.open) };
+});
+
+it("bounds cold PATH checks, preserves precedence and skips aliases and later batches", async () => {
+  const root = mkdtempSync(join(tmpdir(), "agent-path-"));
+  const dirs = Array.from({ length: 32 }, (_, i) => join(root, String(i)));
+  const command = "example-agent.exe";
+  const first = dirs[1]!;
+  const later = dirs[3]!;
+  try {
+    for (const dir of [first, later]) {
+      mkdirSync(dir);
+      writeFileSync(join(dir, command), "", { mode: 0o700 });
+    }
+    const paths = [first, first, later, ...dirs];
+    vi.mocked(access).mockClear();
+    const hits = await Promise.all(Array.from({ length: 32 }, () => findExecutableOnPath(command, paths)));
+    expect(hits.every((path) => path === join(first, command))).toBe(true);
+    expect(vi.mocked(access).mock.calls.length).toBeLessThan(dirs.length);
+    expect(vi.mocked(access).mock.calls.filter(([path]) => path === join(first, command))).toHaveLength(1);
+    vi.mocked(access).mockClear();
+    expect(await findExecutableOnPath("missing.exe", paths)).toBeNull();
+    expect(access).toHaveBeenCalledTimes(dirs.length);
+    rmSync(join(first, command));
+    expect(await findExecutableOnPath(command, paths, {}, { fresh: true })).toBe(join(later, command));
+  } finally {
+    findAgentBinary.invalidateCache();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")(
+  "shares a managed script read until invalidated and retries read errors",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "agent-script-"));
+    const release = join(root, "codex", "version-test");
+    const script = join(release, "codex");
+    const env = { PATH: root };
+    const launch = () => resolveAgentLaunch("codex", "codex", { env, managedRoot: root });
+    try {
+      mkdirSync(release, { recursive: true });
+      writeFileSync(script, "#!/usr/bin/env node\n", { mode: 0o700 });
+      writeFileSync(
+        join(root, "codex", "current.json"),
+        JSON.stringify({ version: "1.0.0", entry: "version-test/codex" }),
+      );
+      vi.mocked(open).mockClear().mockRejectedValueOnce(new Error("read failed"));
+      await expect(launch()).rejects.toThrow("read failed");
+      const launches = await Promise.all(Array.from({ length: 32 }, launch));
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(launches.every((item) => item?.env.PATH === root + delimiter + dirname(process.execPath))).toBe(true);
+      writeFileSync(script, "#!/bin/sh\n");
+      findAgentBinary.invalidateCache();
+      expect((await launch())?.env).toBe(env);
+      expect(open).toHaveBeenCalledTimes(3);
+    } finally {
+      findAgentBinary.invalidateCache();
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
 
 it.skipIf(process.platform === "win32")(
   "drains final frames and closes when a descendant inherits the pipe",
@@ -76,6 +142,23 @@ it("uses a working Windows temp directory for all stale aliases, even after a ca
     expect(env.Temp).toBe(old);
   } finally {
     vi.unstubAllGlobals();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.skipIf(process.platform === "win32")("rechecks a replaced temp directory on every launch", () => {
+  const root = mkdtempSync(join(tmpdir(), "agent-temp-"));
+  const preferred = join(root, "scratch");
+  const env = { TMPDIR: preferred, TMP: root };
+  try {
+    mkdirSync(preferred);
+    expect(resolveSafeTempDir(env)).toBe(preferred);
+    rmSync(preferred, { recursive: true });
+    expect(sanitizeChildTempEnv(env).TMPDIR).toBe(root);
+    mkdirSync(preferred);
+    expect(resolveSafeTempDir(env)).toBe(preferred);
+    expect(env.TMPDIR).toBe(preferred);
+  } finally {
     rmSync(root, { recursive: true, force: true });
   }
 });

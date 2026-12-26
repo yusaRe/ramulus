@@ -44,6 +44,8 @@ const fake = createFakeAdapter({ turns: [fakeText("t1", "hello")] });
 
 **二进制路径覆盖。** `RAMULUS_AGENT_<ID>_BIN`（例如 `RAMULUS_AGENT_CODEX_BIN=/opt/codex`）用于替换单个执行器的 PATH 查找。夹具测试（fixture tests）即通过它来运行模拟 CLI。
 
+并发启动时，执行器先对候选路径去重，每条命令每批最多检查八个候选路径，并保留 PATH 和启动器的查找顺序。同一受管程序的并发启动共用一次脚本首行读取，清除程序缓存时也会清除这一结果。同一次启动中指向相同目录的临时目录变量只需检查一次，下次启动会重新检查目录是否已删除或重建。
+
 ### 其他 ACP Agent
 
 以下注册项使用已安装的 CLI，并共享 ACP 会话、取消、权限请求、权限模式与恢复处理逻辑。
@@ -137,7 +139,7 @@ Gemini CLI 的 ACP 路径会派发 `AfterAgent` 并使用自身的工具执行�
 - 对于支持的本地 Hermes 网关，适配器读取原生运行进程记录，核实宿主机上的活跃进程属于该网关和根会话。Hermes 提供进程启动时间和 Linux PID 命名空间时会一并核对。仅在有活跃作业时持续复核，无法验证归属时撤下任务。
 - Oh My Pi 使用 Bash 和 Eval 作业事件及快照。OpenCode、Kilo 和 MiniMax Code 在对应 ACP 版本提供结构化后台进程结果时接入。OpenCode 忽略同一 Shell ID 结束后迟到的运行状态。这些结果仅在当前回合内有效。适配器在回合结束时撤下任务，不推断执行成功。
 
-工作区会话发现从 Kilo、MiniMax Code、Cline 的 SQLite 数据库及 Gemini CLI、CodeBuddy 的会话文件读取元数据。回放和恢复仍由原生协议处理。支持改名的 Cline 版本通过 `history --json update` 回写显式标题。用量扫描新增 Kilo、MiniMax Code、Factory Droid 和 CodeBuddy，Host 根据已跟踪会话对原生记录去重。
+工作区会话发现从 Kilo、MiniMax Code、Cline 的 SQLite 数据库及 Gemini CLI、CodeBuddy 的会话文件读取元数据。当 SQLite 很快返回繁忙或锁定错误时，适配器会以只读方式重试一次。若争用持续，则返回可重试错误，避免再启动一个 CLI。旧版数据库结构仍可回退到 ACP。回放和恢复仍由原生协议处理。支持改名的 Cline 版本通过 `history --json update` 回写显式标题。用量扫描新增 Kilo、MiniMax Code、Factory Droid 和 CodeBuddy，Host 根据已跟踪会话对原生记录去重。
 
 Codex 手动与自动压缩均从 `thread/tokenUsage/updated` 读取重新计算的窗口用量。输入和输出均为零时，`last.totalTokens` 给出窗口用量，累计值可能保持不变。适配器将生成摘要的请求消耗与压缩后的窗口用量分开处理。
 
@@ -251,9 +253,11 @@ Windows 目录先尝试联接，再尝试目录符号链接。内置 Skill 可�
 
 Codex 将受管偏好设置同步失败归类为启动失败，并保留原始 RPC 错误码。ACP 刷新令牌时如有明确的网络故障，会报告网络错误。Pi 在无法读取默认模型或部分提供商检查未完成时保留已获取的模型列表。Host 为 Hermes 和 Qoder 预留更长的启动时间，每次探测仍有明确的时间上限。
 
-每次探测都有时限并返回就绪报告。登录状态取自 Agent 自身汇报。Kimi Code、Oh My Pi 和 Hermes Agent 从 ACP 握手读取 CLI 版本，避免重复启动进程。握手未提供版本时，才在剩余时间内运行 `--version`。握手失败时保留原始诊断。
+每次探测都有时限并返回就绪报告。登录状态取自 Agent 自身汇报。OpenCode、Qoder、Devin、Kimi Code、Oh My Pi 和 Hermes Agent 从 ACP 握手读取 CLI 版本，避免重复启动进程。握手未提供版本时，才在剩余时间内运行 `--version`。握手失败时保留原始诊断。Qoder 和 Devin 并行执行 ACP 初始化和登录检查。如果尚未登录或登录报告已包含模型列表，适配器会复用该握手，跳过创建会话和查询推理深度。
 
 登录握手失败时，探测结果记录失败环节。登录和初始化成功但模型目录读取失败时，适配器报告部分就绪并保留已确认的账号。Hermes 探测在切换到临时主目录之前，将 `HERMES_RUNTIME_DIR` 解析为持久化工具目录的实际路径，避免已安装的启动器保存临时解释器路径。模型目录探测仅将模型元数据放入独立缓存，并跳过用户插件。清理时先核对独立网关的主目录、进程标识和空闲退出参数，再停止网关。
+
+所有适配器都会在启动时重新检查临时目录，及时替换已失效的路径。对于已知的、不带线程标识的诊断日志数据库警告，Codex 按可执行文件和配置档案分别保留五分钟内的首次提示。带线程标识的警告仍会逐条显示。
 
 Codex 就绪检查通过同一条 app-server 连接读取账号与模型目录。隔离 Profile 检查仅调用账号与额度 RPC，跳过模型目录拉取。Antigravity（`agy`）隔离 Profile 额度探测会将指定账号的凭据文件链接到临时 Gemini 目录，确保 `agy usage --json` 仅读取对应隔离账号而不污染宿主登录态；Claude Code 回合会将原生 `rate_limit_event` 流事件转发为 `status.notice`（`code: "rate_limited"`、`retryDelayMs`），供 Host 被动记录账号限流冷却。
 
@@ -263,7 +267,7 @@ Codex 就绪检查通过同一条 app-server 连接读取账号与模型目录�
 
 ACP 可以在初始化时直接返回模型。如果列举模型必须新建会话，而适配器既不能隔离也不能删除该会话，就会将模型选择和推理档位探测标为不可用。Agent 仍可使用原生默认配置。
 
-ACP 模型发现使用空工作目录且不发送任何提示词。命令发现使用所请求的 Workspace，以便 Agent 扫描项目级命令。OpenCode 会在发现后删除临时会话。Gemini、Copilot、Cline、Grok Build、Qoder、Goose、Devin、Antigravity、DeepSeek Harness、Kiro、Kimi Code、CodeBuddy 与 Hermes Agent 使用临时 Agent 数据目录（Qoder 会生成一份剥离 `mcpServers`/`hooks` 且脱敏 Provider API Key 的私有 `settings.json` 副本，确保持久化模型切换绝不触碰 `~/.qoder/settings.json`）。Oh My Pi 保留所选 Profile，并通过 `--session-dir` 重定向会话文件。ACP 推理深度选项对应当前选中的原生模型。
+ACP 模型发现使用空工作目录且不发送任何提示词。命令发现使用所请求的 Workspace，以便 Agent 扫描项目级命令。OpenCode 会在发现后删除临时会话。Gemini、Copilot、Cline、Grok Build、Qoder、Goose、Devin、Antigravity、DeepSeek Harness、Kiro、Kimi Code、CodeBuddy 与 Hermes Agent 使用临时 Agent 数据目录（Qoder 会生成一份剥离 `mcpServers`/`hooks` 且脱敏 Provider API Key 的私有 `settings.json` 副本，确保持久化模型切换绝不触碰 `~/.qoder/settings.json`）。Oh My Pi 使用临时主目录存放日志、会话文件、历史索引和模型缓存，并从所选配置读取设置和凭据，包括原生 `agent.db` 凭据库。适配器通过 `OMP_AGENT_DIR` 和 `PI_CODING_AGENT_DIR` 传递同一个目录，用 `--session-dir` 重定向临时会话。ACP 推理深度选项对应当前选中的原生模型。
 
 OpenCode、Qoder、Goose、Oh My Pi、Devin、Antigravity、DeepSeek Harness、Kiro、Kimi Code、CodeBuddy、Hermes Agent 以及支持 `thought_level` 的 Custom ACP Agent 还可以针对指定模型解析推理深度选项（`modelEffortOptions`）。该查询会在所选 Workspace 下打开一个短暂的隔离会话、激活该模型、读取其 `thought_level` 选项，然后清理探测会话。
 

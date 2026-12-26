@@ -1,10 +1,12 @@
 // Read only native session metadata. History and resume continue to use the Agent's protocol.
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { type NativeSessionSummary, sanitizeNativeTitle } from "@ramulus/core";
 import type { ReadOnlySqliteRunner } from "../native-usage.ts";
 import { miniMaxConfigDir } from "./acp-discovery.ts";
-import { num, redact, str } from "./json.ts";
+import { AgentError } from "./errors.ts";
+import { num, obj, redact, str } from "./json.ts";
 
 export type SqliteAcpExecutor = "kilo" | "minimax-code" | "cline";
 
@@ -14,6 +16,13 @@ export function nativeAcpDb(executor: SqliteAcpExecutor, env: NodeJS.ProcessEnv)
   if (executor === "kilo")
     return env.KILO_DB?.trim() || join(env.XDG_DATA_HOME || join(home, ".local", "share"), "kilo", "kilo.db");
   return join(miniMaxConfigDir(home, env), "v2", "sqlite", "runtime-state.sqlite");
+}
+
+function isLocked(error: unknown) {
+  const { code, errcode } = obj(error);
+  if (/^SQLITE_(?:BUSY|LOCKED)(?:_|$)/.test(str(code))) return true;
+  // node:sqlite exposes the SQLite result in errcode, including extended codes.
+  return code === "ERR_SQLITE_ERROR" && typeof errcode === "number" && [5, 6].includes(errcode & 0xff);
 }
 
 /** null means that the installed version needs the ACP fallback. Empty results are authoritative. */
@@ -39,8 +48,8 @@ export async function listSqliteSessions(
         : `SELECT session_id AS id, title, workspace_dir AS cwd, updated_at_ms AS updated FROM local_runtime_sessions
    WHERE archived=0 AND visibility <> 'hidden' AND parent_session_id IS NULL AND session_kind NOT IN ('peek','cron')
    ${cwd === null ? "" : "AND workspace_dir = ?"} ORDER BY updated_at_ms DESC, session_id DESC LIMIT ?`;
-  const result: NativeSessionSummary[] = [];
-  try {
+  const read = async () => {
+    const result: NativeSessionSummary[] = [];
     const rows = query(nativeAcpDb(executor, env), sql, [...(cwd === null ? [] : [cwd]), Math.min(500, limit)]);
     for await (const row of rows) {
       if (signal?.aborted) return [];
@@ -60,7 +69,22 @@ export async function listSqliteSessions(
       if (result.length >= limit) break;
     }
     return result;
-  } catch {
-    return null;
+  };
+
+  // A second CLI would open the same busy store. Retry only fast lock failures
+  // once, without repeating the Host reader's full synchronous busy timeout.
+  const started = Date.now();
+  for (let attempt = 0; ; attempt++) {
+    if (signal?.aborted) return [];
+    try {
+      return await read();
+    } catch (error) {
+      if (signal?.aborted) return [];
+      if (!isLocked(error)) return null;
+      if (attempt || Date.now() - started >= 250) {
+        throw new AgentError("internal", "The native session database is busy. Try again shortly.", true);
+      }
+      await delay(50, undefined, { signal }).catch(() => {});
+    }
   }
 }

@@ -1824,6 +1824,7 @@ const rawAdditionalAcpAgents: readonly AcpAgentConfig[] = [
     id: "qoder",
     name: "Qoder",
     command: "qodercli",
+    preferHandshakeVersion: true,
     args: ["--acp"],
     loginCommand: "qodercli login",
     authTopology: "single-account",
@@ -2069,16 +2070,10 @@ const rawAdditionalAcpAgents: readonly AcpAgentConfig[] = [
     probeLogin: async (_binary, env): Promise<ProbeLoginReport> => {
       const home = env.HOME || homedir();
       const configRoot = env.XDG_CONFIG_HOME || join(home, ".config");
-      const explicitOmpDir = env.OMP_AGENT_DIR?.trim();
-      const explicitPiDir = env.PI_CODING_AGENT_DIR?.trim();
+      const explicitOmpDir = env.OMP_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim();
       const candidateDirs = explicitOmpDir
         ? [explicitOmpDir]
-        : [
-            ...(explicitPiDir ? [explicitPiDir] : []),
-            join(home, ".omp", "agent"),
-            join(home, ".omp"),
-            join(configRoot, "omp"),
-          ];
+        : [join(home, ".omp", "agent"), join(home, ".omp"), join(configRoot, "omp")];
 
       let defaultProvider: string | null = null;
       for (const dir of candidateDirs) {
@@ -2337,6 +2332,7 @@ const rawAdditionalAcpAgents: readonly AcpAgentConfig[] = [
     id: "devin",
     name: "Devin",
     command: "devin",
+    preferHandshakeVersion: true,
     args: ["acp"],
     loginCommand: "devin auth login",
     supportsCompactSlash: true,
