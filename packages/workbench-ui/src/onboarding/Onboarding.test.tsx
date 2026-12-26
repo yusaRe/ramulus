@@ -14,6 +14,7 @@ import { createI18n } from "@ramulus/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { extractInviteToken, extractPairingCode, PairingScreen } from "../connection.tsx";
+import { preloadCompanionSurfaces } from "../destinations/companion-views.tsx";
 import { createFixtureClient } from "../fixtures/index.ts";
 import { HostProvider } from "../host.tsx";
 import { I18nProvider } from "../i18n.tsx";
@@ -393,8 +394,10 @@ describe("streamlined full-window onboarding", () => {
   });
 
   it("opens Companion mode from the default rail-free Workbench and returns to the Workbench", async () => {
+    await preloadCompanionSurfaces();
     const prevW = window.innerWidth;
     const prevH = window.innerHeight;
+    const originalAnimate = Element.prototype.animate;
     const client = createFixtureClient({ script: false, latencyMs: 0 });
     const store = createHostStore(client, { reconnectDelayMs: 50 });
     try {
@@ -431,6 +434,12 @@ describe("streamlined full-window onboarding", () => {
       await waitFor(() => expect(screen.queryByRole("dialog", { name: "伙伴即将开放" })).toBeNull());
       expect(homeEntry.getAttribute("aria-pressed")).toBe("false");
       expect(document.querySelector(".companion-talk, .companion-list, .companion-shell")).toBeNull();
+      // Keep the incoming sidebar reveal in flight until the user switches back.
+      const cancelReveal = vi.fn();
+      Element.prototype.animate = function (this: Element) {
+        const cancel = this.matches('.sbb[data-sb-dest="companion"]') ? cancelReveal : vi.fn();
+        return { cancel, finished: Promise.resolve() } as unknown as Animation;
+      };
       fireEvent.click(homeEntry);
       fireEvent.click(await screen.findByRole("button", { name: "试用实验版" }));
       await waitFor(() => expect(homeEntry.getAttribute("aria-pressed")).toBe("true"));
@@ -438,11 +447,14 @@ describe("streamlined full-window onboarding", () => {
         expect(document.querySelector(".companion-talk, .companion-list, .companion-shell")).toBeTruthy(),
       );
       const back = within(modes).getByRole("button", { name: "工作台" });
+      expect(cancelReveal).not.toHaveBeenCalled();
       fireEvent.click(back);
       await waitFor(() => expect(document.querySelector('[data-stage-active="true"] .newwrap')).toBeTruthy());
+      expect(cancelReveal).toHaveBeenCalledTimes(1);
       const restoredModes = await screen.findByRole("group", { name: "切换模式" });
       expect(within(restoredModes).getByRole("button", { name: "工作台" }).getAttribute("aria-pressed")).toBe("true");
     } finally {
+      Element.prototype.animate = originalAnimate;
       setViewport(prevW, prevH);
       store.stop();
       client.dispose();

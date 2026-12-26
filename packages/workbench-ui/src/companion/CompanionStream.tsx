@@ -57,6 +57,7 @@ import { isTouchContextMenu, triggerHaptic } from "../shell/environment.ts";
 import { isComposerMorphing, isKeyboardAnimating, subscribeKeyboardAnimating } from "../shell/keyboard-anim-state.ts";
 import { canAnimateStage } from "../shell/stage-motion.ts";
 import { useOptionalUi } from "../state/ui-store.ts";
+import { ActivityLabel } from "../ui/ActivityLabel.tsx";
 import { ComposioConnectCards } from "../ui/ComposioConnectCard.tsx";
 import { Disclosure } from "../ui/Disclosure.tsx";
 import { motionTime } from "../ui/gesture-motion.ts";
@@ -1284,7 +1285,11 @@ function CompanionTypingBubble({ phase }: { phase: ReplyPhase | null }) {
     <>
       <div className="companion-typing-bubble">
         <StreamDots />
-        {label ? <span className="companion-typing-label ell">{label}</span> : null}
+        {label ? (
+          <span className="companion-typing-label ell">
+            <ActivityLabel active>{label}</ActivityLabel>
+          </span>
+        ) : null}
       </div>
       {!label ? <span className="sr-only">{t("companion.typing.label")}</span> : null}
     </>

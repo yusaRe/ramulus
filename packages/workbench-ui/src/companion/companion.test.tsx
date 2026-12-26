@@ -1374,8 +1374,11 @@ describe("CompanionStream virtualizer, published progress & Outbox / silent reco
       const initialDots = document.querySelector(".companion-typing-bubble")!;
       tick(1999);
       expect(initialDots.textContent).toBe("");
+      expect(initialDots.querySelector(".shine")).toBeNull();
       tick(1);
       expect(initialDots.textContent).toBe("Thinking");
+      const highlight = initialDots.querySelector('.companion-typing-label .shine > [aria-hidden="true"]');
+      expect(highlight?.getAttribute("data-label")).toBe("Thinking");
       fireEvent.click(switchPhase);
       tick(500);
       fireEvent.click(switchPhase);
@@ -1384,6 +1387,7 @@ describe("CompanionStream virtualizer, published progress & Outbox / silent reco
       fireEvent.click(switchPhase);
       tick(800);
       expect(initialDots.textContent).toBe("Reading memory");
+      expect(highlight?.getAttribute("data-label")).toBe("Reading memory");
       expect(document.querySelector(".companion-typing-bubble")).toBe(initialDots);
       fireEvent.click(advance);
       vi.useRealTimers();

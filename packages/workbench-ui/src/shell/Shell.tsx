@@ -60,7 +60,7 @@ import { popSystemChromeOverride, pushSystemChromeOverride, transitionThemePrefs
 import { DisplayZoomControl } from "../ui/DisplayZoomControl.tsx";
 import { ErrorBoundary } from "../ui/errors.tsx";
 import { releaseTiming, releaseVelocity } from "../ui/gesture-motion.ts";
-import { animatePanelReveal } from "../ui/KeepAlivePanels.tsx";
+import { animatePanelReveal, cancelPanelReveal } from "../ui/KeepAlivePanels.tsx";
 import { deferredSurface, recoverableLazy } from "../ui/lazy-chunk.tsx";
 import { StageScaleControl } from "../ui/StageScaleControl.tsx";
 import { TranslucencySlider } from "../ui/TranslucencySlider.tsx";
@@ -524,11 +524,12 @@ export const Shell = memo(function Shell({ synthetic, settings }: ShellProps) {
     previousMode.current = visibleMode;
     if (!from || !visibleMode || from === visibleMode || !sidebarRef.current) return;
     const direction = visibleMode === "companion" ? 1 : -1;
-    for (const panel of sidebarRef.current.querySelectorAll<HTMLElement>(
-      ':scope > [data-sb-active="true"]:not(:empty)',
-    )) {
-      animatePanelReveal(panel, "horizontal", direction);
-    }
+    const panels = sidebarRef.current.querySelectorAll<HTMLElement>(':scope > [data-sb-active="true"]:not(:empty)');
+    for (const panel of panels) animatePanelReveal(panel, "horizontal", direction);
+    // An interrupted reveal would override the inactive sidebar's opacity.
+    return () => {
+      for (const panel of panels) cancelPanelReveal(panel);
+    };
   }, [visibleMode]);
   const leftIdle = seats.left === "dock" && !leftOn && !leftPeek && !renderLeftPeek && !leftDockExiting;
   const shouldMountRightNow = Boolean(dest.right && (showRightContent || renderRightPeek));

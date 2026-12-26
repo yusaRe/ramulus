@@ -20,13 +20,20 @@ export function usePanelVisible(): boolean {
 
 const activePanelAnimations = new WeakMap<HTMLElement, Animation>();
 
+export function cancelPanelReveal(el: HTMLElement): void {
+  const animation = activePanelAnimations.get(el);
+  if (!animation) return;
+  activePanelAnimations.delete(el);
+  animation.cancel();
+}
+
 function hasEmbeddedSurface(el: HTMLElement): boolean {
   return Boolean(el.querySelector("webview, iframe, canvas"));
 }
 
 export function animatePanelReveal(el: HTMLElement | null, motion: PanelRevealMotion, direction: -1 | 0 | 1): void {
   if (!el || motion === "none" || !canAnimateStage()) return;
-  activePanelAnimations.get(el)?.cancel();
+  cancelPanelReveal(el);
   cancelStageMotion(el);
 
   // Embedded webview/iframe/canvas surfaces must stay transform-free to avoid blur or stacking issues.
@@ -190,7 +197,7 @@ export function KeepAlivePanels<K extends string>({
     if (!stackVisible) return;
     const panel = panelRefs.current.get(activeKey);
     if (!panel) return;
-    return () => activePanelAnimations.get(panel)?.cancel();
+    return () => cancelPanelReveal(panel);
   }, [activeKey, stackVisible]);
 
   const entryByKey = new Map(entries.map((e) => [e.key, e]));

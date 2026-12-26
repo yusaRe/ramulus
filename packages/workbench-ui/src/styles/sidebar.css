@@ -740,10 +740,8 @@
 }
 
 .sbb[data-tree] .row.agent > .row-pill {
-  /* Keep the rails and row boxes in layout. Offscreen pill contents can
-     wait until scrolling approaches them. Each depth has its own min-height. */
-  content-visibility: auto;
-  contain-intrinsic-block-size: auto 0px;
+  /* The sidebar already skips layout while hidden. A second visibility
+     check here leaves only the tree rails on the first frame back. */
   min-height: var(--row-sidebar, 32px);
   padding: 0 6px 0 3px;
   gap: 7px;

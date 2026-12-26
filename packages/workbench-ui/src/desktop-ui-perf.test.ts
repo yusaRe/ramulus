@@ -440,6 +440,13 @@ describe("workbench UI performance invariants", () => {
     }
   });
 
+  it("shows Agent rows immediately and hides all outgoing sidebar controls on mode changes", () => {
+    // Nested auto visibility leaves empty rails until the next intersection update.
+    expect(read("styles/sidebar.css")).not.toMatch(/\.row-pill\s*\{[^}]*content-visibility:\s*auto/);
+    // Descendants can override visibility during the deferred content-visibility transition.
+    expect(read("styles/shell.css")).toMatch(/\.sbb\[data-sb-active="false"\][^{}]*\{[^}]*opacity:\s*0;/);
+  });
+
   it("pauses and resumes settled recent timestamps imperatively without re-rendering", () => {
     vi.useFakeTimers();
     const a1 = { id: "a1", updatedAt: 1000 } as Agent;
