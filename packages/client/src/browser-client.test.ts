@@ -679,9 +679,10 @@ it("negotiates H.264 capabilities, demultiplexes binary H.264 + JPEG frames, and
   });
   const onFrame = vi.fn();
   const onStreamMode = vi.fn();
+  let displayHz: 60 | 120 = 120;
   const conn = client.connectStream!(
     "s",
-    { onFrame, onStreamMode },
+    { onFrame, onStreamMode, getDisplayHz: () => displayHz },
     { WebSocketImpl: FakeWs as unknown as typeof WebSocket },
   );
   conn.sendCapabilities?.({ h264: true });
@@ -706,7 +707,12 @@ it("negotiates H.264 capabilities, demultiplexes binary H.264 + JPEG frames, and
   wsInstance!.dispatchEvent(
     new MessageEvent("message", { data: encodeBrowserVideoFrame(delta, 1280, 720, false).buffer }),
   );
+  displayHz = 60;
   wsInstance!.dispatchEvent(new MessageEvent("message", { data: encodeBrowserFrame(jpeg, 1280, 720).buffer }));
+  expect(sent.slice(1).map((message) => JSON.parse(message))).toEqual([
+    { type: "display", displayHz: 120 },
+    { type: "display", displayHz: 60 },
+  ]);
 
   expect(onFrame).toHaveBeenCalledTimes(3);
   expect(onFrame.mock.calls[0]?.[0]).toMatchObject({

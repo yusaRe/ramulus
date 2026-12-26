@@ -8,6 +8,7 @@ import { useHostTree } from "../host.tsx";
 import { useT } from "../i18n.tsx";
 import { Icon } from "../icons.tsx";
 import { useFormTier, useShell } from "../shell/context.ts";
+import { useUi } from "../state/ui-store.ts";
 import { computerKey } from "../workbench/keys.ts";
 import { isLocalMediaHost, isSaveDataEnabled, shouldLoadFullInlineAttachment } from "../workbench/rich/image-policy.ts";
 import { mediaUrlPool } from "../workbench/rich/media-pool.ts";
@@ -33,10 +34,12 @@ export function ComputerLiveCard({
   item,
   actions,
   fresh,
+  fromLive = false,
 }: {
   item: ItemOf<"computer_activity">;
   actions: ThreadActions;
   fresh: boolean;
+  fromLive?: boolean;
 }) {
   const api = useShell();
   const t = useT();
@@ -44,7 +47,8 @@ export function ComputerLiveCard({
   const liveSession = useHostTree((s) => s.computerSessions?.find((sess) => sess.id === item.sessionId));
   const host = useHostTree((s) => s.host);
   const status = liveSession?.state ?? item.status;
-  const handoff = liveSession?.handoff ?? item.handoff ?? null;
+  const handoff = liveSession ? liveSession.handoff : item.handoff;
+  const autoTakeOver = useUi((s) => s.computerPrefs.autoTakeOver);
   const tone = stateTone(status);
   const attId = item.previewAttachmentId;
   const scope = useMemo(() => {
@@ -147,6 +151,62 @@ export function ComputerLiveCard({
 
   const isHandoffWaiting = handoff?.status === "waiting" || status === "handoff_waiting";
   const isHumanResolving = handoff?.status === "human_taking_over";
+  const preview =
+    attId && !thumbFailed ? (
+      <div className="comp-live-thumb" data-loaded={thumbUrl ? "true" : "false"}>
+        {thumbUrl ? (
+          <img src={thumbUrl} alt={item.targetLabel} draggable={false} onError={() => setThumbFailed(true)} />
+        ) : null}
+      </div>
+    ) : null;
+
+  // History can outlive the share. Its last recorded controller is not a
+  // current grant, even while the session list is being restored.
+  if (fromLive && (!liveSession || status === "closed")) {
+    return (
+      <>
+        <div className="comp-live-history" title={item.lastAction}>
+          <Icon name="monitor" cls="sm" />
+          <span className="ell" title={item.targetLabel}>
+            {item.targetLabel}
+          </span>
+        </div>
+        {preview}
+      </>
+    );
+  }
+
+  // Reopen the shared target without converting a gesture into a pinned lease.
+  // A real handoff always keeps its reason and resolution controls.
+  if (
+    liveSession?.mode === "live" &&
+    liveSession.liveSubMode === "act" &&
+    autoTakeOver &&
+    !isHandoffWaiting &&
+    !isHumanResolving &&
+    !liveSession.pendingApproval &&
+    !liveSession.preempted &&
+    status !== "stopped" &&
+    status !== "closed"
+  ) {
+    return (
+      <>
+        <button
+          type="button"
+          className="comp-live-return"
+          onClick={() => api.openTab(computerKey(item.sessionId), { dest: "workbench" })}
+        >
+          <Icon name="monitor" cls="sm" />
+          <span className="ell" title={liveSession.target.label}>
+            {liveSession.target.label}
+          </span>
+          <span>{t("computer.liveEntry.resume")}</span>
+          <Icon name="arrowDiag" cls="sm" />
+        </button>
+        {preview}
+      </>
+    );
+  }
 
   return (
     <section
@@ -173,13 +233,7 @@ export function ComputerLiveCard({
         </div>
       </header>
 
-      {attId && !thumbFailed ? (
-        <div className="comp-live-thumb" data-loaded={thumbUrl ? "true" : "false"}>
-          {thumbUrl ? (
-            <img src={thumbUrl} alt={item.targetLabel} draggable={false} onError={() => setThumbFailed(true)} />
-          ) : null}
-        </div>
-      ) : null}
+      {preview}
 
       {handoff && (isHandoffWaiting || isHumanResolving) ? (
         <div className="comp-live-handoff" role="status">

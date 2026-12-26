@@ -239,6 +239,8 @@ Companion 详情订阅跟踪每个 Companion 的消息、触发器运行、通�
 
 通过 WebSocket 或有序的 WebRTC 控制通道发送实时协同麦克风输入时，`sendControl` 在传输层将数据包放入队列后返回。队列字节数加上编码后的音频超过 16 KiB 时会拒绝该包。发送失败时应停止采集并丢弃待发语音。关闭和停止操作仍然可用。
 
+在实时操作模式下临时输入时，调用 `takeControl(sessionId, signal, { liveGesture: true })`，输入结束后释放返回的租约。SDK 将该选项转交归属 Host。旧版 Host 可能忽略查询参数，发起操作的查看器仍会主动释放租约。显式接管沿用原来的双参数调用。
+
 实时协同客户端保留归属 Host 范围内的 `sessionId`，并使用 `startLiveLoop` 返回的 `liveRunId`。标准模式通过带有 `computerSessionId` 和 `computerLiveRunId` 的 `agent.create` 或 `agent.send` 提交指令。实时模式通过 `sendLiveInstruction` 提交指令，重试时沿用原命令标识。文字和音频不会降级到其他 Host。旧 Host 缺少运行标识时，实时任务提交不可用。切换目标后需要新的串流票据。音频使用经过鉴权的电脑控制通道，连接中断时关闭。
 
 报告 `vad_speech_onset` 时，`triggerBargeIn` 可通过第四个参数传入 `{ liveRunId, pendingCommandId? }`。标准模式指令仍在等待回执时，传入原命令标识。两种 Host 目录调用方式都会将这两个标识原样转交会话所属的 Host。旧版 Host 忽略新增字段，无法区分晚到的旧命令和新指令。
@@ -252,6 +254,8 @@ Companion 详情订阅跟踪每个 Companion 的消息、触发器运行、通�
 位于网络路由上或启用了播放反馈的直连 WebSocket 查看器会协商 `ramulus-computer-flow-v1` 并批量确认已消费媒体。`getPlaybackFpsLimit` 可在确认中携带当前显示帧率上限。自动路由在回环地址（包括经验证的直连回环地址）上优先使用二进制流。若同源 WebSocket 升级失败，客户端可降级打开 HTTP 流。Relay 读超时随入站字节动态续期，并在流停滞时取消读取器。
 
 `computer.connectStream` 通过可选的 `onStats` 管道指标暴露 macOS 采集帧率、编码提交帧率、编码完成帧率以及平均编码往返耗时；流本身的 `fps` 反映的是守护进程输出帧率。
+
+Computer 通过原生套接字的 `displayHz` 字段报告 60、90 或 120 Hz。标记为 `transferable` 的帧独占套接字缓冲区，接收端可将其转移给工作线程。其他视图需要先复制再转移。浏览器 WebSocket 播放默认按 60 Hz 启动，`getDisplayHz` 发生变化时发送 `display` 消息。浏览器 WebRTC 通过定期播放反馈报告刷新率。
 
 查看器通过在活跃控制传输上发送轻量回显包测量 RTT，并在探测过期或流重连时清空读数。回显请求绕过原生输入与辅助功能路径。已确认输入严格保持顺序。同一租约与几何纪元下，新的绝对指针动作可覆盖排队中的悬停事件。针对同一点且方向、滚轴、模式一致的滚轮事件，若能合并进单次原生滚轮动作，则会合批发送。
 

@@ -152,11 +152,15 @@ Host 在 `LocalVoiceStatus.ttsModels` 中声明支持的离线 TTS 模型。Qwen
 
 [浏览器串流](src/browser-stream.ts) 在 JPEG 数据前使用 8 字节大端序帧头，依次记录 32 位载荷长度、16 位视口宽度和 16 位视口高度。视口尺寸以 CSS 像素为单位。长度为零表示心跳。`BrowserFrameReader` 可以处理拆分或连续到达的数据包，在分配内存前拒绝超过 8 MiB 的载荷。[图片尺寸探测](src/image-dimensions.ts) 单独读取编码图像的尺寸。
 
+共享的[帧调度器](src/viewer-timing.ts)会在小幅抖动时保持原有节奏，遇到停顿或速率变化时重新计时。`BrowserFrameReader.pushMessage` 可直接使用完整单帧 WebSocket 消息中的载荷。
+
 `ComputerOpenSession` 要求传入已有目标的 ID。`ComputerTargetKind` 支持窗口和显示器，`BrowserBackendKind` 标识桌面桥接、无头 CDP 或后端不可用。旧版 `smart` 输入模式解析为 `background_only`。参见[目标选择与升级](../../docs/zh-CN/architecture/computer-control.md#目标选择与升级)。
 
-Computer 契约包含二进制媒体帧格式，以及用于限制接收窗口的直连 WebSocket 帧确认消息；确认消息可附带查看器的 60 或 90 FPS 播放上限。
+Computer 契约包含二进制媒体帧格式，以及用于限制接收窗口的直连 WebSocket 帧确认消息。v1 确认消息可附带查看器的 60 或 90 FPS 播放上限。原生 v2 套接字可接收 60、90 或 120 Hz 的显示刷新率。
 
 Computer 统计信封可连同守护进程的输出帧率一起携带采集与编码器的测量数据。
+
+在实时操作模式下，人工控制的 `ComputerSession.controller` 可以携带 `liveGesture: true`，表示查看器正在临时输入。租约 ID 仍标识唯一的输入方。省略该标记时沿用原有租约语义。
 
 只有 Host 可以在会话控制通道上发送 `live.status.changed`。该消息不携带运行标识、转写或指标。查看者可使用自己的凭据重新获取当前状态。
 

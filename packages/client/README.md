@@ -239,6 +239,8 @@ When supported, `getAiVisionFrame` includes `captureMetrics`. Live status expose
 
 For Live microphone input over WebSocket or an ordered WebRTC control channel, `sendControl` resolves when the transport queues a packet. If the queued bytes plus the encoded audio exceed 16 KiB, it rejects that packet. Stop capture and discard unsent speech on failure. Close and stop controls remain available.
 
+For temporary human input in Live Act, call `takeControl(sessionId, signal, { liveGesture: true })` and release the returned lease when input ends. The SDK forwards this option to the owning Host. Older Hosts can ignore the query parameter, so the originating viewer still releases its own lease. Use the existing two-argument call for explicit takeover.
+
 Live clients keep `sessionId` scoped to the owning Host and use the opaque `liveRunId` returned by `startLiveLoop`. Standard instructions use `agent.create` or `agent.send` with `computerSessionId` and `computerLiveRunId`. Realtime instructions use `sendLiveInstruction` with the original command ID on retries. Text and audio never fall back to a different Host. A missing run ID on an older Host leaves Live task submission unavailable. After a target change, reconnect with a fresh stream ticket. Audio uses the authenticated Computer control channel and closes on interruption of the connection.
 
 For `vad_speech_onset`, `triggerBargeIn` accepts an optional fourth argument `{ liveRunId, pendingCommandId? }`. Use the original command ID while a Standard instruction awaits its receipt. Both directory routes forward these opaque values to the session owner. Older Hosts ignore the extra fields and cannot distinguish an overtaken command from a new instruction.
@@ -252,6 +254,8 @@ Check `(await client.computer.status()).capabilities.targetedRecording` before r
 Direct WebSocket viewers on network routes or with playback feedback negotiate `ramulus-computer-flow-v1` and acknowledge consumed media in batches. `getPlaybackFpsLimit` can include a current display limit in the acknowledgment. Automatic routing prefers the binary stream on loopback, including a verified direct loopback address. If the same-origin WebSocket upgrade fails, the client can open the HTTP stream. The Relay read deadline follows incoming bytes and cancels the reader when the stream stalls.
 
 `computer.connectStream` exposes macOS capture rate, encoder submission rate, completed encode rate and mean encoder turnaround through the optional `onStats` pipeline metrics. The stream's `fps` measures daemon output.
+
+Computer reports 60, 90 or 120 Hz through the native socket's `displayHz` field. A frame marked `transferable` owns its socket buffer, which the receiver may transfer to a worker. Copy other views before transferring them. Browser WebSocket playback sends a `display` message when `getDisplayHz` changes from the initial 60 Hz. Browser WebRTC reports its rate in periodic presentation feedback.
 
 The Viewer measures RTT with a small echo on the active control transport and clears the reading when a probe expires or the stream reconnects. The echo bypasses native input and accessibility work. Confirmed input stays ordered. A queued hover can be superseded by a newer absolute pointer action with the same lease and geometry epoch. Wheel events can share a batch when they target the same point, use the same scroll axis, direction, and mode, and fit within one native wheel action.
 

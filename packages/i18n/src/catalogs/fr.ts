@@ -13056,6 +13056,12 @@ export const fr: Record<keyof typeof zhCN, string> = {
   "computer.liveBar.tierRealtime": "Realtime",
   "computer.liveBar.state.idle": "Prêt",
   "computer.liveBar.state.connecting": "Connexion",
+  "computer.liveBar.sharedControl": "Contrôle partagé",
+  "computer.liveBar.yourInput": "Vous agissez",
+  "computer.liveBar.resumeControl": "Reprendre à deux",
+  "computer.liveBar.onlyMe": "Moi uniquement",
+  "computer.liveBar.sharedHint":
+    "Cliquez, faites défiler ou écrivez. L’agent peut continuer dès que vous faites une pause.",
   "computer.liveBar.state.sharing": "Partage en cours",
   "computer.liveBar.state.listening": "À l’écoute",
   "computer.liveBar.state.speaking": "Parle",

@@ -76,6 +76,7 @@ function frameDimensions(data: string, mime: string) {
 }
 
 export interface BrowserStreamCallbacks {
+  getDisplayHz?(): 60 | 90 | 120 | undefined;
   onFrame(frame: BrowserStreamFrame): void;
   onVideoTrack?(playback: BrowserVideoPlayback): void;
   onReconnecting?(): void;
@@ -654,6 +655,7 @@ export function createBrowserClient(deps: BrowserClientDeps): BrowserClient {
             }, DIRECT_PREVIEW_DELAY_MS);
           }
           const binaryParser = new BrowserFrameReader();
+          let reportedHz = 60;
           if (
             callbacks.onVideoTrack &&
             !isLoopbackHostname(streamBase.hostname) &&
@@ -684,12 +686,18 @@ export function createBrowserClient(deps: BrowserClientDeps): BrowserClient {
             // Unified binary Browser frame path (8-byte BE header + raw JPEG or H.264 Annex-B).
             if (ev.data instanceof ArrayBuffer || ArrayBuffer.isView(ev.data)) {
               if (video?.playing) return;
-              const bytes =
-                ev.data instanceof ArrayBuffer
-                  ? new Uint8Array(ev.data)
-                  : new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength);
+              const displayHz = callbacks.getDisplayHz?.();
+              if (displayHz && displayHz !== reportedHz && sock.readyState === 1) {
+                reportedHz = displayHz;
+                sock.send(JSON.stringify({ type: "display", displayHz }));
+              }
               try {
-                binaryParser.pushWithMeta(bytes, (payload, viewportWidth, viewportHeight, meta) => {
+                const receive: Parameters<BrowserFrameReader["pushMessage"]>[1] = (
+                  payload,
+                  viewportWidth,
+                  viewportHeight,
+                  meta,
+                ) => {
                   if (stale() || ws !== sock || payload.byteLength === 0) return;
                   if (meta.codec === "h264") {
                     if (advertisedCaps?.h264 === false) return;
@@ -721,7 +729,13 @@ export function createBrowserClient(deps: BrowserClientDeps): BrowserClient {
                     viewportHeight: viewportHeight || size.height,
                     timestamp: Date.now(),
                   });
-                });
+                };
+                if (ev.data instanceof ArrayBuffer) binaryParser.pushMessage(ev.data, receive);
+                else
+                  binaryParser.pushWithMeta(
+                    new Uint8Array(ev.data.buffer, ev.data.byteOffset, ev.data.byteLength),
+                    receive,
+                  );
               } catch {
                 // ignore malformed binary frame
               }

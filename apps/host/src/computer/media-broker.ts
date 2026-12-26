@@ -2317,7 +2317,13 @@ export class MediaBroker {
     const base = this.coordinator.getSessionStreamTargetRate(sessionId);
     if (!base) return;
     if (signal === "backpressure") rate.pressure(base, this.now(), true);
-    else if (signal) rate.observe(signal, base, this.now());
+    else if (signal) {
+      // Native WebRTC and direct sockets consume ACKs outside the Host. Their periodic
+      // report also clears an old display cap when the viewer moves to a fast panel.
+      // A v1 socket owns this state through its receive-window ACK instead.
+      if (subscriber.usesRustMediaPlane) rate.setDisplayLimit(signal.playbackFpsLimit);
+      rate.observe(signal, base, this.now());
+    }
     this.coordinator.setSessionStreamRateLimit(sessionId, rate.limit());
   }
 

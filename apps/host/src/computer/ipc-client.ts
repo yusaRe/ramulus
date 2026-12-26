@@ -334,6 +334,8 @@ function settingsToDaemonConfig(settings: ComputerSettings): Record<string, unkn
 }
 
 export interface DaemonPhysicalPreemptNotify {
+  kind?: "physical_preempt" | "emergency_stop";
+  leaseId?: string | null;
   sessionId?: string | null;
   targetId?: string | null;
   reason?: string;

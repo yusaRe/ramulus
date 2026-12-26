@@ -1879,6 +1879,8 @@ describe("portable package security & export/import round-trip", () => {
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("Bound computer cs-live-1 [live] (Xcode)");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("ramulus-computer-live");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("Verify bound Live session `cs-live-1` is still active");
+    expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain('"$RAMULUS_CLI_BIN" computer session list --json');
+    expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("controller.liveGesture");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("`guide` only annotates");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("`act` allows requested actions");
     expect(liveScenarioEnabled.adoption.l0Bootstrap).toContain("physical_preempt");

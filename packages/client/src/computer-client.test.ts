@@ -112,7 +112,7 @@ describe("ComputerClient REST & stream negotiation", () => {
         }
         if (path.startsWith("/api/computer/targets")) return Response.json([target]);
         if (path === "/api/computer/sessions" && init?.method === "POST") return Response.json(session);
-        if (path === "/api/computer/sessions/cs-1/lease") {
+        if (path.split("?")[0] === "/api/computer/sessions/cs-1/lease") {
           return Response.json({
             id: "lease-1",
             sessionId: "cs-1",
@@ -195,6 +195,9 @@ describe("ComputerClient REST & stream negotiation", () => {
     expect(calls.some((call) => call.url === "/api/computer/sessions")).toBe(false);
     expect((await client.openSession(target.id)).id).toBe("cs-1");
     expect((await client.takeControl("cs-1")).id).toBe("lease-1");
+    expect(calls.at(-1)?.url).toBe("/api/computer/sessions/cs-1/lease");
+    await client.takeControl("cs-1", undefined, { liveGesture: true });
+    expect(calls.at(-1)?.url).toBe("/api/computer/sessions/cs-1/lease?liveGesture=1");
     expect((await client.inspect("cs-1", { screenshot: "none" })).revision).toBe(1);
     expect((await client.act("cs-1", { token: "el-1", op: "click" })).status).toBe("confirmed");
     expect((await client.batch("cs-1", [{ op: "click", token: "el-1" }])).completedSteps).toBe(1);
@@ -1690,12 +1693,14 @@ describe("Direct Rust WS candidate racing & Relay HTTP control-batch (T10/T11)",
           directCandidates: [{ kind: "loopback", url: "ws://127.0.0.1:49900/media" }],
         }),
     });
+    let displayHz: 60 | 120 | undefined = 60;
     const conn = client.connectStream(
       "cs-1",
       { onFrame: vi.fn() },
       {
         WebSocketImpl: DirectSocket as unknown as typeof WebSocket,
         transportLock: "local_ws",
+        getPlaybackFpsLimit: () => displayHz,
       },
     );
     try {
@@ -1703,16 +1708,18 @@ describe("Direct Rust WS candidate racing & Relay HTTP control-batch (T10/T11)",
       socket.frame(10);
       conn.markFramePresented?.(10, 1800);
       socket.frame(11);
+      displayHz = 120;
       socket.frame(12);
       conn.markFramePresented?.(12);
       socket.frame(13);
+      displayHz = undefined;
       restart();
       await vi.waitFor(() => expect(conn.transport).toBe("local_ws"));
       socket.frame(100);
       socket.frame(101);
       expect(acks).toEqual([
-        { type: "frame_ack", frameSeq: 11, presentedFrameSeq: 10, decodeUs: 1800 },
-        { type: "frame_ack", frameSeq: 13, presentedFrameSeq: 12 },
+        { type: "frame_ack", frameSeq: 11, presentedFrameSeq: 10, decodeUs: 1800, displayHz: 60 },
+        { type: "frame_ack", frameSeq: 13, presentedFrameSeq: 12, displayHz: 120 },
         { type: "frame_ack", frameSeq: 101 },
       ]);
     } finally {

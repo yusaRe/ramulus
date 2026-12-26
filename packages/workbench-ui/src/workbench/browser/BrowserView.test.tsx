@@ -890,6 +890,24 @@ describe("BrowserView end-to-end interactions", () => {
 
       // Push 10 subsequent frames -> ZERO additional React re-renders!
       const rendersAfterFirstFrame = renders;
+      const burstClock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 100);
+      const decodedBeforeBurst = vi.mocked(createImageBitmap).mock.calls.length;
+      try {
+        await act(async () => {
+          for (let i = 0; i < 10; i++) {
+            frameHandler?.({ mime: "image/jpeg", jpeg: new Uint8Array([i]), width: 1280, height: 800 });
+            await Promise.resolve();
+          }
+          expect(vi.mocked(createImageBitmap).mock.calls.length - decodedBeforeBurst).toBe(1);
+          flushRaf();
+          await Promise.resolve();
+        });
+        const decoded = vi.mocked(createImageBitmap).mock.calls.slice(decodedBeforeBurst);
+        expect(decoded).toHaveLength(2);
+        expect(new Uint8Array(await (decoded[1]![0] as Blob).arrayBuffer())).toEqual(new Uint8Array([9]));
+      } finally {
+        burstClock.mockRestore();
+      }
       await act(async () => {
         for (let i = 2; i <= 11; i += 1) {
           frameHandler?.({ mime: "image/jpeg", dataBase64: btoa(`f${i}`), width: 1280, height: 800 });

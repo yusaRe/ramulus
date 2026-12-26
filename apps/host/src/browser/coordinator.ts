@@ -1830,6 +1830,7 @@ export class BrowserCoordinator {
     let lastVideoImage: { jpeg: Uint8Array; width: number; height: number } | null = null;
     const video = new BrowserVideo(route, sendJson);
     let clientSupportsH264 = false;
+    let displayHz: 60 | 90 | 120 = 60;
     const escalator = new BrowserMotionEscalator();
     let settleTimer: ReturnType<typeof setTimeout> | null = null;
     let settleCapture: AbortController | null = null;
@@ -1920,7 +1921,11 @@ export class BrowserCoordinator {
           return sendBinary(encodeBrowserFrame(rawBytes, vw, vh));
         };
         if (driver.subscribeScreencast) {
-          const nextUnsub = await driver.subscribeScreencast(sessionId, { quality: 78 }, pushFrame);
+          const nextUnsub = await driver.subscribeScreencast(
+            sessionId,
+            { quality: 78, displayHz: () => displayHz },
+            pushFrame,
+          );
           if (closed || ws.readyState !== WebSocket.OPEN) {
             nextUnsub();
             return;
@@ -1976,6 +1981,10 @@ export class BrowserCoordinator {
         if (msg?.type === "ping") {
           sendJson({ type: "pong", id: msg.id ?? 0 });
           return;
+        }
+        if (msg?.type === "display" || msg?.type === "rtc_playing") {
+          if (msg.displayHz === 60 || msg.displayHz === 90 || msg.displayHz === 120) displayHz = msg.displayHz;
+          if (msg.type === "display") return;
         }
         if (msg?.type === "capabilities") {
           clientSupportsH264 = Boolean(msg.h264);

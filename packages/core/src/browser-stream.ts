@@ -21,6 +21,23 @@ export interface BrowserBinaryFrameMeta {
   isKeyframe: boolean;
 }
 
+type BrowserFrameSink = (
+  payload: Uint8Array<ArrayBuffer>,
+  viewportWidth: number,
+  viewportHeight: number,
+  meta: BrowserBinaryFrameMeta,
+) => void;
+
+function emitFrame(header: DataView, payload: Uint8Array<ArrayBuffer>, emit: BrowserFrameSink): void {
+  const rawW = header.getUint16(4);
+  const rawH = header.getUint16(6);
+  const meta: BrowserBinaryFrameMeta =
+    (rawW & BROWSER_FRAME_FLAG_H264) !== 0
+      ? { codec: "h264", isKeyframe: (rawH & BROWSER_FRAME_FLAG_KEYFRAME) !== 0 }
+      : { codec: "jpeg", isKeyframe: true };
+  emit(payload, rawW & BROWSER_FRAME_DIM_MASK, rawH & BROWSER_FRAME_DIM_MASK, meta);
+}
+
 export function encodeBrowserFrame(
   jpeg: Uint8Array,
   viewportWidth: number,
@@ -66,15 +83,22 @@ export class BrowserFrameReader {
     });
   }
 
-  pushWithMeta(
-    chunk: Uint8Array,
-    emit: (
-      payload: Uint8Array<ArrayBuffer>,
-      viewportWidth: number,
-      viewportHeight: number,
-      meta: BrowserBinaryFrameMeta,
-    ) => void,
-  ): void {
+  /** A WebSocket message owns its bytes. Borrow them only for one complete, validated
+   * packet. Segmented or batched messages still use the streaming parser below. */
+  pushMessage(message: ArrayBuffer, emit: BrowserFrameSink): void {
+    if (!this.frame && this.offset === 0 && message.byteLength >= HEADER_BYTES) {
+      const header = new DataView(message, 0, HEADER_BYTES);
+      const length = header.getUint32(0);
+      if (length > BROWSER_FRAME_LIMIT) throw new RangeError("Browser frame too large");
+      if (message.byteLength === HEADER_BYTES + length) {
+        if (length) emitFrame(header, new Uint8Array(message, HEADER_BYTES), emit);
+        return;
+      }
+    }
+    this.pushWithMeta(new Uint8Array(message), emit);
+  }
+
+  pushWithMeta(chunk: Uint8Array, emit: BrowserFrameSink): void {
     while (chunk.length > 0) {
       const dest = this.frame ?? new Uint8Array(this.header.buffer);
       const n = Math.min(dest.length - this.offset, chunk.length);
@@ -85,13 +109,7 @@ export class BrowserFrameReader {
       this.offset = 0;
       if (this.frame) {
         this.frame = null;
-        const rawW = this.header.getUint16(4);
-        const rawH = this.header.getUint16(6);
-        const isH264 = (rawW & BROWSER_FRAME_FLAG_H264) !== 0;
-        const meta: BrowserBinaryFrameMeta = isH264
-          ? { codec: "h264", isKeyframe: (rawH & BROWSER_FRAME_FLAG_KEYFRAME) !== 0 }
-          : { codec: "jpeg", isKeyframe: true };
-        emit(dest, rawW & BROWSER_FRAME_DIM_MASK, rawH & BROWSER_FRAME_DIM_MASK, meta);
+        emitFrame(this.header, dest, emit);
       } else {
         const length = this.header.getUint32(0);
         if (length > BROWSER_FRAME_LIMIT) throw new RangeError("Browser frame too large");

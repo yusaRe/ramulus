@@ -196,6 +196,8 @@ Host SQLite 数据库（`host.db`，见 `src/storage/db.ts` 与 `src/storage/mig
 
 [浏览器视频发送端](src/browser/video.ts) 可在私网直连时将动态画面升级为 WebRTC。Host 从 `PATH` 查找支持 `libvpx` 的 `ffmpeg`。经票据认证的套接字负责视频生命周期、视口和输入。不支持升级时继续发送 JPEG。无需额外的信令接口或公网 ICE 服务器。
 
+Host 将各浏览器查看器的刷新率转发给对应的桌面推流连接。浏览器私网编码器初始上限为 60 FPS。接收端可通过 `rtc_playing` 报告 60、90 或 120 Hz。发送端最多保留三帧尚未完成编码的 JPEG，包含操作系统已接收的写入。RTP 时间戳按输入时间生成，避免编码耗时波动影响播放节奏。
+
 Host 只接受当前原生会话的 `tasks.updated` 事件。任务 ID 可以跨回合保留，仍有任务的会话不会被当作空闲会话回收。关闭或切换会话、派生新 Agent 或重启恢复时会清除对应投影，不推断外部进程的最终结果。
 
 [远程浏览器](../../docs/zh-CN/architecture/browser.md) 的 `GET /api/browser/sessions/:id/stream-http` 要求请求来自已配对且具备会话读取权限的 Relay 设备。在非计量 Relay 上，CDP 订阅者共享页面采集，每个订阅最多保留一张待发送的 JPEG。撤销授权或将会话移至其他工作区会关闭串流。对于计量线路或不支持推流的驱动，Host 返回 `204`，客户端回退到截图。输入操作仍需单独授权。
@@ -336,7 +338,9 @@ Computer 媒体通道消费一次性 WebRTC 升级票据前核验当前设备授
 
 Host 在组合根中注册带版本的 Agent 与 Computer 扩展。在 macOS、Windows 与 Linux 上，内置的 Ramulus Computer 扩展（`id: "computer"`）连接到桌面端内嵌的 `ramulus-computer` 守护进程套接字（`RAMULUS_COMPUTER_SOCKET`），或按顺序解析 `RAMULUS_COMPUTER_BIN` / 仓库构建的 `native/computer` 二进制 / PATH 上对应渠道的命令（Nightly 使用 `ramulus-computer-nightly`，Stable 和 Beta 使用 `ramulus-computer`），并向已认证的本机操作者提供窗口查看器服务。详见 [Host 扩展](../../docs/zh-CN/architecture/host-extensions.md) 与 [Ramulus Computer 电脑控制体系](../../docs/zh-CN/architecture/computer-control.md)。
 
-底层 Computer 输入仅接受当前持有该会话控制租约的操作方。人类控制者需传入显式接管后获得的租约 ID；经授权的 Agent 在未传租约 ID 时，Host 会按既定策略自动代为申请。
+底层 Computer 输入仅接受当前持有该会话控制租约的操作方。人工操作需传入 Host 返回的租约 ID。经授权的 Agent 未传租约 ID 时，Host 会按既定策略自动代为申请。
+
+在实时操作模式下，用户可通过 `POST /api/computer/sessions/:id/lease?liveGesture=1` 在查看器中临时输入。人工输入优先于 Agent 操作，释放、断连或到期后结束。查看器无法通过续期将临时输入转为显式接管。等待交接、等待审批、已暂停或已有人工租约时，Host 会拒绝该请求。携带租约 ID 的物理抢占仅影响对应控制者，全局停止通知仍对所有目标生效。
 
 Computer 会话绑定已有目标。Host 不会在打开会话时创建屏幕或移动窗口，也不会把失效的目标恢复到其他显示器。参见[目标选择与升级](../../docs/zh-CN/architecture/computer-control.md#目标选择与升级)。
 

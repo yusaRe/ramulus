@@ -1763,7 +1763,7 @@ fn resolve_dynamic_smooth_dimensions(config: &VideoSourceConfig, display_hz: Opt
         let pixels = u64::from(w) * u64::from(h);
         let budget = 1920u64 * 1080u64;
         if pixels > budget {
-            if config.dynamic_smooth_120 && fps > STANDARD_REFRESH_FPS {
+            if config.dynamic_smooth_120 {
                 let scale = (1920.0 / f64::from(w)).min(1080.0 / f64::from(h)).min(1.0);
                 let target_w = (((f64::from(w) * scale).round() as u32).max(2) & !1).min(w);
                 let target_h = (((f64::from(h) * scale).round() as u32).max(2) & !1).min(h);
@@ -1925,6 +1925,7 @@ pub struct MacVideoSource {
     target: ResolvedTarget,
     stream: Option<Arc<SCStream>>,
     owner: Option<startup::Owner>,
+    recovery: startup::Recovery,
     shared: Option<Arc<StreamSharedState>>,
     unit_rx: Option<mpsc::Receiver<EncodedUnit>>,
     observer_unit_rx: Option<mpsc::Receiver<EncodedUnit>>,
@@ -1943,6 +1944,7 @@ impl MacVideoSource {
         Self {
             target,
             owner: None,
+            recovery: startup::Recovery::default(),
             stream: None,
             shared: None,
             unit_rx: None,
@@ -2014,15 +2016,31 @@ impl MacVideoSource {
     }
 
     async fn configure(&mut self, config: VideoSourceConfig) -> Result<()> {
-        if self.stream.is_some() {
-            return self.reconfigure_sync(config);
-        }
+        let (expected_owner, epoch) = if let Some(owner) = &self.owner {
+            if !owner.interrupted() {
+                return self.reconfigure_sync(config);
+            }
+            if !owner.recovery_due(&self.recovery) {
+                return Err(anyhow!("screen capture is interrupted"));
+            }
+            self.recovery.begin();
+            let pid = self.shared.as_ref().and_then(|s| s.privacy.window_owner);
+            if matches!(self.target, ResolvedTarget::Window { .. }) && pid.is_none() {
+                return Err(anyhow!("missing original window owner"));
+            }
+            (pid, self.current_geometry_epoch().saturating_add(1))
+        } else {
+            (None, 1)
+        };
         let target = self.target;
         let (mut source, owner) = startup::open(
             &startup::STARTS,
             startup::START_TIMEOUT,
-            move |signal| Self::empty(target).start_sync(config, signal),
+            move |signal| Self::empty(target).start_sync(config, signal, expected_owner, epoch),
             |source| {
+                if self.owner.as_ref().is_some_and(|o| o.signal_terminated()) {
+                    return Err(anyhow!("screen capture stopped during recovery"));
+                }
                 if source.blackout_gen != blackout_generation() {
                     return Err(anyhow!("screen privacy policy changed during stream startup"));
                 }
@@ -2031,10 +2049,14 @@ impl MacVideoSource {
         )
         .await?;
         source.owner = Some(owner);
+        source.recovery = self.recovery;
         let shared = source
             .shared
             .as_ref()
             .ok_or_else(|| anyhow!("missing started capture state"))?;
+        // Retire the interrupted delegate before registering its replacement. The old
+        // worker owns teardown, even when ScreenCaptureKit never completes stop_capture.
+        drop(self.detach());
         if let (Some((id, (x, y, width, height))), Some(signal)) = (shared.privacy.display_frame, &shared.damage_signal)
         {
             let cache = Arc::clone(&shared.latest_frame);
@@ -2058,6 +2080,8 @@ impl MacVideoSource {
         mut self,
         mut config: VideoSourceConfig,
         signal: Arc<startup::StartSignal>,
+        expected_owner: Option<i64>,
+        epoch: u32,
     ) -> Result<(Self, impl FnOnce() -> Result<()>)> {
         if signal.cancelled() {
             return Err(anyhow!("stream startup cancelled"));
@@ -2102,6 +2126,9 @@ impl MacVideoSource {
                     height: wf.size.height,
                 };
                 let owner = win.owning_application().map(|app| i64::from(app.process_id()));
+                if expected_owner.is_some() && owner != expected_owner {
+                    return Err(anyhow!("window owner changed during recovery"));
+                }
                 (filter, None, Some(wb), owner)
             }
         };
@@ -2166,7 +2193,7 @@ impl MacVideoSource {
             dirty_tracker: Arc::new(Mutex::new(DirtyRectTracker::default())),
             latest_frame: Arc::new(Mutex::new(None)),
             pending_config_change: AtomicBool::new(false),
-            geometry_epoch: AtomicU32::new(1),
+            geometry_epoch: AtomicU32::new(epoch),
             audio_seq: AtomicU32::new(0),
             start_instant: Instant::now(),
             privacy: match self.target {
@@ -2194,7 +2221,7 @@ impl MacVideoSource {
             &filter,
             &sc_cfg,
             ErrorHandler::new(move |error| {
-                interrupted.interrupt();
+                interrupted.interrupt(error.stream_error_code());
                 tracing::warn!(%error, "macOS live SCStream error");
                 if let Some(sig) = &err_signal {
                     sig.fail();
@@ -2886,6 +2913,10 @@ impl NativeVideoSource for MacVideoSource {
         self.configure(config).await
     }
 
+    fn recovery_due(&self) -> bool {
+        self.owner.as_ref().is_some_and(|o| o.recovery_due(&self.recovery))
+    }
+
     async fn next_unit(&mut self, timeout: Duration) -> Result<Option<EncodedUnit>> {
         // Dynamically refresh SCContentFilter when privacy blackout policy changes
         // on a running display capture so newly blocked apps vanish immediately.
@@ -3575,6 +3606,23 @@ mod tests {
         assert_eq!(w % 2, 0);
         assert_eq!(h % 2, 0);
         assert_eq!((w, h), (1728, 1080));
+        // Display feedback and congestion should only update the pacing.
+        for max_fps in [90, 60, 50] {
+            let capped = VideoSourceConfig {
+                max_fps,
+                ..h264_smooth.clone()
+            };
+            assert_eq!(resolve_dynamic_smooth_dimensions(&capped, Some(120.0)), (w, h, max_fps));
+        }
+        let normal = VideoSourceConfig {
+            max_fps: 60,
+            dynamic_smooth_120: false,
+            ..h264_smooth
+        };
+        assert_eq!(
+            resolve_dynamic_smooth_dimensions(&normal, Some(120.0)),
+            (2880, 1800, 60)
+        );
 
         let hevc_smooth = VideoSourceConfig {
             width: 2880,

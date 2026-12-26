@@ -78,6 +78,43 @@ const question = (t: string): ItemOf<"question"> => ({
 });
 
 describe("item → entry mapping", () => {
+  it("keeps Live details scoped to the instruction that produced each group and reply", () => {
+    const live: ItemOf<"user_message"> = {
+      ...base("t"),
+      kind: "user_message",
+      text: "Show me",
+      mentions: [],
+      computerLiveInput: true,
+    };
+    const entries = buildEntries(
+      [turn("t", 1, "completed")],
+      [live, think("t"), tool("t"), user("t"), tool("t"), tool("t"), prose("t")],
+    );
+    const groups = entries.filter((e) => e.k === "process");
+    expect(groups.map((e) => e.computerLive)).toEqual([true, undefined]);
+    const answer = entries.at(-1);
+    if (answer?.k !== "prose" || !answer.foot || !groups[0]) throw new Error("Missing group or answer");
+    expect(answer.foot.computerLive).toBeUndefined();
+    expect(sameEntry(answer, { ...answer, foot: { ...answer.foot, computerLive: true } })).toBe(false);
+    expect(sameEntry(groups[0], { ...groups[0], computerLive: false })).toBe(false);
+    const activity: ItemOf<"computer_activity"> = {
+      ...base("t"),
+      kind: "computer_activity",
+      sessionId: "cs-live",
+      targetLabel: "Window",
+      appName: null,
+      actionCount: 1,
+      lastAction: "Click",
+      status: "agent_acting",
+    };
+    const fromLive = buildEntries([turn("t", 1, "completed")], [live, activity, prose("t")]);
+    const card = fromLive.find((e) => e.k === "computerActivity");
+    if (!card) throw new Error("Missing computer activity");
+    expect(card.computerLive).toBe(true);
+    expect(sameEntry(card, { ...card, computerLive: false })).toBe(false);
+    expect(fromLive.at(-1)).toMatchObject({ k: "prose", foot: { computerLive: true } });
+  });
+
   it("preserves completed-turn entry references when only the latest reply changes", () => {
     const turns = [turn("t1", 1, "completed"), turn("t2", 2, "completed"), turn("t3", 3, "completed")];
     const items = turns.flatMap((entry) => [user(entry.id), prose(entry.id)]);

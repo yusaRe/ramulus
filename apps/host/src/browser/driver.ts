@@ -4,6 +4,7 @@
 // 2. HeadlessCdpDriver (headless/remote Host fallback): launches system Chrome/Chromium/Edge in
 //    `--headless=new --remote-debugging-port=0` and drives it directly via Node's native WebSocket CDP.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, rmSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -158,7 +159,7 @@ export interface BrowserDriver {
   dispatchRawInput?(sessionId: string, action: BrowserRawInputAction, signal?: AbortSignal): Promise<void>;
   subscribeScreencast?(
     sessionId: string,
-    options: { maxWidth?: number; maxHeight?: number; quality?: number },
+    options: { maxWidth?: number; maxHeight?: number; quality?: number; displayHz?: () => 60 | 90 | 120 },
     onFrame: (frame: BrowserScreencastFrame) => boolean | undefined,
     signal?: AbortSignal,
   ): Promise<() => void>;
@@ -512,7 +513,7 @@ export class DesktopBrowserBridgeDriver implements BrowserDriver {
 
   async subscribeScreencast(
     sessionId: string,
-    options: { quality?: number; maxWidth?: number; maxHeight?: number },
+    options: { quality?: number; maxWidth?: number; maxHeight?: number; displayHz?: () => 60 | 90 | 120 },
     onFrame: (frame: BrowserScreencastFrame) => boolean,
     signal?: AbortSignal,
   ): Promise<() => void> {
@@ -525,6 +526,7 @@ export class DesktopBrowserBridgeDriver implements BrowserDriver {
     const onOuterAbort = () => ac.abort();
     signal?.addEventListener("abort", onOuterAbort, { once: true });
 
+    const streamId = randomUUID();
     const res = await fetch(`${ep.url}/session/stream`, {
       method: "POST",
       headers: {
@@ -533,6 +535,7 @@ export class DesktopBrowserBridgeDriver implements BrowserDriver {
       },
       body: JSON.stringify({
         sessionId,
+        streamId,
         ...(options.quality !== undefined ? { quality: options.quality } : {}),
         ...(options.maxWidth !== undefined ? { maxWidth: options.maxWidth } : {}),
         ...(options.maxHeight !== undefined ? { maxHeight: options.maxHeight } : {}),
@@ -547,6 +550,26 @@ export class DesktopBrowserBridgeDriver implements BrowserDriver {
 
     const reader = res.body.getReader();
     const parser = new BrowserFrameReader();
+    let rate = 60;
+    let updating = false;
+    const updateRate = () => {
+      const next = options.displayHz?.() ?? 60;
+      if (rate === next || updating) return;
+      rate = next;
+      updating = true;
+      // Only update on a refresh-rate transition. Older bridges simply ignore the hint.
+      void fetch(`${ep.url}/session/stream-rate`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${ep.token}`, "content-type": "application/json" },
+        body: JSON.stringify({ sessionId, streamId, displayHz: next }),
+        signal: AbortSignal.any([ac.signal, AbortSignal.timeout(2000)]),
+      })
+        .then((response) => response.body?.cancel())
+        .catch(() => {})
+        .finally(() => {
+          updating = false;
+        });
+    };
     void (async () => {
       try {
         while (!ac.signal.aborted) {
@@ -555,6 +578,7 @@ export class DesktopBrowserBridgeDriver implements BrowserDriver {
           if (!value || value.byteLength === 0) continue;
           parser.push(value, (jpeg, viewportWidth, viewportHeight) => {
             if (ac.signal.aborted || jpeg.byteLength === 0) return;
+            updateRate();
             const dims = probeImageDimensionsFromBytes(jpeg, "image/jpeg");
             onFrame({
               dataBase64: "",

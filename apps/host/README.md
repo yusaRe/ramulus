@@ -196,6 +196,8 @@ Browser status refreshes executable detection after a local installation or remo
 
 The [Browser video sender](src/browser/video.ts) can upgrade motion on a private direct connection to WebRTC. It uses the Host's `ffmpeg` executable with `libvpx` when available on `PATH`. The ticketed socket owns the video lifetime, viewport and input. Unsupported configurations continue receiving JPEG. No additional signaling endpoint or public ICE server is required.
 
+The Host forwards each Browser viewer’s refresh rate to its own Desktop stream. The private Browser encoder starts at up to 60 FPS. A receiver can report 60, 90 or 120 Hz in `rtc_playing`. The sender limits outstanding JPEGs to three, including writes already accepted by the operating system. RTP timestamps follow input times so fluctuations in encoding time do not change playback timing.
+
 The Host accepts `tasks.updated` only from the current native session. Active task IDs survive the end of a turn and prevent idle session eviction. Closing or replacing the session, forking the Agent or recovering the Host clears this projection without asserting the outcome of an external process.
 
 The [remote Browser](../../docs/en/architecture/browser.md) endpoint `GET /api/browser/sessions/:id/stream-http` requires a paired Relay device with read access to the session. On unmetered Relay, CDP subscribers share page capture and each retains at most one pending JPEG. Revoking the grant or moving the session to another workspace closes the stream. Metered routes and drivers without screencast support return `204` for screenshot fallback. Input still requires separate authorization.
@@ -336,7 +338,9 @@ Computer media validates the current device grant and session before consuming a
 
 The Host registers versioned Agent and Computer extensions in its composition root. Across macOS, Windows and Linux, the built-in Ramulus Computer extension (`id: "computer"`) connects to Desktop's embedded `ramulus-computer` daemon socket (`RAMULUS_COMPUTER_SOCKET`) or resolves `RAMULUS_COMPUTER_BIN` / the workspace-built `native/computer` binary / the matching command on PATH (`ramulus-computer-nightly` for Nightly, `ramulus-computer` for Stable and Beta), serving the Window Viewer to authenticated local operators. See [Host extensions](../../docs/en/architecture/host-extensions.md) and [Ramulus Computer Control](../../docs/en/architecture/computer-control.md).
 
-Raw Computer input is accepted only from the actor holding the current lease for that session. Human controllers pass the lease ID from their explicit request to take control. Authorized Agent input without a lease ID acquires one through the existing Host policy.
+Raw Computer input is accepted only from the actor holding the current lease for that session. Human controllers pass the lease ID returned by the Host. Authorized Agent input without a lease ID acquires one through the existing Host policy.
+
+In Live Act, a human Viewer can request temporary input with `POST /api/computer/sessions/:id/lease?liveGesture=1`. This takes priority over Agent input and ends on release, disconnect or expiry. Viewers cannot renew a temporary lease into an explicit takeover. A pending handoff, approval, pause or existing human lease blocks the request. Physical preemption carrying a lease ID applies only to the matching controller. Global stop notifications remain global.
 
 Computer sessions bind to existing targets. The Host never allocates a screen, moves a window on session open, or restores an unavailable target onto another display. See [target selection and upgrades](../../docs/en/architecture/computer-control.md#target-selection-and-upgrades).
 

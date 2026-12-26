@@ -4712,9 +4712,9 @@ export function createHostDirectoryStore(
       const resolved = resolveComputerSession(sessionId);
       await resolved.computer.closeSession(resolved.sessionId, signal);
     },
-    async takeControl(sessionId, signal) {
+    async takeControl(sessionId, signal, options) {
       const resolved = resolveComputerSession(sessionId);
-      return resolved.computer.takeControl(resolved.sessionId, signal);
+      return resolved.computer.takeControl(resolved.sessionId, signal, options);
     },
     async renewLease(sessionId, leaseId, signal) {
       const resolved = resolveComputerSession(sessionId);

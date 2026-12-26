@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { isIP } from "node:net";
 import { BROWSER_FRAME_LIMIT, isPrivateOrLocalHostname } from "@ramulus/core";
+import { ViewerFramePacer, type ViewerRefreshRate } from "@ramulus/core/viewer-timing";
 import { MediaStreamTrack, RTCPeerConnection, useVP8, Vp8Packetizer } from "werift";
 import { resolveExecutablesOnPath } from "../runtime/manager.ts";
 import { stripHostInternalChildEnv } from "../util/child-env.ts";
@@ -40,7 +41,31 @@ export class IvfReader {
   }
 }
 
-function startEncoder(binary: string, emit: (frame: Buffer) => void, failed: () => void) {
+// The MJPEG parser needs a following frame to delimit the previous image. Bound the
+// whole pipe, including bytes accepted by the OS but still waiting for libvpx.
+export class BrowserVideoQueue {
+  private readonly pacer = new ViewerFramePacer();
+  private readonly pending: number[] = [];
+  private hz: ViewerRefreshRate = 60;
+
+  setRefresh(hz: unknown): void {
+    if (hz === 60 || hz === 90 || hz === 120) this.hz = hz;
+  }
+
+  admit(now: number): boolean {
+    const interval = 1000 / this.hz;
+    if (this.pending.length >= 3 || this.pacer.remainingMs(now, interval)) return false;
+    this.pacer.advance(now, interval);
+    this.pending.push(now);
+    return true;
+  }
+
+  complete(): number | undefined {
+    return this.pending.shift();
+  }
+}
+
+function startEncoder(binary: string, emit: (frame: Buffer, capturedAt: number) => void, failed: () => void) {
   const processHandle = spawn(
     binary,
     [
@@ -57,8 +82,9 @@ function startEncoder(binary: string, emit: (frame: Buffer) => void, failed: () 
       "1",
       "-f",
       "mjpeg",
+      // Nominal VP8 rate control. RTP timestamps come from the actual capture cadence.
       "-framerate",
-      "30",
+      "60",
       "-i",
       "pipe:0",
       "-an",
@@ -77,7 +103,7 @@ function startEncoder(binary: string, emit: (frame: Buffer) => void, failed: () 
       "-lag-in-frames",
       "0",
       "-g",
-      "20",
+      "40",
       "-b:v",
       "2500k",
       "-flush_packets",
@@ -90,7 +116,7 @@ function startEncoder(binary: string, emit: (frame: Buffer) => void, failed: () 
   );
   const reader = new IvfReader();
   let stopped = false;
-  let nextWrite = 0;
+  const queue = new BrowserVideoQueue();
   const fail = () => {
     if (!stopped) failed();
   };
@@ -101,15 +127,18 @@ function startEncoder(binary: string, emit: (frame: Buffer) => void, failed: () 
   processHandle.stdout.on("data", (chunk: Buffer) => {
     if (stopped) return;
     try {
-      reader.push(chunk, emit);
+      reader.push(chunk, (frame) => {
+        const capturedAt = queue.complete();
+        if (capturedAt !== undefined) emit(frame, capturedAt);
+      });
     } catch {
       fail();
     }
   });
   return {
-    push(jpeg: Uint8Array, now: number) {
-      if (stopped || processHandle.stdin.writableNeedDrain || now < nextWrite) return;
-      nextWrite = Math.max(now + 15, nextWrite + 1000 / 30);
+    queue,
+    push(jpeg: Uint8Array) {
+      if (stopped || processHandle.stdin.writableNeedDrain || !queue.admit(performance.now())) return;
       processHandle.stdin.write(jpeg);
     },
     close() {
@@ -219,15 +248,16 @@ export class BrowserVideo {
       };
       this.send({ type: "rtc_start", id, width, height });
     }
-    this.current.encoder?.push(jpeg, now);
+    this.current.encoder?.push(jpeg);
     return this.current.playing;
   }
 
-  async signal(message: { type: string; id?: unknown; sdp?: unknown }) {
+  async signal(message: { type: string; id?: unknown; sdp?: unknown; displayHz?: unknown }) {
     const state = this.current;
     if (!state || state.id !== message.id || !this.route) return;
     if (message.type === "rtc_failed") return this.stop(true);
     if (message.type === "rtc_playing" && state.encoder) {
+      state.encoder.queue.setRefresh(message.displayHz);
       state.playing = true;
       clearTimeout(state.timer);
       state.timer = setTimeout(() => this.stop(true), 2_000);
@@ -262,8 +292,8 @@ export class BrowserVideo {
         try {
           state.encoder = startEncoder(
             state.binary,
-            (frame) => {
-              lastTimestamp = Math.max(lastTimestamp + 1, Math.round(performance.now() * 90));
+            (frame, capturedAt) => {
+              lastTimestamp = Math.max(lastTimestamp + 1, Math.round(capturedAt * 90));
               for (const packet of packetizer.packetize(frame, lastTimestamp >>> 0)) track.writeRtp(packet);
             },
             fail,

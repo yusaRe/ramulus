@@ -477,7 +477,13 @@ export function computerHttpRoutes(host: HostInstance, opts?: { relay?: boolean 
 
   app.post("/sessions/:id/lease", (c) => {
     const connectionId = c.req.header("x-ramulus-connection-id")?.trim() || null;
-    return c.json(computer.takeControl(c.req.param("id"), actorFrom(c), { connectionId }), 201);
+    return c.json(
+      computer.takeControl(c.req.param("id"), actorFrom(c), {
+        connectionId,
+        liveGesture: c.req.query("liveGesture") === "1",
+      }),
+      201,
+    );
   });
 
   app.post("/sessions/:id/lease/:leaseId/renew", (c) => {

@@ -7,6 +7,67 @@ afterEach(() => {
 });
 
 describe("Computer first-frame recovery", () => {
+  it("requests a single refresh after quiet input, never during normal playback or first-frame recovery", () => {
+    vi.useFakeTimers();
+    vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const refreshAfterInput = vi.fn();
+    const recovery = watchComputerFrames({
+      refreshAfterInput,
+      requestKeyframe: vi.fn(),
+      showPreview: vi.fn(),
+      onError: vi.fn(),
+    });
+    try {
+      recovery.wait();
+      recovery.afterInput();
+      vi.advanceTimersByTime(500);
+      expect(refreshAfterInput).not.toHaveBeenCalled();
+      expect(recovery.stop()).toBe(true);
+      recovery.afterInput();
+      vi.advanceTimersByTime(240);
+      expect(recovery.stop()).toBe(false);
+      vi.advanceTimersByTime(500);
+      expect(refreshAfterInput).not.toHaveBeenCalled();
+      recovery.afterInput();
+      vi.advanceTimersByTime(300);
+      recovery.afterInput();
+      vi.advanceTimersByTime(50);
+      expect(refreshAfterInput).toHaveBeenCalledOnce();
+      recovery.afterInput();
+      vi.advanceTimersByTime(999);
+      expect(refreshAfterInput).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(10_000);
+      expect(refreshAfterInput).toHaveBeenCalledTimes(2);
+    } finally {
+      recovery.dispose();
+    }
+  });
+
+  it("cancels pending input refreshes on disconnect, hide and teardown", () => {
+    vi.useFakeTimers();
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(false);
+    const refreshAfterInput = vi.fn();
+    const recovery = watchComputerFrames({
+      refreshAfterInput,
+      requestKeyframe: vi.fn(),
+      showPreview: vi.fn(),
+      onError: vi.fn(),
+    });
+    recovery.afterInput();
+    recovery.wait();
+    vi.advanceTimersByTime(500);
+    recovery.stop();
+    recovery.afterInput();
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event("visibilitychange"));
+    hidden.mockReturnValue(false);
+    vi.advanceTimersByTime(500);
+    recovery.afterInput();
+    recovery.dispose();
+    vi.advanceTimersByTime(5000);
+    expect(refreshAfterInput).not.toHaveBeenCalled();
+  });
+
   it("requests an early Live preview once and never paints a late one after recovery", async () => {
     vi.useFakeTimers();
     vi.spyOn(document, "hidden", "get").mockReturnValue(false);

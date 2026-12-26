@@ -436,6 +436,8 @@ describe("Live input isolation", () => {
     expect(session.sent[1]?.text).toContain("Follow the latest correction");
     expect(session.sent[1]?.text).toContain("Keep the pending step separate");
     expect(session.sent[1]?.text).toContain("last attached image (frame 1)");
+    expect(session.sent[1]?.text).toContain('"$RAMULUS_CLI_BIN" computer');
+    expect(session.sent[1]?.text).toContain("controller.liveGesture");
     expect(session.sent[1]?.text).toContain('"previousFrameSeq":0');
     expect(session.sent[1]?.text).toContain('"name":"Continue"');
     const saved = host.repo.itemsForTurns(agentId, [turn.id], false).filter((i) => i.kind === "user_message");

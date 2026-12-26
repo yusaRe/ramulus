@@ -682,7 +682,8 @@ function MessageMoreButton({
   const restore = committed && canRestore && actions.restoreInput;
   // The answer already has a dedicated fork button.
   const fork = entry.k === "user" && committed && actions.forkFromTurn;
-  if (!quoteMessage && !device?.share && !copyContext && !restore && !fork) return null;
+  const liveUsage = entry.k === "prose" && entry.foot?.computerLive && entry.foot.usage;
+  if (!quoteMessage && !device?.share && !copyContext && !restore && !fork && !liveUsage) return null;
 
   const open = (ev: React.MouseEvent<HTMLButtonElement>) => {
     const items: MenuItem[] = [];
@@ -703,6 +704,7 @@ function MessageMoreButton({
     }
     if (restore) items.push({ label: t("msg.restoreHere"), icon: "reset", run: () => restore(turnId) });
     const agent = committed && api.host.getState().agents.find((a) => a.id === entry.item.agentId);
+    if (liveUsage) items.unshift({ group: usageLabels(t, liveUsage).join(" · ") }, { sep: true });
     if (agent) items.push({ sep: true }, ...agentCopyItems(api, agent));
     api.overlays.menu(ev.currentTarget, items, { align: entry.k === "user" ? "end" : "start" });
   };
@@ -2182,7 +2184,12 @@ function ProcessGroup({
         }),
     );
   }
-  const [open, toggle] = useFindAwareOpen(actions.agent.id, e.id, e.active || keepOpen, autoExpandKey);
+  const [open, toggle] = useFindAwareOpen(
+    actions.agent.id,
+    e.id,
+    (e.active && !e.computerLive) || keepOpen,
+    autoExpandKey,
+  );
   if (open && autoFold) setAutoFold(false);
 
   // Track which step IDs existed on first sight so newly spawned steps glide in once,
@@ -2290,7 +2297,7 @@ function ProcessGroup({
         <span className="work-dur" title={primaryTitle}>
           <ActivityLabel active={e.active && !open}>{primaryTitle}</ActivityLabel>
         </span>
-        {secondaryDigest ? (
+        {secondaryDigest && (!e.computerLive || open) ? (
           <span className="work-digest ell" title={secondaryDigest}>
             {secondaryDigest}
           </span>
@@ -2906,6 +2913,17 @@ function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
   return String(n);
+}
+
+function usageLabels(t: ReturnType<typeof useT>, usage: NonNullable<Turn["usage"]>) {
+  const labels = [
+    t("chat.usage.in", { count: formatTokens(usage.inputTokens) }),
+    t("chat.usage.out", { count: formatTokens(usage.outputTokens) }),
+  ];
+  if ("cacheReadTokens" in usage && usage.cacheReadTokens)
+    labels.push(t("chat.usage.cached", { count: formatTokens(usage.cacheReadTokens) }));
+  if ("costUsd" in usage && usage.costUsd) labels.push(`$${usage.costUsd.toFixed(4)}`);
+  return labels;
 }
 
 function parseRetryAfterSec(message: string): number | null {
@@ -3684,7 +3702,7 @@ const ProseEntryBody = memo(function ProseEntryBody({
   const locale = useLocale();
   const wasStreamingRef = useRef(e.item.streaming);
   if (e.item.streaming) wasStreamingRef.current = true;
-  const usage = e.foot?.usage;
+  const usage = !e.foot?.computerLive && e.foot?.usage;
   const [localForking, setLocalForking] = useState(false);
   const forking = localForking || Boolean(forkingTurn);
   const [reverting, setReverting] = useState(false);
@@ -3836,12 +3854,9 @@ const ProseEntryBody = memo(function ProseEntryBody({
           {branch && branch.total >= 2 ? <BranchSwitcher branch={branch} onSwitch={actions.switchBranch} /> : null}
           {usage ? (
             <span className="turn-usage-line">
-              <span>{t("chat.usage.in", { count: formatTokens(usage.inputTokens) })}</span>
-              <span>{t("chat.usage.out", { count: formatTokens(usage.outputTokens) })}</span>
-              {"cacheReadTokens" in usage && usage.cacheReadTokens ? (
-                <span>{t("chat.usage.cached", { count: formatTokens(usage.cacheReadTokens) })}</span>
-              ) : null}
-              {"costUsd" in usage && usage.costUsd ? <span>${usage.costUsd.toFixed(4)}</span> : null}
+              {usageLabels(t, usage).map((label) => (
+                <span key={label}>{label}</span>
+              ))}
             </span>
           ) : null}
           {!e.foot.suppressStatus ? (
@@ -4087,7 +4102,7 @@ const EntryView = memo(
       case "computerActivity":
         return (
           <div className="find-entry-wrap" data-find-entry={e.id} data-find-hit={findState}>
-            <ComputerLiveCard item={e.item} actions={actions} fresh={fresh} />
+            <ComputerLiveCard item={e.item} actions={actions} fresh={fresh} fromLive={!!e.computerLive} />
           </div>
         );
       case "subagent":

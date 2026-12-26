@@ -1097,7 +1097,9 @@ describe("BrowserCoordinator & Runtime Session Lifecycle", () => {
   it("sends binary Browser frames and discards idle screenshots superseded by motion", async () => {
     const stub = new StubBrowserDriver("desktop_bridge");
     let pushCb!: (frame: BrowserScreencastFrame) => void;
-    stub.subscribeScreencast = async (_sid, _opts, onFrame) => {
+    let displayHz: (() => number) | undefined;
+    stub.subscribeScreencast = async (_sid, options, onFrame) => {
+      displayHz = options.displayHz;
       pushCb = onFrame;
       queueMicrotask(() => {
         onFrame({
@@ -1192,6 +1194,11 @@ describe("BrowserCoordinator & Runtime Session Lifecycle", () => {
       clientWs.send(JSON.stringify({ type: "ping", id }));
       await vi.waitFor(() => expect(sent).toContainEqual({ type: "pong", id }));
     };
+    expect(displayHz?.()).toBe(60);
+    clientWs.send(JSON.stringify({ type: "display", displayHz: 120 }));
+    clientWs.send(JSON.stringify({ type: "display", displayHz: 240 }));
+    await ping(120);
+    expect(displayHz?.()).toBe(120);
     clientWs.send(JSON.stringify({ type: "capabilities", h264: true }));
     const wheel = { kind: "wheel", nx: 0.5, ny: 0.5, deltaX: 0, deltaY: 80 };
     const scroll = async (id: number) => {

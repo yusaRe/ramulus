@@ -21,6 +21,8 @@ import {
 } from "@ramulus/core";
 import { BrowserWindow, session, type WebContents } from "electron";
 import { browserPartition } from "./browser.ts";
+import { BrowserFramePump } from "./browser-frame-pump.ts";
+import { BrowserScreencast, type BrowserSurface, nativeSurface } from "./browser-screencast.ts";
 import { webLink } from "./renderer-url.ts";
 
 export const DESKTOP_BROWSER_BRIDGE_FILE = "browser-bridge.json";
@@ -276,6 +278,8 @@ export async function startDesktopBrowserBridge(
   const instrumentedContents = new WeakSet<WebContents>();
   const instrumentedPartitions = new Set<string>();
   const webContentsToSessionId = new Map<number, string>();
+  const screencasts = new WeakMap<WebContents, BrowserScreencast>();
+  const streamRates = new Map<string, { sessionId: string; setRate: (hz: 60 | 90 | 120) => void }>();
   const cachedViewportByWcId = new Map<number, { width: number; height: number; at: number }>();
 
   const getOrCreateTelemetry = (sessionId: string): TelemetryState => {
@@ -567,8 +571,10 @@ export async function startDesktopBrowserBridge(
         webSecurity: true,
         allowRunningInsecureContent: false,
         backgroundThrottling: true,
+        offscreen: true,
       },
     });
+    win.webContents.stopPainting?.();
     win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
     win.webContents.on("will-navigate", (e, url) => {
       if (url !== "about:blank" && !webLink(url)) e.preventDefault();
@@ -634,7 +640,7 @@ export async function startDesktopBrowserBridge(
       } catch {
         // Fall through to viewport capturePage below.
       } finally {
-        if (attachedHere && wc.debugger.isAttached()) {
+        if (attachedHere && !screencasts.get(wc)?.usingDebugger && wc.debugger.isAttached()) {
           try {
             wc.debugger.detach();
           } catch {}
@@ -822,7 +828,7 @@ export async function startDesktopBrowserBridge(
             "Emulation.setEmulatedMedia(system)",
           ).catch(() => {});
           try {
-            wc.debugger.detach();
+            if (!screencasts.get(wc)?.usingDebugger) wc.debugger.detach();
           } catch {
             // Ignore detach errors if webContents already closed/navigated.
           }
@@ -1181,14 +1187,20 @@ export async function startDesktopBrowserBridge(
           sendJson(res, 200, shot);
           return;
         }
-        case "/session/stream": {
-          // Push-based Electron dirty-frame subscription (`webContents.beginFrameSubscription(true, ...)`)
-          // replacing 110–420ms `capturePage()` polling with up to 60 FPS binary JPEG framing (T13).
-          const { wc } = resolveWebContents(sessionId);
-          if (typeof wc.beginFrameSubscription !== "function") {
-            sendJson(res, 501, { error: "frame_subscription_unsupported" });
+        case "/session/stream-rate": {
+          const viewer = typeof body.streamId === "string" ? streamRates.get(body.streamId) : undefined;
+          const hz = body.displayHz;
+          if (!viewer || viewer.sessionId !== sessionId || (hz !== 60 && hz !== 90 && hz !== 120)) {
+            sendJson(res, 400, { error: "invalid_stream_rate" });
             return;
           }
+          viewer.setRate(hz);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        case "/session/stream": {
+          const { wc } = resolveWebContents(sessionId);
+          const streamId = typeof body.streamId === "string" ? body.streamId : undefined;
           const quality =
             typeof body.quality === "number" && Number.isFinite(body.quality)
               ? Math.max(30, Math.min(95, Math.round(body.quality)))
@@ -1208,48 +1220,33 @@ export async function startDesktopBrowserBridge(
             "x-content-type-options": "nosniff",
           });
           let streamClosed = false;
-          let backpressured = false;
           let lastSentAt = 0;
           let lastJpeg: Buffer | null = null;
-          const MIN_INTERVAL_MS = 16; // ~60 FPS cap
-
-          const emitNativeImage = (image: Electron.NativeImage) => {
-            if (streamClosed || backpressured || res.writableEnded || wc.isDestroyed()) return;
-            const now = Date.now();
-            if (now - lastSentAt < MIN_INTERVAL_MS) return;
-            const origSize = image.getSize?.() ?? { width: 0, height: 0 };
-            if (origSize.width <= 0 || origSize.height <= 0) return;
-            let frameImg = image;
-            if (origSize.width > maxWidth || origSize.height > maxHeight) {
-              const scale = Math.min(maxWidth / origSize.width, maxHeight / origSize.height);
-              const nextW = Math.max(1, Math.round(origSize.width * scale));
-              const nextH = Math.max(1, Math.round(origSize.height * scale));
-              if (typeof frameImg.resize === "function") {
-                frameImg = frameImg.resize({ width: nextW, height: nextH, quality: "good" });
-              }
-            }
-            const jpeg = frameImg.toJPEG(quality);
-            if (!jpeg || jpeg.byteLength === 0) return;
-            // Exact byte-compare dedupe (exits on first differing byte; ~10-100x faster than SHA-1, zero collisions).
-            if (lastJpeg && lastJpeg.byteLength === jpeg.byteLength && lastJpeg.equals(jpeg)) return;
-            lastJpeg = jpeg;
-            lastSentAt = now;
-            const vp = cachedViewportByWcId.get(wc.id);
-            const vw = vp?.width ?? origSize.width;
-            const vh = vp?.height ?? origSize.height;
+          const limits = { maxWidth, maxHeight, quality };
+          let subscription: ReturnType<BrowserScreencast["subscribe"]> | undefined;
+          const pump = new BrowserFramePump<BrowserSurface>((surface) => {
+            if (streamClosed || res.writableEnded || wc.isDestroyed()) return false;
+            if (!surface.width || !surface.height) return true;
             try {
+              const jpeg = surface.jpeg(limits);
+              if (!jpeg || jpeg.byteLength === 0) return true;
+              // Exact byte-compare dedupe (exits on first differing byte; ~10-100x faster than SHA-1, zero collisions).
+              if (lastJpeg && lastJpeg.byteLength === jpeg.byteLength && lastJpeg.equals(jpeg)) return true;
+              lastJpeg = jpeg;
+              lastSentAt = Date.now();
+              const vp = cachedViewportByWcId.get(wc.id);
+              const vw = vp?.width ?? surface.width;
+              const vh = vp?.height ?? surface.height;
               const ok = res.write(encodeBrowserFrame(jpeg, vw, vh));
-              if (!ok && !streamClosed) {
-                backpressured = true;
-                res.once("drain", () => {
-                  backpressured = false;
-                });
-              }
+              if (!ok && !streamClosed) res.once("drain", () => pump.drain());
+              return ok;
             } catch {
               stopStream();
+              return false;
             }
-          };
+          });
 
+          pump.setRate(60);
           const heartbeat = setInterval(() => {
             if (streamClosed || res.writableEnded || wc.isDestroyed()) return;
             if (Date.now() - lastSentAt >= 12_000) {
@@ -1265,11 +1262,16 @@ export async function startDesktopBrowserBridge(
           const stopStream = () => {
             if (streamClosed) return;
             streamClosed = true;
+            pump.close();
             clearInterval(heartbeat);
+            res.removeListener("close", stopStream);
+            req.socket?.removeListener("close", stopStream);
+            wc.removeListener("destroyed", stopStream);
+            if (streamId) streamRates.delete(streamId);
             try {
-              if (!wc.isDestroyed()) wc.endFrameSubscription?.();
+              subscription?.close();
             } catch {
-              // ignore
+              // The underlying WebContents can already have been discarded.
             }
             if (!res.writableEnded) {
               try {
@@ -1285,9 +1287,34 @@ export async function startDesktopBrowserBridge(
           wc.once("destroyed", stopStream);
 
           try {
-            wc.beginFrameSubscription(true, (image) => {
-              emitNativeImage(image);
-            });
+            let source = screencasts.get(wc);
+            if (!source) {
+              source = new BrowserScreencast(wc);
+              screencasts.set(wc, source);
+            }
+            subscription = source.subscribe(
+              (surface) => pump.push(surface),
+              limits,
+              () => {
+                const appearance = appearanceBySession.get(sessionId);
+                return appearance === "light" || appearance === "dark";
+              },
+              stopStream,
+            );
+            if (streamClosed) {
+              subscription.close();
+              return;
+            }
+            if (streamId) {
+              const viewer = subscription;
+              streamRates.set(streamId, {
+                sessionId,
+                setRate: (hz) => {
+                  viewer.setRate(hz);
+                  pump.setRate(hz);
+                },
+              });
+            }
           } catch {
             stopStream();
             return;
@@ -1298,7 +1325,7 @@ export async function startDesktopBrowserBridge(
             .then(async () => {
               if (streamClosed || lastSentAt !== 0 || wc.isDestroyed()) return;
               const img = await wc.capturePage();
-              if (!streamClosed && lastSentAt === 0) emitNativeImage(img);
+              if (!streamClosed && lastSentAt === 0) pump.push(nativeSurface(img));
             })
             .catch(() => {});
 

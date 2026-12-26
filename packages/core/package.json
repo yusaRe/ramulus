@@ -6,6 +6,7 @@
   "license": "Apache-2.0",
   "exports": {
     ".": "./src/index.ts",
+    "./viewer-timing": "./src/viewer-timing.ts",
     "./release-policy": "./src/release-policy.ts",
     "./official-urls": "./src/official-urls.ts"
   },

@@ -101,6 +101,7 @@ interface TurnFoot {
   message: string | null;
   interruptionKind?: Turn["interruptionKind"];
   usage?: Turn["usage"];
+  computerLive?: boolean;
   /** True when the turn already carries a first-class `.card.fail` error card, suppressing duplicate failed pills. */
   suppressStatus?: boolean;
 }
@@ -137,6 +138,7 @@ export type Entry =
   | { k: "tool"; id: string; item: ToolCallItem; live: boolean }
   | {
       k: "process";
+      computerLive?: boolean;
       id: string;
       turnId: string;
       steps: ProcessStep[];
@@ -158,7 +160,7 @@ export type Entry =
   | { k: "agentReport"; id: string; item: ItemOf<"agent_report"> }
   | { k: "crossQuestion"; id: string; item: ItemOf<"cross_question"> }
   | { k: "worktreeOp"; id: string; item: ItemOf<"worktree_op"> }
-  | { k: "computerActivity"; id: string; item: ItemOf<"computer_activity"> }
+  | { k: "computerActivity"; id: string; item: ItemOf<"computer_activity">; computerLive?: boolean }
   | { k: "subagent"; id: string; items: ItemOf<"subagent">[] }
   | { k: "forkMarker"; id: string; item: ItemOf<"fork_marker"> }
   | { k: "carriedContext"; id: string; item: ItemOf<"carried_context"> }
@@ -801,8 +803,14 @@ export function buildTurnEntries(
   // ProcessGroup (identical structure while running and once settled); leave single steps flat.
   const out: Entry[] = [];
   let hadWorkBefore = false;
+  // A steer can switch a single turn between the Live viewer and ordinary chat.
+  let computerLive = false;
+  let answerFromLive = false;
   for (let i = 0; i < raw.length; ) {
     const cur = raw[i] as Entry;
+    if (cur.k === "user") computerLive = Boolean(cur.item.computerLiveInput);
+    if (cur.k === "prose") answerFromLive = computerLive;
+    if (cur.k === "computerActivity" && computerLive) cur.computerLive = true;
     if (cur.k !== "think" && cur.k !== "tool" && cur.k !== "plan") {
       if (cur.k !== "user" && cur.k !== "carriedContext" && cur.k !== "forkMarker") {
         hadWorkBefore = true;
@@ -872,6 +880,7 @@ export function buildTurnEntries(
 
     out.push({
       k: "process",
+      ...(computerLive ? { computerLive } : {}),
       id: `proc:${firstStep.id}`,
       turnId: turn.id,
       steps,
@@ -928,6 +937,7 @@ export function buildTurnEntries(
       message: turn.message,
       ...(turn.interruptionKind !== undefined ? { interruptionKind: turn.interruptionKind } : {}),
       ...(turn.usage !== undefined ? { usage: turn.usage } : {}),
+      ...(answerFromLive ? { computerLive: true } : {}),
       ...(hideDuplicateFailStatus ? { suppressStatus: true } : {}),
     };
   } else if (shouldShowTurnStatus(turn) && !hideDuplicateFailStatus) {
@@ -1385,6 +1395,7 @@ export function sameEntry(a: Entry, b: Entry): boolean {
         a.foot?.message === o.foot?.message &&
         a.foot?.interruptionKind === o.foot?.interruptionKind &&
         a.foot?.usage === o.foot?.usage &&
+        a.foot?.computerLive === o.foot?.computerLive &&
         a.foot?.suppressStatus === o.foot?.suppressStatus
       );
     }
@@ -1400,6 +1411,7 @@ export function sameEntry(a: Entry, b: Entry): boolean {
       const o = b as typeof a;
       return (
         a.turnId === o.turnId &&
+        a.computerLive === o.computerLive &&
         a.active === o.active &&
         a.live === o.live &&
         a.seconds === o.seconds &&
@@ -1436,8 +1448,10 @@ export function sameEntry(a: Entry, b: Entry): boolean {
       return a.item === (b as typeof a).item;
     case "worktreeOp":
       return a.item === (b as typeof a).item;
-    case "computerActivity":
-      return a.item === (b as typeof a).item;
+    case "computerActivity": {
+      const o = b as typeof a;
+      return a.item === o.item && a.computerLive === o.computerLive;
+    }
     case "subagent": {
       const o = b as typeof a;
       return a.items.length === o.items.length && a.items.every((item, i) => item === o.items[i]);
