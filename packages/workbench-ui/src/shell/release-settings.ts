@@ -19,9 +19,13 @@ const pollMs = 5 * 60_000;
 export function watchReleaseSettings(key: string, accept: (policy: VerifiedReleasePolicy) => void) {
   let latest: VerifiedReleasePolicy | undefined;
   let stopped = false;
-  let checking = false;
   let lastCheck = 0;
-  let request: AbortController | undefined;
+  let request: { controller: AbortController; timeout: number } | undefined;
+  function clearRequest() {
+    if (!request) return;
+    window.clearTimeout(request.timeout);
+    request = undefined;
+  }
   async function restore() {
     try {
       const raw = localStorage.getItem(cacheKey);
@@ -36,13 +40,14 @@ export function watchReleaseSettings(key: string, accept: (policy: VerifiedRelea
     }
   }
   async function refresh() {
-    if (checking || stopped || document.hidden || navigator.onLine === false || Date.now() - lastCheck < 60_000) return;
-    checking = true;
+    if (request || stopped || document.hidden || navigator.onLine === false || Date.now() - lastCheck < 60_000) return;
     lastCheck = Date.now();
-    request = new AbortController();
-    const timeout = window.setTimeout(() => request?.abort(), 8000);
+    const controller = new AbortController();
+    request = { controller, timeout: window.setTimeout(() => controller.abort(), 8000) };
     try {
-      const next = await verifyReleasePolicy(await readPolicy(request.signal), key);
+      const envelope = await readPolicy(controller.signal);
+      if (stopped) return;
+      const next = await verifyReleasePolicy(envelope, key);
       if (stopped) return;
       acceptReleasePolicy(next, latest);
       if (latest?.policy.revision === next.policy.revision) return;
@@ -52,8 +57,7 @@ export function watchReleaseSettings(key: string, accept: (policy: VerifiedRelea
     } catch {
       // The last authenticated policy remains usable until its own deadline.
     } finally {
-      checking = false;
-      window.clearTimeout(timeout);
+      clearRequest();
     }
   }
   const onStorage = (event: StorageEvent) => {
@@ -66,7 +70,9 @@ export function watchReleaseSettings(key: string, accept: (policy: VerifiedRelea
   document.addEventListener("visibilitychange", refresh);
   return () => {
     stopped = true;
-    request?.abort();
+    // An aborted read can settle after the window has been torn down.
+    request?.controller.abort();
+    clearRequest();
     window.clearInterval(timer);
     window.removeEventListener("storage", onStorage);
     window.removeEventListener("online", refresh);

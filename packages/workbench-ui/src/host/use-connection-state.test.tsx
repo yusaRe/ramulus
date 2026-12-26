@@ -5,9 +5,10 @@ import {
   type HostStore,
   SILENT_RECONNECT_GRACE_MS,
 } from "@ramulus/client";
+import * as releasePolicy from "@ramulus/client/release-policy";
 import { createI18n } from "@ramulus/i18n";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureClient } from "../fixtures/fixture-client.ts";
 import { type WorkbenchPlatform, webPlatform } from "../platform.ts";
 import * as platformIO from "../platform-io.ts";
@@ -90,6 +91,12 @@ function wrapStoreState(
     },
   };
 }
+
+beforeEach(() => {
+  // Mounting the mobile shell must not contact the public policy service in connection tests.
+  const read = vi.spyOn(releasePolicy, "readPolicy").mockRejectedValue(new Error("Policy unavailable"));
+  return () => read.mockRestore();
+});
 
 afterEach(() => {
   cleanup();

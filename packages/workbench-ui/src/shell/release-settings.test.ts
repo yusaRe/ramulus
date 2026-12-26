@@ -67,3 +67,60 @@ it("keeps authenticated settings across restart, rejects replay, and discards a 
   expect(fetcher.mock.calls[2]?.[1].signal.aborted).toBe(true);
   expect(receive.mock.calls.map(([c]) => c.policy.revision)).toEqual([4, 4]);
 });
+
+it("releases the refresh deadline on stop, before an aborted read settles", async () => {
+  let rejectRead!: (reason: Error) => void;
+  const fetcher = vi.fn<typeof fetch>(
+    () =>
+      new Promise<Response>((_, reject) => {
+        rejectRead = reject;
+      }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  vi.useFakeTimers();
+  const receive = vi.fn();
+  const stop = watchReleaseSettings("unused", receive);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    const signal = fetcher.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    stop();
+    expect(signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+
+    const clear = vi.spyOn(window, "clearTimeout");
+    rejectRead(new DOMException("Aborted", "AbortError"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clear).not.toHaveBeenCalled();
+    expect(receive).not.toHaveBeenCalled();
+  } finally {
+    stop();
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("aborts a stalled read at the deadline and allows the next scheduled poll", async () => {
+  const fetcher = vi.fn<typeof fetch>(
+    (_, options) =>
+      new Promise<Response>((_, reject) => {
+        options?.signal?.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")));
+      }),
+  );
+  vi.stubGlobal("fetch", fetcher);
+  vi.useFakeTimers();
+  const stop = watchReleaseSettings("unused", vi.fn());
+  try {
+    await vi.advanceTimersByTimeAsync(7999);
+    const signal = fetcher.mock.calls[0]?.[1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 8000);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls[1]?.[1]?.signal?.aborted).toBe(false);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
