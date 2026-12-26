@@ -11,7 +11,9 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { type IncomingMessage, request } from "node:http";
 import { dirname, join, resolve } from "node:path";
+import { json } from "node:stream/consumers";
 import type { HostMaintenanceOperation } from "@ramulus/core";
 import type {
   LocalHostActiveAgent,
@@ -558,18 +560,57 @@ export type Observation =
       activeAgentSummaries?: LocalHostActiveAgent[];
     };
 
+// During handoff the old listener can reset a newly connected socket. The fetch
+// bundled with Node 24 can throw setTypeOfService EINVAL outside its promise
+// on macOS (nodejs/undici#5544). Keep this private loopback protocol on node:http.
+function localRequest(baseUrl: string, path: string, timeout: number, control?: { token: string; body: unknown }) {
+  const origin = localUrl(baseUrl);
+  const payload = control?.body === undefined ? undefined : JSON.stringify(control.body);
+  return new Promise<IncomingMessage>((resolve, reject) => {
+    const req = request(
+      origin,
+      {
+        path,
+        method: payload === undefined ? "GET" : "POST",
+        agent: false,
+        signal: AbortSignal.timeout(timeout),
+        headers: control ? { authorization: `Bearer ${control.token}`, "content-type": "application/json" } : {},
+      },
+      (response) => {
+        // Never follow redirects, even to another loopback port.
+        if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) {
+          response.destroy();
+          reject(new Error("Unexpected local Host redirect"));
+          return;
+        }
+        resolve(response);
+      },
+    );
+    req.on("error", reject);
+    req.end(payload);
+  });
+}
+
+export async function requestSupervisor<T>(found: Discovery, path: string, body?: unknown, timeout = 2500): Promise<T> {
+  const response = await localRequest(found.baseUrl, path, timeout, { token: found.token, body });
+  const result = await json(response);
+  if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+    const message = result && typeof result === "object" && "error" in result ? result.error : null;
+    throw new Error(typeof message === "string" ? message : "Local Host service request failed");
+  }
+  return result as T;
+}
+
 export async function observe(config: ServiceConfig, connection = localConnection(config)): Promise<Observation> {
   const { baseUrl, token } = connection;
   const nonce = randomUUID();
   try {
-    const response = await fetch(`${baseUrl}${localObservationPath}?nonce=${nonce}`, {
-      redirect: "error",
-      signal: AbortSignal.timeout(1500),
-    });
-    const proof = response.headers.get("x-ramulus-local-proof") ?? "";
-    const looksLikeRamulus = response.ok && /^[a-f0-9]{64}$/.test(proof);
+    const response = await localRequest(baseUrl, `${localObservationPath}?nonce=${nonce}`, 1500);
+    const proof = response.headers["x-ramulus-local-proof"];
+    const status = response.statusCode ?? 0;
+    const looksLikeRamulus = status >= 200 && status < 300 && typeof proof === "string" && /^[a-f0-9]{64}$/.test(proof);
     if (!token || !looksLikeRamulus) {
-      await response.body?.cancel();
+      response.destroy();
       return {
         kind: "unconfirmed",
         reason: looksLikeRamulus ? "ramulus_other_home" : "non_ramulus_service",
@@ -622,27 +663,19 @@ export async function observe(config: ServiceConfig, connection = localConnectio
       ...(activeAgentSummaries ? { activeAgentSummaries } : {}),
     };
   } catch (error) {
-    const cause = error instanceof Error ? (error.cause as NodeJS.ErrnoException | undefined) : undefined;
-    if (cause?.code === "ECONNREFUSED") return { kind: "absent" };
+    if (error instanceof Error && "code" in error && error.code === "ECONNREFUSED") return { kind: "absent" };
     return { kind: "unconfirmed", reason: "unreachable_timeout", message: "The local Host could not be observed" };
   }
 }
 
-async function readObservation(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("Local observation has no body");
-  const chunks: Uint8Array[] = [];
+async function readObservation(response: IncomingMessage) {
+  const chunks: Buffer[] = [];
   let size = 0;
-  try {
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) return Buffer.concat(chunks).toString("utf8");
-      size += chunk.value.length;
-      if (size > observationByteLimit) throw new Error("Exceeded the local observation size limit");
-      chunks.push(chunk.value);
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+  for await (const chunk of response) {
+    const data = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    size += data.length;
+    if (size > observationByteLimit) throw new Error("Exceeded the local observation size limit");
+    chunks.push(data);
   }
+  return Buffer.concat(chunks).toString("utf8");
 }
